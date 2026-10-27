@@ -211,3 +211,245 @@ successful updates remain applied.
 
 Approval requirements, notifications, authentication context, and
 assignment expiration are not managed by this configuration.
+
+
+## Microsoft Entra PIM role groups
+
+`New-EntraPimRoleGroups.ps1` creates role-assignable security groups in Microsoft Entra ID and assigns Entra directory roles to them.
+
+The configuration determines whether each group receives an **eligible** or **active** assignment.
+
+### Requirements
+
+- PowerShell 7 or later
+- The `Microsoft.Graph.Authentication` module
+- A Microsoft Entra ID tenant with licensing for Privileged Identity Management
+- An account authorized to:
+  - Create role-assignable security groups
+  - Read Entra role definitions
+  - Create active and eligible role assignments
+
+Install the required module if it is not already available:
+
+```powershell
+Install-Module Microsoft.Graph.Authentication -Scope CurrentUser
+```
+
+The script connects to Microsoft Graph interactively and requests these delegated scopes:
+
+- `Group.ReadWrite.All`
+- `RoleManagement.ReadWrite.Directory`
+
+Administrative consent may be required for these permissions.
+
+### JSON configuration
+
+The input file must contain a JSON array. Each object describes one security group and its Entra role assignment.
+
+```json
+[
+  {
+    "roleName": "Global Administrator",
+    "roleTemplateId": "62e90394-69f5-4237-9190-012177145e10",
+    "securityGroupName": "GOV-PIE-GlobalAdministrator",
+    "assignmentType": "Eligible"
+  },
+  {
+    "roleName": "Global Reader",
+    "roleTemplateId": "f2ef992c-3afb-46b9-b7cf-a126ee74c451",
+    "securityGroupName": "GOV-PIM-GlobalReader",
+    "assignmentType": "Active"
+  }
+]
+```
+
+#### Schema
+
+| Property | Type | Required | Description |
+|---|---|---:|---|
+| `roleName` | String | Yes | Human-readable Entra role name. The script compares it with the role definition returned by Microsoft Graph and displays a warning if the names do not match. |
+| `roleTemplateId` | GUID string | Yes | Template ID of the built-in Entra directory role. The script validates the ID against the Microsoft Graph role-management API and uses it as the PIM `roleDefinitionId`. |
+| `securityGroupName` | String | Yes | Display name of the role-assignable security group. It must be unique within the JSON file. |
+| `assignmentType` | String | Yes | Assignment type. Supported values are `Eligible` and `Active`. Values are case-sensitive. |
+
+#### Assignment types
+
+##### `Eligible`
+
+Creates an eligible PIM assignment through:
+
+```text
+POST /v1.0/roleManagement/directory/roleEligibilityScheduleRequests
+```
+
+Members of the group are eligible for the role and must activate it according to the tenant's PIM policies.
+
+Creating this assignment does **not** activate the role for any group member.
+
+##### `Active`
+
+Creates a standing active assignment through:
+
+```text
+POST /v1.0/roleManagement/directory/roleAssignmentScheduleRequests
+```
+
+Members of the group receive the role without performing a PIM activation.
+
+In this configuration, `Active` describes the assignment type. It does not instruct the script to activate a pre-existing eligible assignment.
+
+### JSON requirements
+
+The configuration must satisfy the following rules:
+
+1. The root value must be a non-empty JSON array.
+2. Every entry must contain all four properties.
+3. `roleTemplateId` must be a valid GUID.
+4. `assignmentType` must be either `Eligible` or `Active`.
+5. Every `securityGroupName` must be unique in the JSON file.
+6. Existing groups with the configured names must be:
+   - Security enabled
+   - Role assignable
+7. Group display names should be unique in the tenant. The script stops if multiple groups with the same configured name are found.
+
+### Complete example
+
+Create a file such as `roles.json`:
+
+```json
+[
+  {
+    "roleName": "Global Administrator",
+    "roleTemplateId": "62e90394-69f5-4237-9190-012177145e10",
+    "securityGroupName": "GOV-PIE-GlobalAdministrator",
+    "assignmentType": "Eligible"
+  },
+  {
+    "roleName": "Global Reader",
+    "roleTemplateId": "f2ef992c-3afb-46b9-b7cf-a126ee74c451",
+    "securityGroupName": "GOV-PIM-GlobalReader",
+    "assignmentType": "Active"
+  },
+  {
+    "roleName": "AI Administrator",
+    "roleTemplateId": "d2562ede-74db-457e-a7b6-544e236ebb61",
+    "securityGroupName": "GOV-PIE-AIAdministrator",
+    "assignmentType": "Eligible"
+  },
+  {
+    "roleName": "Security Administrator",
+    "roleTemplateId": "194ae4cb-b126-40b2-bd5b-6091b380977d",
+    "securityGroupName": "GOV-PIE-SecurityAdministrator",
+    "assignmentType": "Eligible"
+  },
+  {
+    "roleName": "Security Reader",
+    "roleTemplateId": "5d6b6bb7-de71-4623-b4af-96380a352509",
+    "securityGroupName": "GOV-PIM-SecurityReader",
+    "assignmentType": "Active"
+  }
+]
+```
+
+### Running the script
+
+The script accepts two mandatory parameters:
+
+| Parameter | Description |
+|---|---|
+| `-JsonPath` | Path to the JSON configuration file. Relative and absolute paths are supported. |
+| `-TenantFqdn` | Fully qualified domain name of the target tenant, such as `contoso.onmicrosoft.com`. |
+
+Run the script from PowerShell 7:
+
+```powershell
+.\pim\New-EntraPimRoleGroups.ps1 -JsonPath '.\pim\roles.json' -TenantFqdn 'contoso.onmicrosoft.com'
+```
+
+To display verbose Microsoft Graph request information:
+
+```powershell
+.\pim\New-EntraPimRoleGroups.ps1 -JsonPath '.\pim\roles.json' -TenantFqdn 'contoso.onmicrosoft.com' -Verbose
+```
+
+The script calls `Connect-MgGraph`, and interactive authentication may therefore be required.
+
+### Script behavior
+
+For every JSON entry, the script:
+
+1. Retrieves and validates the Entra role definition.
+2. Searches for a group with the configured display name.
+3. Reuses the group when it is already a role-assignable security group.
+4. Creates the group when it does not exist.
+5. Checks whether the requested role assignment already exists.
+6. Creates an eligible or active assignment as configured.
+
+The script does not call `POST /directoryRoles` and does not activate a directory role or a user's eligible PIM assignment.
+
+### Idempotency
+
+The script is designed to be rerun safely:
+
+- Existing role-assignable groups are reused.
+- Existing assignments of the requested type are skipped.
+- A group that exists but is not role assignable causes the script to stop.
+- Multiple groups with the same configured display name cause the script to stop.
+
+An eligible assignment and an active assignment are different assignment types. The existence of one does not cause the other to be skipped.
+
+### Propagation delays
+
+Microsoft Entra ID and the PIM role-management service are eventually consistent. Immediately after a group is created, PIM may temporarily return:
+
+```text
+SubjectNotFound: The subject is not found.
+```
+
+The script retries only the failed PIM assignment request when this response occurs. Other Graph errors are not retried automatically.
+
+By default, the assignment request is attempted up to 30 times with a 10-second delay between attempts.
+
+### Troubleshooting
+
+#### `SubjectNotFound`
+
+The new group has not yet propagated to the PIM service. The script should retry the assignment automatically.
+
+If the error remains after all retries:
+
+- Confirm that the group exists.
+- Confirm that `isAssignableToRole` is `true`.
+- Confirm that the signed-in account has the required permissions and Entra role.
+- Rerun the script after allowing additional time for replication.
+
+#### Existing group is not role assignable
+
+The `isAssignableToRole` property can only be set when a group is created. An existing standard group cannot be converted into a role-assignable group.
+
+Delete or rename the conflicting group, or choose another `securityGroupName`.
+
+#### Role name mismatch warning
+
+The supplied `roleTemplateId` exists, but its Graph display name differs from `roleName`.
+
+Correct either `roleName` or `roleTemplateId` in the JSON. The template ID determines which role is actually assigned.
+
+#### Insufficient privileges
+
+Verify that:
+
+- Microsoft Graph permissions have received consent.
+- The signed-in administrator can create role-assignable groups.
+- The signed-in administrator can manage Entra role assignments.
+- PIM and the requested role-assignment features are available in the tenant.
+
+### Security considerations
+
+Role-assignable groups can grant highly privileged access.
+
+- Prefer `Eligible` assignments for privileged administrative roles.
+- Use `Active` assignments only when standing access is explicitly required.
+- Restrict who can modify group membership and ownership.
+- Review group memberships and PIM assignments regularly.
+- Protect privileged accounts with strong authentication controls.
