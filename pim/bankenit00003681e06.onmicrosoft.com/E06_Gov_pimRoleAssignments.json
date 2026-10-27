@@ -1,0 +1,32 @@
+[
+  {
+    "roleName": "Global Administrator",
+    "roleTemplateId": "62e90394-69f5-4237-9190-012177145e10",
+    "securityGroupName": "GOV-PIE-GlobalAdministrator",
+    "assignmentType": "Eligible"
+  },
+  {
+    "roleName": "Global Reader",
+    "roleTemplateId": "f2ef992c-3afb-46b9-b7cf-a126ee74c451",
+    "securityGroupName": "GOV-PIM-GlobalReader",
+    "assignmentType": "Active"
+  },
+  {
+    "roleName": "AI Administrator",
+    "roleTemplateId": "d2562ede-74db-457e-a7b6-544e236ebb61",
+    "securityGroupName": "GOV-PIE-AIAdministrator",
+    "assignmentType": "Eligible"
+  },
+  {
+    "roleName": "Security Administrator",
+    "roleTemplateId": "194ae4cb-b126-40b2-bd5b-6091b380977d",
+    "securityGroupName": "GOV-PIE-SecurityAdministrator",
+    "assignmentType": "Eligible"
+  },
+  {
+    "roleName": "Security Reader",
+    "roleTemplateId": "5d6b6bb7-de71-4623-b4af-96380a352509",
+    "securityGroupName": "GOV-PIM-SecurityReader",
+    "assignmentType": "Active"
+  }
+]
