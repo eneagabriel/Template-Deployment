@@ -1,0 +1,1 @@
+This folder contains the definition of Granular Delegated Admin Privileges (GDAP) for the different tenant groups.

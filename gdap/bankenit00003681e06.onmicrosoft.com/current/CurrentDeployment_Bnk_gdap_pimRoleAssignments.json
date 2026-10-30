@@ -1,0 +1,532 @@
+[
+  {
+    "roleName": "Power Platform Administrator",
+    "roleTemplateId": "11648597-926c-4cf3-9c36-bcebb0ba8dcc",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-PowerPlatformAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-PowerPlatformAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-PowerPlatformAdministrator-Eligble",
+    "eamTierLevelName": "ManagementPlane",
+    "eamTierLevelTagValue": "1",
+    "entraOpsCategories": [
+      "collaboration"
+    ],
+    "primaryGovernanceCategory": "collaboration",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "063ccd13-8b41-4d27-aed0-f68b0c53fadb",
+    "eligibleAssignmentSecurityGroupObjectId": "016a8447-020f-489c-a597-c4d356ce43c1",
+    "activeAssignmentSecurityGroupObjectId": "9d11e5bc-ac81-4dc8-8e8f-735766868671",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "Compliance Administrator",
+    "roleTemplateId": "17315797-102d-40b4-93e0-432062caca18",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-ComplianceAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-ComplianceAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-ComplianceAdministrator-Eligble",
+    "eamTierLevelName": "ManagementPlane",
+    "eamTierLevelTagValue": "1",
+    "entraOpsCategories": [
+      "securityAndCompliance"
+    ],
+    "primaryGovernanceCategory": "securityAndCompliance",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "6d14cebb-499f-40d9-a1fd-9f5fb5868664",
+    "eligibleAssignmentSecurityGroupObjectId": "52c45c36-4a8f-4f2d-88cb-96a0c42b30fc",
+    "activeAssignmentSecurityGroupObjectId": "9a82f871-8780-4724-9a74-8f6cb5f5749e",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "Security Administrator",
+    "roleTemplateId": "194ae4cb-b126-40b2-bd5b-6091b380977d",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-SecurityAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-SecurityAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-SecurityAdministrator-Eligble",
+    "eamTierLevelName": "ControlPlane",
+    "eamTierLevelTagValue": "0",
+    "entraOpsCategories": [
+      "securityAndCompliance"
+    ],
+    "primaryGovernanceCategory": "securityAndCompliance",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "cbb71feb-b0fb-4a0b-b0d4-b5c6c8a7fc83",
+    "eligibleAssignmentSecurityGroupObjectId": "4553474c-8e00-477f-9d81-53252512edbf",
+    "activeAssignmentSecurityGroupObjectId": "4dde028e-3442-4463-8d3a-afcd81777080",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "SharePoint Embedded Administrator",
+    "roleTemplateId": "1a7d78b6-429f-476b-b8eb-35fb715fffd4",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-SharePointEmbeddedAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-SharePointEmbeddedAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-SharePointEmbeddedAdministrator-Eligble",
+    "eamTierLevelName": "ManagementPlane",
+    "eamTierLevelTagValue": "1",
+    "entraOpsCategories": [
+      "collaboration"
+    ],
+    "primaryGovernanceCategory": "collaboration",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "5e990b47-c1c4-4fdf-b76a-c0c8780df9f5",
+    "eligibleAssignmentSecurityGroupObjectId": "08685f06-b294-415e-bb5e-8f12c1745d8f",
+    "activeAssignmentSecurityGroupObjectId": "0d7cca6b-ecba-41fd-be9f-515c4269b8ed",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "Exchange Administrator",
+    "roleTemplateId": "29232cdf-9323-42fd-ade2-1d097af3e4de",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-ExchangeAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-ExchangeAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-ExchangeAdministrator-Eligble",
+    "eamTierLevelName": "ManagementPlane",
+    "eamTierLevelTagValue": "1",
+    "entraOpsCategories": [
+      "collaboration"
+    ],
+    "primaryGovernanceCategory": "collaboration",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "16bcff12-8e90-4743-a272-4490fb6cb642",
+    "eligibleAssignmentSecurityGroupObjectId": "1d5646b3-1fa4-481b-b970-86ce0bcecc51",
+    "activeAssignmentSecurityGroupObjectId": "b0c6ff5b-543f-4337-9a30-e1014db94a22",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "Office Apps Administrator",
+    "roleTemplateId": "2b745bdf-0803-4d80-aa65-822c4493daac",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-OfficeAppsAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-OfficeAppsAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-OfficeAppsAdministrator-Eligble",
+    "eamTierLevelName": "ManagementPlane",
+    "eamTierLevelTagValue": "1",
+    "entraOpsCategories": [
+      "collaboration"
+    ],
+    "primaryGovernanceCategory": "collaboration",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "61ecf04b-2071-4b37-b4e0-b1f3e0c9501d",
+    "eligibleAssignmentSecurityGroupObjectId": "82829835-23a3-428b-a0ea-dfea116faca6",
+    "activeAssignmentSecurityGroupObjectId": "b52d77f5-91f0-411f-8e9c-d04e34d09e64",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "Exchange Recipient Administrator",
+    "roleTemplateId": "31392ffb-586c-42d1-9346-e59415a2cc4e",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-ExchangeRecipientAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-ExchangeRecipientAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-ExchangeRecipientAdministrator-Eligble",
+    "eamTierLevelName": "ManagementPlane",
+    "eamTierLevelTagValue": "1",
+    "entraOpsCategories": [
+      "collaboration"
+    ],
+    "primaryGovernanceCategory": "collaboration",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "d783a9f5-c0f3-46d2-b185-93cf6e79da65",
+    "eligibleAssignmentSecurityGroupObjectId": "d0c84758-22e3-429e-b13e-ee829b4f41ad",
+    "activeAssignmentSecurityGroupObjectId": "59663a2c-ea32-41ab-9242-5ea6f2f1f3e4",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "Intune Administrator",
+    "roleTemplateId": "3a2c62db-5318-420d-8d74-23affee5d9d5",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-IntuneAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-IntuneAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-IntuneAdministrator-Eligble",
+    "eamTierLevelName": "ControlPlane",
+    "eamTierLevelTagValue": "0",
+    "entraOpsCategories": [
+      "devices",
+      "identity"
+    ],
+    "primaryGovernanceCategory": "identity",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "64debe66-2655-4458-9655-4800c47ace71",
+    "eligibleAssignmentSecurityGroupObjectId": "29d07011-2a9c-48bb-aee9-e59704346ec2",
+    "activeAssignmentSecurityGroupObjectId": "a6d2d487-be69-438b-bb6b-ec259ce0f44e",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "Edge Administrator",
+    "roleTemplateId": "3f1acade-1e04-4fbc-9b69-f0302cd84aef",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-EdgeAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-EdgeAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-EdgeAdministrator-Eligble",
+    "eamTierLevelName": "ManagementPlane",
+    "eamTierLevelTagValue": "1",
+    "entraOpsCategories": [
+      "other"
+    ],
+    "primaryGovernanceCategory": "other",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "b723e8c5-6216-4ae5-8478-16b858107123",
+    "eligibleAssignmentSecurityGroupObjectId": "f64ed221-d010-490d-8346-3261807758f8",
+    "activeAssignmentSecurityGroupObjectId": "9b10138c-d396-4312-be54-5939d6b5daa2",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "Reports Reader",
+    "roleTemplateId": "4a5d8f65-41da-4de4-8968-e035b65339cf",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-ReportsReader",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-ReportsReader-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-ReportsReader-Eligble",
+    "eamTierLevelName": "ManagementPlane",
+    "eamTierLevelTagValue": "1",
+    "entraOpsCategories": [
+      "readOnly",
+      "securityAndCompliance"
+    ],
+    "primaryGovernanceCategory": "readOnly",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "375925f2-1546-411a-8481-3f674e36422d",
+    "eligibleAssignmentSecurityGroupObjectId": "8295bcd0-6214-4577-8fa0-51da000b5a54",
+    "activeAssignmentSecurityGroupObjectId": "3002bade-917b-42c7-b3a9-a4751fe10dea",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "License Administrator",
+    "roleTemplateId": "4d6ac14f-3453-41d0-bef9-a3e0c569773a",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-LicenseAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-LicenseAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-LicenseAdministrator-Eligble",
+    "eamTierLevelName": "ControlPlane",
+    "eamTierLevelTagValue": "0",
+    "entraOpsCategories": [
+      "identity"
+    ],
+    "primaryGovernanceCategory": "identity",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "5c3b9f36-eb86-48d5-b240-89f7ff31c458",
+    "eligibleAssignmentSecurityGroupObjectId": "6716895b-54bf-4b31-8761-f871fb0b6120",
+    "activeAssignmentSecurityGroupObjectId": "2646c60e-48c9-481f-b728-a616b496a754",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "Security Reader",
+    "roleTemplateId": "5d6b6bb7-de71-4623-b4af-96380a352509",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-SecurityReader",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-SecurityReader-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-SecurityReader-Eligble",
+    "eamTierLevelName": "ControlPlane",
+    "eamTierLevelTagValue": "0",
+    "entraOpsCategories": [
+      "readOnly",
+      "securityAndCompliance"
+    ],
+    "primaryGovernanceCategory": "readOnly",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "f0f78426-a1f1-4fd3-a2cb-c77a2a99d991",
+    "eligibleAssignmentSecurityGroupObjectId": "cc4abba2-0350-4cb9-8f50-e5e5ceb49eb8",
+    "activeAssignmentSecurityGroupObjectId": "07e62069-1792-4e7e-a8e1-0c559e69d7b7",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "Security Operator",
+    "roleTemplateId": "5f2222b1-57c3-48ba-8ad5-d4759f1fde6f",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-SecurityOperator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-SecurityOperator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-SecurityOperator-Eligble",
+    "eamTierLevelName": "ControlPlane",
+    "eamTierLevelTagValue": "0",
+    "entraOpsCategories": [
+      "securityAndCompliance"
+    ],
+    "primaryGovernanceCategory": "securityAndCompliance",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "864430c0-ef87-4c5f-9d01-ca48630ddfa0",
+    "eligibleAssignmentSecurityGroupObjectId": "d208d623-a27e-43fd-b026-a2165c7ada4b",
+    "activeAssignmentSecurityGroupObjectId": "3a23623f-5164-44ea-a49b-797352e2ed66",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "Global Administrator",
+    "roleTemplateId": "62e90394-69f5-4237-9190-012177145e10",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-GlobalAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-GlobalAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-GlobalAdministrator-Eligble",
+    "eamTierLevelName": "ControlPlane",
+    "eamTierLevelTagValue": "0",
+    "entraOpsCategories": [
+      "global"
+    ],
+    "primaryGovernanceCategory": "global",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "d3894cc0-cc81-495f-a6a3-49305a3455ee",
+    "eligibleAssignmentSecurityGroupObjectId": "e618ca5e-5b1e-4434-b1ae-67ea37fe34ac",
+    "activeAssignmentSecurityGroupObjectId": "bd070dda-3014-47bd-bbcc-e536ba64f7c1",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "Teams Administrator",
+    "roleTemplateId": "69091246-20e8-4a56-aa4d-066075b2a7a8",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-TeamsAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-TeamsAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-TeamsAdministrator-Eligble",
+    "eamTierLevelName": "ManagementPlane",
+    "eamTierLevelTagValue": "1",
+    "entraOpsCategories": [
+      "collaboration"
+    ],
+    "primaryGovernanceCategory": "collaboration",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "c59ae1db-6b49-4a42-89c9-4c7275c168a1",
+    "eligibleAssignmentSecurityGroupObjectId": "cca99f98-8c81-4284-bc9d-41b3b8ddc505",
+    "activeAssignmentSecurityGroupObjectId": "2e7e3616-5d88-4e1f-b70e-19bd778e371f",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "Cloud Device Administrator",
+    "roleTemplateId": "7698a772-787b-4ac8-901f-60d6b08affd2",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-CloudDeviceAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-CloudDeviceAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-CloudDeviceAdministrator-Eligble",
+    "eamTierLevelName": "ControlPlane",
+    "eamTierLevelTagValue": "0",
+    "entraOpsCategories": [
+      "devices",
+      "identity"
+    ],
+    "primaryGovernanceCategory": "identity",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "fe3fc445-e8fd-4be3-8066-71dd3c345ce9",
+    "eligibleAssignmentSecurityGroupObjectId": "d1694251-065d-4173-a59d-27613f3f687e",
+    "activeAssignmentSecurityGroupObjectId": "59c2bdb2-23b2-496e-bd88-24918aa07357",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "Privileged Authentication Administrator",
+    "roleTemplateId": "7be44c8a-adaf-4e2a-84d6-ab2649e08a13",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-PrivilegedAuthenticationAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-PrivilegedAuthenticationAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-PrivilegedAuthenticationAdministrator-Eligble",
+    "eamTierLevelName": "ControlPlane",
+    "eamTierLevelTagValue": "0",
+    "entraOpsCategories": [
+      "identity"
+    ],
+    "primaryGovernanceCategory": "identity",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "943e9f40-90cf-4bff-bf16-13d26407a9d3",
+    "eligibleAssignmentSecurityGroupObjectId": "e8ce32b1-3114-4df9-a591-d367de004ad6",
+    "activeAssignmentSecurityGroupObjectId": "04e85249-99ba-483d-904f-382b708fa901",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "Yammer Administrator",
+    "roleTemplateId": "810a2642-a034-447f-a5e8-41beaa378541",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-YammerAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-YammerAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-YammerAdministrator-Eligble",
+    "eamTierLevelName": "ManagementPlane",
+    "eamTierLevelTagValue": "1",
+    "entraOpsCategories": [
+      "collaboration"
+    ],
+    "primaryGovernanceCategory": "collaboration",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "073e21b7-2ba1-46fd-9573-5c69ec7fa66f",
+    "eligibleAssignmentSecurityGroupObjectId": "661c4da8-3d3e-4fd7-93a6-e8e8f31f0d05",
+    "activeAssignmentSecurityGroupObjectId": "9b8b61b3-8f4a-4825-9bd1-bec5b25969a0",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "Application Administrator",
+    "roleTemplateId": "9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-ApplicationAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-ApplicationAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-ApplicationAdministrator-Eligble",
+    "eamTierLevelName": "ControlPlane",
+    "eamTierLevelTagValue": "0",
+    "entraOpsCategories": [
+      "identity"
+    ],
+    "primaryGovernanceCategory": "identity",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "db52bd0e-b16c-4e93-8b2c-17b9b0bdcc5a",
+    "eligibleAssignmentSecurityGroupObjectId": "05dd0d6f-5d90-473b-a323-829e8f85edfb",
+    "activeAssignmentSecurityGroupObjectId": "85a07820-a2ee-4198-8568-486174e553d6",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "Fabric Administrator",
+    "roleTemplateId": "a9ea8996-122f-4c74-9520-8edcd192826c",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-FabricAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-FabricAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-FabricAdministrator-Eligble",
+    "eamTierLevelName": "ManagementPlane",
+    "eamTierLevelTagValue": "1",
+    "entraOpsCategories": [
+      "collaboration"
+    ],
+    "primaryGovernanceCategory": "collaboration",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "1eb00ff7-e4f6-4992-8feb-f7c6bd062e4e",
+    "eligibleAssignmentSecurityGroupObjectId": "e4c726a6-9ba9-4e9e-9875-78df5c6e56a2",
+    "activeAssignmentSecurityGroupObjectId": "391ebe2c-7353-4b66-83e7-717022ef7d61",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "Message Center Privacy Reader",
+    "roleTemplateId": "ac16e43d-7b2d-40e0-ac05-243ff356ab5b",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-MessageCenterPrivacyReader",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-MessageCenterPrivacyReader-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-MessageCenterPrivacyReader-Eligble",
+    "eamTierLevelName": "ManagementPlane",
+    "eamTierLevelTagValue": "1",
+    "entraOpsCategories": [
+      "readOnly",
+      "securityAndCompliance"
+    ],
+    "primaryGovernanceCategory": "readOnly",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "8295f010-a0b9-426d-a392-3ea1338e24f5",
+    "eligibleAssignmentSecurityGroupObjectId": "517758d7-a970-42b5-bd81-af8a21c843e1",
+    "activeAssignmentSecurityGroupObjectId": "64504217-ad05-411d-a373-7031440137fa",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "Conditional Access Administrator",
+    "roleTemplateId": "b1be1c3e-b65d-4f19-8427-f6fa0d97feb9",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-ConditionalAccessAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-ConditionalAccessAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-ConditionalAccessAdministrator-Eligble",
+    "eamTierLevelName": "ControlPlane",
+    "eamTierLevelTagValue": "0",
+    "entraOpsCategories": [
+      "identity",
+      "securityAndCompliance"
+    ],
+    "primaryGovernanceCategory": "identity",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "9ef5b88c-e705-4719-ac20-cb78a6a66c65",
+    "eligibleAssignmentSecurityGroupObjectId": "2608e462-d483-4c0e-94c6-db893f538e7d",
+    "activeAssignmentSecurityGroupObjectId": "52e5ba66-7653-4454-acef-8821411c324d",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "Teams Communications Administrator",
+    "roleTemplateId": "baf37b3a-610e-45da-9e62-d9d1e5e8914b",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-TeamsCommunicationsAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-TeamsCommunicationsAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-TeamsCommunicationsAdministrator-Eligble",
+    "eamTierLevelName": "ManagementPlane",
+    "eamTierLevelTagValue": "1",
+    "entraOpsCategories": [
+      "collaboration"
+    ],
+    "primaryGovernanceCategory": "collaboration",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "5e973593-bd89-43fa-98a1-3288204ecefc",
+    "eligibleAssignmentSecurityGroupObjectId": "49890625-4ddd-4d9f-99a2-7f3e5c7b54a4",
+    "activeAssignmentSecurityGroupObjectId": "01c723c7-9f2b-44cf-894f-c1b1f1d4d60a",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "AI Administrator",
+    "roleTemplateId": "d2562ede-74db-457e-a7b6-544e236ebb61",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-AIAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-AIAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-AIAdministrator-Eligble",
+    "eamTierLevelName": "ControlPlane",
+    "eamTierLevelTagValue": "0",
+    "entraOpsCategories": [
+      "collaboration",
+      "identity"
+    ],
+    "primaryGovernanceCategory": "identity",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "a7aaa66b-aacf-4f12-aaa4-a5ea6b9a17c5",
+    "eligibleAssignmentSecurityGroupObjectId": "867ba2fd-625f-431b-b939-fa64b12ecd42",
+    "activeAssignmentSecurityGroupObjectId": "0b49702f-95b6-4820-99b7-80de4408783f",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "Privileged Role Administrator",
+    "roleTemplateId": "e8611ab8-c189-46e8-94e1-60213ab1f814",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-PrivilegedRoleAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-PrivilegedRoleAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-PrivilegedRoleAdministrator-Eligble",
+    "eamTierLevelName": "ControlPlane",
+    "eamTierLevelTagValue": "0",
+    "entraOpsCategories": [
+      "identity"
+    ],
+    "primaryGovernanceCategory": "identity",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "74d382e6-d619-448a-8041-f65487a4a63f",
+    "eligibleAssignmentSecurityGroupObjectId": "9012b32d-267c-48c6-95a9-f0f17e86bf26",
+    "activeAssignmentSecurityGroupObjectId": "a0773ce1-b721-4045-964c-d858c9688b73",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "SharePoint Administrator",
+    "roleTemplateId": "f28a1f50-f6e7-4571-818b-6a12f2af6b6c",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-SharePointAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-SharePointAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-SharePointAdministrator-Eligble",
+    "eamTierLevelName": "ManagementPlane",
+    "eamTierLevelTagValue": "1",
+    "entraOpsCategories": [
+      "collaboration"
+    ],
+    "primaryGovernanceCategory": "collaboration",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "fdf63ec4-a92b-4e46-ae22-8b91840f6694",
+    "eligibleAssignmentSecurityGroupObjectId": "9d1b85e2-6fa4-4ee7-9de8-589516627ebf",
+    "activeAssignmentSecurityGroupObjectId": "510898b0-b6d4-4d66-8929-129dd7ac412b",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "Global Reader",
+    "roleTemplateId": "f2ef992c-3afb-46b9-b7cf-a126ee74c451",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-GlobalReader",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-GlobalReader-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-GlobalReader-Eligble",
+    "eamTierLevelName": "ControlPlane",
+    "eamTierLevelTagValue": "0",
+    "entraOpsCategories": [
+      "readOnly"
+    ],
+    "primaryGovernanceCategory": "readOnly",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "f35f8d75-62a8-4986-be3f-d0f76b48b0b8",
+    "eligibleAssignmentSecurityGroupObjectId": "ac20ca8f-9fe6-460c-ac43-0b06042947d1",
+    "activeAssignmentSecurityGroupObjectId": "e45a106a-8451-4046-b2a0-ba4842f1a76c",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "Groups Administrator",
+    "roleTemplateId": "fdd7a751-b60b-444a-984c-02652fe8fa1c",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-GroupsAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-GroupsAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-GroupsAdministrator-Eligble",
+    "eamTierLevelName": "ControlPlane",
+    "eamTierLevelTagValue": "0",
+    "entraOpsCategories": [
+      "collaboration",
+      "identity"
+    ],
+    "primaryGovernanceCategory": "identity",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "76162934-b703-475c-8863-5cfd7cf5441d",
+    "eligibleAssignmentSecurityGroupObjectId": "637a360e-f9aa-4347-bdba-1b6da7fd299b",
+    "activeAssignmentSecurityGroupObjectId": "02bc4e3c-3fe5-4332-a63b-48cfc6561b45",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  },
+  {
+    "roleName": "User Administrator",
+    "roleTemplateId": "fe930be7-5e62-47db-91af-98c3a49a38b1",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-UserAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-UserAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-UserAdministrator-Eligble",
+    "eamTierLevelName": "ControlPlane",
+    "eamTierLevelTagValue": "0",
+    "entraOpsCategories": [
+      "identity"
+    ],
+    "primaryGovernanceCategory": "identity",
+    "restrictedAdminUnitDisplayName": "T0-IAM-GDAP-SecurityGroups",
+    "roleAssignableSecurityGroupObjectId": "73ceb667-93f0-48a4-85c8-8dd43d4acec3",
+    "eligibleAssignmentSecurityGroupObjectId": "ed833305-aa08-49a1-9f2b-58b124e97b0f",
+    "activeAssignmentSecurityGroupObjectId": "9117f149-50e5-476b-bf5d-88c731b218e6",
+    "restrictedAdminUnitObjectId": "ecde813e-0131-4b59-9a91-c718419e7db4"
+  }
+]
