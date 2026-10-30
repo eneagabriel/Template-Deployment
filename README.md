@@ -20,10 +20,10 @@ $tenantFqdn = "bankenit00008681e01.onmicrosoft.com"
 
 ```json
 {
-"roleName": "Global Administrator",
-"roleTemplateId": "62e90394-69f5-4237-9190-012177145e10",
-"securityGroupName": "GOV-PIE-GlobalAdministrator",
-"assignmentType": "Eligible"
+    "roleName": "Global Administrator",
+    "roleTemplateId": "62e90394-69f5-4237-9190-012177145e10",
+    "securityGroupName": "GOV-PIE-GlobalAdministrator",
+    "assignmentType": "Eligible"
 }
 ```
 
@@ -37,17 +37,17 @@ Folgendes JSON befüllen und Werte ändern. Leere Werte im Template werden autom
 
 ```json
 {
-"roleName": "Security Administrator",
-"roleTemplateId": "194ae4cb-b126-40b2-bd5b-6091b380977d",
-"roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-SecurityAdministrator",
-"activeAssignmentSecurityGroupName": "",
-"eligibleAssignmentSecurityGroupName": "",
-"eamTierLevelName": "",
-"eamTierLevelTagValue": "",
-"entraOpsCategories": [
-],
-"primaryGovernanceCategory": "",
-"restrictedAdminUnitDisplayName": ""
+    "roleName": "Security Administrator",
+    "roleTemplateId": "194ae4cb-b126-40b2-bd5b-6091b380977d",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIM-SecurityAdministrator",
+    "activeAssignmentSecurityGroupName": "",
+    "eligibleAssignmentSecurityGroupName": "",
+    "eamTierLevelName": "",
+    "eamTierLevelTagValue": "",
+    "entraOpsCategories": [
+    ],
+    "primaryGovernanceCategory": "",
+    "restrictedAdminUnitDisplayName": ""
 }
 ```
 
@@ -55,7 +55,7 @@ Füllen der fehlenden Werte ist automatisiert - neue GDAP Gruppen werden automat
 
 ```powershell
 $tenantFqdn = "bankenit00008681e01.onmicrosoft.com"
-.\Get-GdapRoleTierClassification.ps1 -json .\pim\$($tenantFqdn)\Bnk_gdap_pimRoleAssignments.json -OutputFile .\pim\$($tenantFqdn)\Bnk_gdap_pimRoleAssignments.json
+.\Get-GdapRoleTierClassification.ps1 -json .\gdap\$($tenantFqdn)\Bnk_gdap_pimRoleAssignments.json -OutputFile .\gdap\$($tenantFqdn)\Bnk_gdap_pimRoleAssignments.json
 ```
 
 ### 03.02 Gruppen anlegen
@@ -67,7 +67,7 @@ Basis zur Anlage der Gruppen ist Output von `Get-GdapRoleTierClassification.ps1`
 
 ```powershell
 $tenantFqdn = "bankenit00008681e01.onmicrosoft.com"
-.\Deploy-GdapPimGroups.ps1 -TenantFqdn $tenantFqdn -GdapPimRoleConfiguration .\pim\$($tenantFqdn)\Bnk_gdap_pimRoleAssignments.json -OutputPath .\pim\$($tenantFqdn)\current\CurrentDeployment_Bnk_gdap_pimRoleAssignments.json
+.\Deploy-GdapPimGroups.ps1 -TenantFqdn $tenantFqdn -GdapPimRoleConfiguration .\gdap\$($tenantFqdn)\Bnk_gdap_pimRoleAssignments.json -OutputPath .\gdap\$($tenantFqdn)\current\CurrentDeployment_Bnk_gdap_pimRoleAssignments.json
 ```
 
 Mit Abschluss wird die Konfiguration inklusive objectIds unter 
