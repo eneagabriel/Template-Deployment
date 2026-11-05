@@ -9,7 +9,11 @@ param(
 
     [Parameter(Mandatory)]
     [ValidateNotNullOrEmpty()]
-    [string]$TenantFqdn
+    [string]$TenantFqdn,
+
+    [Parameter()]
+    [ValidateNotNullOrEmpty()]
+    [string]$OutputPath = "$($TenantFqdn)_pimRoleAssignments.json"
 )
 
 Set-StrictMode -Version Latest
@@ -34,6 +38,7 @@ function Invoke-GraphRequest {
         Method      = $Method
         Uri         = $Uri
         ContentType = 'application/json'
+        OutputType  = 'PSObject'
     }
 
     if ($PSBoundParameters.ContainsKey('Body')) {
@@ -55,35 +60,64 @@ function Get-GraphCollection {
     $nextUri = $Uri
 
     while (-not [string]::IsNullOrWhiteSpace($nextUri)) {
-        $requestParameters = @{
-            Method = 'GET'
-            Uri    = $nextUri
-        }
-        $response = Invoke-GraphRequest @requestParameters
+        $response = Invoke-GraphRequest -Method GET -Uri $nextUri
 
-        $valueProperty = $response.PSObject.Properties['value']
-        if ($null -ne $valueProperty -and $null -ne $valueProperty.Value) {
-            foreach ($item in @($valueProperty.Value)) {
-                $items.Add($item)
+        if ($null -eq $response) {
+            throw "Graph returned a null collection response for '$nextUri'."
+        }
+
+        if ($response -is [System.Collections.IDictionary]) {
+            if (-not $response.Contains('value')) {
+                throw "Graph collection response is missing 'value' for '$nextUri'."
+            }
+
+            $values = $response['value']
+            $nextLink = if ($response.Contains('@odata.nextLink')) {
+                [string]$response['@odata.nextLink']
+            }
+            else {
+                $null
+            }
+        }
+        else {
+            $valueProperty = $response.PSObject.Properties['value']
+
+            if ($null -eq $valueProperty) {
+                throw (
+                    "Graph collection response of type '{0}' is missing 'value' for '{1}'." -f
+                    $response.GetType().FullName,
+                    $nextUri
+                )
+            }
+
+            $values = $valueProperty.Value
+            $nextLinkProperty = $response.PSObject.Properties['@odata.nextLink']
+
+            $nextLink = if ($null -ne $nextLinkProperty) {
+                [string]$nextLinkProperty.Value
+            }
+            else {
+                $null
             }
         }
 
-        $nextLinkProperty = $response.PSObject.Properties['@odata.nextLink']
-
         if (
-            $null -ne $nextLinkProperty -and
-            -not [string]::IsNullOrWhiteSpace([string]$nextLinkProperty.Value)
+            $null -eq $values -or
+            $values -is [string] -or
+            $values -isnot [System.Collections.IEnumerable]
         ) {
-            $nextUri = [string]$nextLinkProperty.Value
+            throw "Graph collection response contains an invalid 'value' for '$nextUri'."
         }
-        else {
-            $nextUri = $null
+
+        foreach ($item in $values) {
+            $items.Add($item)
         }
+
+        $nextUri = $nextLink
     }
 
     return $items.ToArray()
 }
-
 function Escape-ODataString {
     [CmdletBinding()]
     param(
@@ -122,7 +156,7 @@ function Get-RoleDefinition {
 
     if ($roleDefinition.displayName -ne $ExpectedRoleName) {
         Write-Warning (
-            "JSON roleName '{0}' does not match role definition display name '{1}'." -f
+            ("JSON roleName '{0}' does not match role definition display name '{1}'.") -f
             $ExpectedRoleName,
             $roleDefinition.displayName
         )
@@ -298,8 +332,10 @@ function Invoke-PimAssignmentRequest {
 
             if ($attempt -ge $MaxAttempts) {
                 throw (
-                    "PIM could not resolve principal '{0}' after {1} attempts. " +
-                    "The last Graph error was: {2}" -f
+                    (
+                        "PIM could not resolve principal '{0}' after {1} attempts. " +
+                        "The last Graph error was: {2}"
+                    ) -f
                     $Body.principalId,
                     $MaxAttempts,
                     $errorRecord.Exception.Message
@@ -307,8 +343,10 @@ function Invoke-PimAssignmentRequest {
             }
 
             Write-Warning (
-                "PIM cannot resolve principal '{0}' yet. " +
-                "Retrying in {1} seconds (attempt {2} of {3})." -f
+                (
+                    "PIM cannot resolve principal '{0}' yet. " +
+                    "Retrying in {1} seconds (attempt {2} of {3})."
+                ) -f
                 $Body.principalId,
                 $DelaySeconds,
                 $attempt,
@@ -416,11 +454,200 @@ function Add-EligibleRoleAssignment {
     Invoke-PimAssignmentRequest @requestParameters | Out-Null
 }
 
+function Get-PimDeploymentKey {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [guid]$RoleTemplateId,
+
+        [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
+        [string]$GroupName,
+
+        [Parameter(Mandatory)]
+        [ValidateSet('Eligible', 'Active')]
+        [string]$AssignmentType
+    )
+
+    # Serialize the components so punctuation in a group name is unambiguous.
+    ConvertTo-Json -InputObject @(
+        $RoleTemplateId.ToString('D')
+        $GroupName.ToLowerInvariant()
+        $AssignmentType.ToLowerInvariant()
+    ) -Compress
+}
+
+function Read-PimDeploymentOutput {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path
+    )
+
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return
+    }
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "Output path '$Path' is not a file."
+    }
+
+    try {
+        $entries = ConvertFrom-Json -InputObject (
+            Get-Content -LiteralPath $Path -Raw
+        ) -NoEnumerate
+    }
+    catch {
+        throw "Failed to parse output JSON '$Path': $($_.Exception.Message)"
+    }
+
+    if ($entries -isnot [array]) {
+        throw "Output JSON '$Path' must contain a JSON array, including for one entry."
+    }
+
+    $seenKeys = [System.Collections.Generic.HashSet[string]]::new()
+
+    foreach ($entry in $entries) {
+        if ($entry -isnot [pscustomobject]) {
+            throw "Output JSON '$Path' contains an entry that is not a JSON object."
+        }
+
+        foreach ($propertyName in @(
+            'roleName',
+            'roleTemplateId',
+            'securityGroupName',
+            'assignmentType',
+            'roleAssignableSecurityGroupName',
+            'roleAssignableSecurityGroupObjectId'
+        )) {
+            $property = $entry.PSObject.Properties[$propertyName]
+
+            if (
+                $null -eq $property -or
+                [string]::IsNullOrWhiteSpace([string]$property.Value)
+            ) {
+                throw "An output entry is missing '$propertyName'."
+            }
+        }
+
+        $templateId = [guid]::Empty
+        $groupId = [guid]::Empty
+
+        if (
+            -not [guid]::TryParse(
+                [string]$entry.roleTemplateId, [ref]$templateId
+            ) -or
+            $templateId -eq [guid]::Empty
+        ) {
+            throw "Invalid roleTemplateId in output for '$($entry.roleName)'."
+        }
+
+        if (
+            -not [guid]::TryParse(
+                [string]$entry.roleAssignableSecurityGroupObjectId, [ref]$groupId
+            ) -or
+            $groupId -eq [guid]::Empty
+        ) {
+            throw "Invalid group object ID in output for '$($entry.roleName)'."
+        }
+
+        if ($entry.assignmentType -notin @('Eligible', 'Active')) {
+            throw "Invalid assignmentType in output for '$($entry.roleName)'."
+        }
+
+        if ($entry.securityGroupName -cne $entry.roleAssignableSecurityGroupName) {
+            throw "The two group-name fields differ in output for '$($entry.roleName)'."
+        }
+
+        $key = Get-PimDeploymentKey `
+            -RoleTemplateId $templateId `
+            -GroupName $entry.roleAssignableSecurityGroupName `
+            -AssignmentType $entry.assignmentType
+
+        if (-not $seenKeys.Add($key)) {
+            throw "Duplicate output entry for '$($entry.roleName)' and '$($entry.roleAssignableSecurityGroupName)'."
+        }
+
+        Write-Output $entry
+    }
+}
+
+function Save-PimJsonArray {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path,
+
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]]$Entries
+    )
+
+    $directory = [System.IO.Path]::GetDirectoryName($Path)
+    [System.IO.Directory]::CreateDirectory($directory) | Out-Null
+
+    $temporaryPath = Join-Path $directory (
+        '.pim-{0}.tmp' -f [guid]::NewGuid().ToString('N')
+    )
+
+    try {
+        $json = ConvertTo-Json -InputObject @($Entries) -Depth 20
+
+        Set-Content -LiteralPath $temporaryPath -Value $json -Encoding utf8NoBOM
+
+        # The temporary file is in the destination directory.
+        [System.IO.File]::Move($temporaryPath, $Path, $true)
+    }
+    finally {
+        if (Test-Path -LiteralPath $temporaryPath) {
+            Remove-Item -LiteralPath $temporaryPath -Force
+        }
+    }
+}
+
 if (-not (Test-Path -LiteralPath $JsonPath -PathType Leaf)) {
     throw "JSON file '$JsonPath' does not exist or is not a file."
 }
 
-$resolvedJsonPath = (Resolve-Path -LiteralPath $JsonPath).Path
+
+$inputPathInfo = Resolve-Path -LiteralPath $JsonPath
+
+if ($inputPathInfo.Provider.Name -ne 'FileSystem') {
+    throw 'JsonPath must be a filesystem path.'
+}
+
+$resolvedJsonPath = $inputPathInfo.ProviderPath
+
+$outputProvider = $null
+$outputDrive = $null
+
+$resolvedOutputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
+    $OutputPath,
+    [ref]$outputProvider,
+    [ref]$outputDrive
+)
+
+if ($outputProvider.Name -ne 'FileSystem') {
+    throw 'OutputPath must be a filesystem path.'
+}
+
+$pathComparison = if ($IsWindows) {
+    [System.StringComparison]::OrdinalIgnoreCase
+}
+else {
+    [System.StringComparison]::Ordinal
+}
+
+if ([string]::Equals(
+    $resolvedJsonPath,
+    $resolvedOutputPath,
+    $pathComparison
+)) {
+    throw 'JsonPath and OutputPath must refer to different files.'
+}
+
+Write-Host "Input JSON:  $resolvedJsonPath"
+Write-Host "Output JSON: $resolvedOutputPath"
 
 try {
     $configuration = @(
@@ -436,59 +663,88 @@ if ($configuration.Count -eq 0) {
     throw "The JSON file '$resolvedJsonPath' contains no role entries."
 }
 
-$validatedEntries = foreach ($entry in $configuration) {
-    foreach ($propertyName in @(
-        'roleName',
-        'roleTemplateId',
-        'securityGroupName',
-        'assignmentType'
-    )) {
-        $property = $entry.PSObject.Properties[$propertyName]
+$validatedEntries = @(
+    foreach ($entry in $configuration) {
+        if ($entry -isnot [pscustomobject]) {
+            throw 'Each input entry must be a JSON object.'
+        }
+
+        foreach ($propertyName in @(
+            'roleName',
+            'roleTemplateId',
+            'roleAssignableSecurityGroupName',
+            'assignmentType'
+        )) {
+            $property = $entry.PSObject.Properties[$propertyName]
+
+            if (
+                $null -eq $property -or
+                [string]::IsNullOrWhiteSpace([string]$property.Value)
+            ) {
+                throw "A JSON entry is missing the required property '$propertyName'."
+            }
+        }
+
+        $roleDefinitionId = [guid]::Empty
 
         if (
-            $null -eq $property -or
-            [string]::IsNullOrWhiteSpace([string]$property.Value)
+            -not [guid]::TryParse(
+                [string]$entry.roleTemplateId,
+                [ref]$roleDefinitionId
+            ) -or
+            $roleDefinitionId -eq [guid]::Empty
         ) {
-            throw "A JSON entry is missing the required property '$propertyName'."
+            throw "'$($entry.roleTemplateId)' is not a valid roleTemplateId GUID."
+        }
+
+        $assignmentType = switch ([string]$entry.assignmentType) {
+            'Eligible' { 'Eligible' }
+            'Active'   { 'Active' }
+            default {
+                throw "assignmentType for '$($entry.roleName)' must be 'Eligible' or 'Active'."
+            }
+        }
+
+        [pscustomobject]@{
+            RoleName                        = [string]$entry.roleName
+            RoleDefinitionId                = $roleDefinitionId
+            RoleAssignableSecurityGroupName = [string]$entry.roleAssignableSecurityGroupName
+            AssignmentType                  = $assignmentType
         }
     }
-
-    $roleDefinitionId = [guid]::Empty
-    if (
-        -not [guid]::TryParse(
-            [string]$entry.roleTemplateId,
-            [ref]$roleDefinitionId
-        )
-    ) {
-        throw "'$($entry.roleTemplateId)' is not a valid roleTemplateId GUID."
-    }
-
-    $assignmentType = [string]$entry.assignmentType
-    if ($assignmentType -notin @('Eligible', 'Active')) {
-        throw (
-            "assignmentType for role '{0}' must be either 'Eligible' or 'Active'." -f
-            $entry.roleName
-        )
-    }
-
-    [pscustomobject]@{
-        RoleName         = [string]$entry.roleName
-        RoleDefinitionId = $roleDefinitionId
-        SecurityGroupName = [string]$entry.securityGroupName
-        AssignmentType   = $assignmentType
-    }
-}
+)
 
 $duplicateGroupNames = @(
     $validatedEntries |
-        Group-Object -Property SecurityGroupName |
+        Group-Object -Property RoleAssignableSecurityGroupName |
         Where-Object Count -gt 1
 )
 
 if ($duplicateGroupNames.Count -gt 0) {
     $names = $duplicateGroupNames.Name -join ', '
-    throw "Duplicate securityGroupName values were found in the JSON: $names"
+    throw "Duplicate roleAssignableSecurityGroupName values were found in the input JSON: $names"
 }
+
+$deploymentEntries = [System.Collections.Generic.List[object]]::new()
+
+$previousEntriesByKey = @{}
+
+foreach ($savedEntry in @(Read-PimDeploymentOutput -Path $resolvedOutputPath)) {
+    $key = Get-PimDeploymentKey `
+        -RoleTemplateId ([guid]$savedEntry.roleTemplateId) `
+        -GroupName $savedEntry.roleAssignableSecurityGroupName `
+        -AssignmentType $savedEntry.assignmentType
+
+    $previousEntriesByKey[$key] = $savedEntry
+}
+
+# Build a fresh snapshot from this run's input.
+$deploymentEntries = [System.Collections.Generic.List[object]]::new()
+
+$outputDirectory = [System.IO.Path]::GetDirectoryName($resolvedOutputPath)
+[System.IO.Directory]::CreateDirectory($outputDirectory) | Out-Null
+
+Write-Host "Loaded $($previousEntriesByKey.Count) previous entries for object-ID checks."
 
 $scopes = @(
     'Group.ReadWrite.All'
@@ -511,7 +767,7 @@ try {
         throw 'Microsoft Graph authentication did not produce a valid context.'
     }
 
-    foreach ($entry in $validatedEntries) {
+ foreach ($entry in $validatedEntries) {
         Write-Host (
             [Environment]::NewLine +
             "Processing: $($entry.RoleName)"
@@ -521,15 +777,61 @@ try {
             RoleTemplateId   = $entry.RoleDefinitionId
             ExpectedRoleName = $entry.RoleName
         }
+
         $roleDefinition = Get-RoleDefinition @roleDefinitionParameters
 
-        $groupParameters = @{
-            DisplayName = $entry.SecurityGroupName
+        # This helper looks up the group first and validates existing groups.
+        $group = Get-OrCreateRoleAssignableGroup `
+            -DisplayName $entry.RoleAssignableSecurityGroupName
+
+        $resolvedGroupId = [guid]$group.id
+
+        if ($resolvedGroupId -eq [guid]::Empty) {
+            throw "Graph returned an empty group ID for '$($entry.RoleName)'."
         }
-        $group = Get-OrCreateRoleAssignableGroup @groupParameters
+
+        if (
+            [string]$group.displayName -cne
+            $entry.RoleAssignableSecurityGroupName
+        ) {
+            throw (
+                ("Group-name mismatch for role '{0}'. Requested '{1}', Graph returned '{2}'.") -f
+                $entry.RoleName,
+                $entry.RoleAssignableSecurityGroupName,
+                $group.displayName
+            )
+        }
+
+        $entryKey = Get-PimDeploymentKey `
+            -RoleTemplateId $entry.RoleDefinitionId `
+            -GroupName $entry.RoleAssignableSecurityGroupName `
+            -AssignmentType $entry.AssignmentType
+
+        $hasPreviousEntry = $previousEntriesByKey.ContainsKey($entryKey)
+
+        if ($hasPreviousEntry) {
+            $previousEntry = $previousEntriesByKey[$entryKey]
+            $savedGroupId = [guid]$previousEntry.roleAssignableSecurityGroupObjectId
+
+            # Check identity BEFORE making this role assignment.
+            if ($savedGroupId -ne $resolvedGroupId) {
+                throw (
+                    (
+                        "Group object ID mismatch for role '{0}', group '{1}'. " +
+                        "Previous output contains '{2}', but Entra ID returned '{3}'. " +
+                        "No assignment was submitted for this entry. " +
+                        "The output file has not been replaced."
+                    ) -f
+                    $entry.RoleName,
+                    $entry.RoleAssignableSecurityGroupName,
+                    $savedGroupId,
+                    $resolvedGroupId
+                )
+            }
+        }
 
         $assignmentParameters = @{
-            GroupId          = [guid]$group.id
+            GroupId          = $resolvedGroupId
             RoleDefinitionId = [guid]$roleDefinition.id
             RoleName         = $entry.RoleName
         }
@@ -538,16 +840,41 @@ try {
             'Active' {
                 Add-ActiveRoleAssignment @assignmentParameters
             }
-
             'Eligible' {
                 Add-EligibleRoleAssignment @assignmentParameters
             }
         }
+
+        # An existing assignment or accepted request counts as success.
+        $deploymentEntries.Add(
+            [pscustomobject][ordered]@{
+                roleName                            = $entry.RoleName
+                roleTemplateId                      = $entry.RoleDefinitionId.ToString('D')
+                securityGroupName                   = $entry.RoleAssignableSecurityGroupName
+                assignmentType                      = $entry.AssignmentType
+                roleAssignableSecurityGroupName     = $entry.RoleAssignableSecurityGroupName
+                roleAssignableSecurityGroupObjectId = $resolvedGroupId.ToString('D')
+            }
+        )
+
+        if (-not $hasPreviousEntry) {
+            Write-Warning (
+                ("New deployment entry: role '{0}', group '{1}', assignment '{2}'.") -f
+                $entry.RoleName,
+                $entry.RoleAssignableSecurityGroupName,
+                $entry.AssignmentType
+            )
+        }
     }
+
+    # Replace the output only after every input entry succeeds.
+    Save-PimJsonArray `
+        -Path $resolvedOutputPath `
+        -Entries ($deploymentEntries.ToArray())
 
     Write-Host (
         [Environment]::NewLine +
-        'All entries were processed successfully.'
+        "All entries were processed successfully. Saved snapshot: $resolvedOutputPath"
     ) -ForegroundColor Green
 }
 finally {

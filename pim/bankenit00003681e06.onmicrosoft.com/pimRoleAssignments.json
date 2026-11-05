@@ -1,0 +1,38 @@
+[
+  {
+    "roleName": "Global Administrator",
+    "roleTemplateId": "62e90394-69f5-4237-9190-012177145e10",
+    "assignmentType": "Eligible",
+    "roleAssignableSecurityGroupName": "GOV-PIE-GlobalAdministrator"
+  },
+  {
+    "roleName": "Global Reader",
+    "roleTemplateId": "f2ef992c-3afb-46b9-b7cf-a126ee74c451",
+    "assignmentType": "Active",
+    "roleAssignableSecurityGroupName": "GOV-PIM-GlobalReader"
+  },
+  {
+    "roleName": "AI Administrator",
+    "roleTemplateId": "d2562ede-74db-457e-a7b6-544e236ebb61",
+    "assignmentType": "Eligible",
+    "roleAssignableSecurityGroupName": "GOV-PIE-AIAdministrator"
+  },
+  {
+    "roleName": "Security Administrator",
+    "roleTemplateId": "194ae4cb-b126-40b2-bd5b-6091b380977d",
+    "assignmentType": "Eligible",
+    "roleAssignableSecurityGroupName": "GOV-PIE-SecurityAdministrator"
+  },
+  {
+    "roleName": "Security Operator",
+    "roleTemplateId": "5f2222b1-57c3-48ba-8ad5-d4759f1fde6f",
+    "assignmentType": "Eligible",
+    "roleAssignableSecurityGroupName": "GOV-PIE-SecurityOperator"
+  },
+  {
+    "roleName": "Security Reader",
+    "roleTemplateId": "5d6b6bb7-de71-4623-b4af-96380a352509",
+    "assignmentType": "Active",
+    "roleAssignableSecurityGroupName": "GOV-PIM-SecurityReader"
+  }
+]
