@@ -1,0 +1,60 @@
+{
+    "iamStage": "Integration",
+    "governanceTenantPrimaryDomain": "bankenit00003681n06.onmicrosoft.com",
+    "governanceTenantId": "",
+    "tenantGroupBank": [
+        {
+            "tenantPrimaryDomain": "bankenit00008840t01.onmicrosoft.com",
+            "tenantId": ""
+        },
+        {
+            "tenantPrimaryDomain": "bankenit00008629t01.onmicrosoft.com",
+            "tenantId": ""
+        },
+        {
+            "tenantPrimaryDomain": "bankenit00008635T01.onmicrosoft.com",
+            "tenantId": ""
+        },
+        {
+            "tenantPrimaryDomain": "bankenit00008689T01.onmicrosoft.com",
+            "tenantId": ""
+        },
+        {
+            "tenantPrimaryDomain": "bankenit00008690T01.onmicrosoft.com",
+            "tenantId": ""
+        },
+        {
+            "tenantPrimaryDomain": "bankenit00008093e01.onmicrosoft.com",
+            "tenantId": ""
+        },
+                {
+            "tenantPrimaryDomain": "bankenit00008620t01.onmicrosoft.com",
+            "tenantId": ""
+        },
+        {
+            "tenantPrimaryDomain": "bankenit00008817e01.onmicrosoft.com",
+            "tenantId": ""
+        },
+        {
+            "tenantPrimaryDomain": "bankenit00008113t01.onmicrosoft.com",
+            "tenantId": ""
+        },
+        {
+            "tenantPrimaryDomain": "bankenit00008574t01.onmicrosoft.com",
+            "tenantId": ""
+        }
+    ],
+    "tenantGroupInhouse": [
+        {
+            "tenantPrimaryDomain": "fiduciagadtest.onmicrosoft.com",
+            "tenantId": ""
+        }
+    ],
+    "tenantGroupResource": [
+        {
+            "tenantPrimaryDomain": "bankenit00003681n01.onmicrosoft.com",
+            "tenantId": ""
+        }
+    ]
+
+}

@@ -1,0 +1,46 @@
+{
+    "id": "7cd12830-70eb-401d-88fd-426398cc493d",
+    "displayName": "Bnk-Tier0-Global",
+    "description": "",
+    "createdDateTime": "2026-10-30T16:24:49.7344315Z",
+    "lastModifiedDateTime": "2026-10-30T16:24:49.7344321Z",
+    "version": "1",
+    "multiTenantApplicationsToProvision": [
+        {
+            "appId": "56e35d08-2f29-46c1-8362-06842d5d1e67",
+            "objectId": "0ff5cce0-ac1f-43f8-ae52-72f181fc9a73",
+            "displayName": "DEV_CRSISP_GovernanceApplication",
+            "requiredResourceAccesses": [
+                {
+                    "resourceAppId": "00000003-0000-0000-c000-000000000000",
+                    "permissions": [
+                        {
+                            "id": "e1fe6dd8-ba31-4d61-89e7-88639da4683d",
+                            "name": "User.Read",
+                            "type": "scope"
+                        },
+                        {
+                            "id": "df021288-bdef-4463-88db-98f22de89214",
+                            "name": "User.Read.All",
+                            "type": "role"
+                        }
+                    ]
+                }
+            ]
+        }
+    ],
+    "delegatedAdministrationRoleAssignments": [
+        {
+            "groupDisplayName": "GDAP-Bnk-PIM-GlobalAdministrator",
+            "roleTemplates": [
+                {
+                    "id": "62e90394-69f5-4237-9190-012177145e10",
+                    "name": "Global Administrator"
+                }
+            ],
+            "group": {
+                "id": "d3894cc0-cc81-495f-a6a3-49305a3455ee"
+            }
+        }
+    ]
+}

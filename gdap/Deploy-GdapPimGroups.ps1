@@ -23,8 +23,6 @@ $scriptCmdlet = $PSCmdlet
 $graphBase = 'https://graph.microsoft.com/v1.0'
 
 $groupCache = @{}
-$adminUnitCache = @{}
-$adminUnitMemberCache = @{}
 $createdObjectIds = [System.Collections.Generic.HashSet[string]]::new()
 $results = [System.Collections.Generic.List[object]]::new()
 
@@ -335,164 +333,6 @@ function Get-OrCreateGroup {
     return $group
 }
 
-function Get-OrCreateRestrictedAdminUnit {
-    param(
-        [Parameter(Mandatory)]
-        [string] $DisplayName
-    )
-
-    if ($adminUnitCache.ContainsKey($DisplayName)) {
-        return $adminUnitCache[$DisplayName]
-    }
-
-    $queryParameters = @{
-        Resource    = 'directory/administrativeUnits'
-        DisplayName = $DisplayName
-        Select      = 'id,displayName,isMemberManagementRestricted,membershipType'
-    }
-
-    $uri = Get-DisplayNameQueryUri @queryParameters
-    $matchingUnits = @(Get-GraphCollection -Uri $uri)
-
-    if ($matchingUnits.Count -gt 1) {
-        throw "Multiple administrative units have displayName '$DisplayName'. Resolve the ambiguity before deployment."
-    }
-
-    if ($matchingUnits.Count -eq 1) {
-        $existing = $matchingUnits[0]
-
-        if ($existing.isMemberManagementRestricted -ne $true) {
-            throw "Administrative unit '$DisplayName' exists but is not restricted."
-        }
-
-
-        $membershipTypeProperty = $existing.PSObject.Properties['membershipType']
-
-        if (
-            $membershipTypeProperty -and
-            $membershipTypeProperty.Value -eq 'Dynamic'
-        ) {
-            throw "Administrative unit '$DisplayName' must use assigned membership."
-        }
-
-
-        $adminUnit = [pscustomobject]@{
-            Id          = [string] $existing.id
-            DisplayName = [string] $existing.displayName
-        }
-
-        Write-Host (
-            "Using existing restricted administrative unit '$DisplayName' ($($adminUnit.Id))."
-        )
-    }
-    else {
-        $adminUnit = [pscustomobject]@{
-            Id          = $null
-            DisplayName = $DisplayName
-        }
-
-        if ($scriptCmdlet.ShouldProcess(
-            $DisplayName,
-            'Create restricted management administrative unit'
-        )) {
-            $requestParameters = @{
-                Method = 'POST'
-                Uri    = "$graphBase/directory/administrativeUnits"
-                Body   = @{
-                    displayName                  = $DisplayName
-                    isMemberManagementRestricted = $true
-                }
-            }
-
-            $created = Invoke-Graph @requestParameters
-            $adminUnit.Id = [string] $created.id
-
-            if ([string]::IsNullOrWhiteSpace($adminUnit.Id)) {
-                throw "Graph did not return an object ID when creating administrative unit '$DisplayName'."
-            }
-
-            $null = $createdObjectIds.Add($adminUnit.Id)
-
-            # A newly created unit is empty. No lookup/polling is necessary.
-            $adminUnitMemberCache[$adminUnit.Id] =
-                [System.Collections.Generic.HashSet[string]]::new()
-
-            Write-Host (
-                "Created restricted administrative unit '$DisplayName' ($($adminUnit.Id))."
-            )
-        }
-        else {
-            $deploymentState.Complete = $false
-        }
-    }
-
-    $adminUnitCache[$DisplayName] = $adminUnit
-    return $adminUnit
-}
-
-function Ensure-AdminUnitMembership {
-    param(
-        [Parameter(Mandatory)]
-        [object] $AdminUnit,
-
-        [Parameter(Mandatory)]
-        [object] $Group
-    )
-
-    $target = "$($Group.DisplayName) -> $($AdminUnit.DisplayName)"
-    $action = 'Add source group to restricted management administrative unit'
-
-    if (-not $AdminUnit.Id -or -not $Group.Id) {
-        # Creation was skipped, usually because of -WhatIf.
-        $deploymentState.Complete = $false
-        $null = $scriptCmdlet.ShouldProcess($target, $action)
-        return
-    }
-
-    if (-not $adminUnitMemberCache.ContainsKey($AdminUnit.Id)) {
-        $memberIds = [System.Collections.Generic.HashSet[string]]::new()
-        $uri = '{0}/directory/administrativeUnits/{1}/members?$select=id' -f
-            $graphBase, $AdminUnit.Id
-
-        foreach ($member in Get-GraphCollection -Uri $uri) {
-            $null = $memberIds.Add([string] $member.id)
-        }
-
-        $adminUnitMemberCache[$AdminUnit.Id] = $memberIds
-    }
-
-    $members = $adminUnitMemberCache[$AdminUnit.Id]
-
-    if ($members.Contains($Group.Id)) {
-        Write-Host (
-            "Group '$($Group.DisplayName)' is already protected by '$($AdminUnit.DisplayName)'."
-        )
-        return
-    }
-
-    if ($scriptCmdlet.ShouldProcess($target, $action)) {
-        $requestParameters = @{
-            Method = 'POST'
-            Uri    = '{0}/directory/administrativeUnits/{1}/members/$ref' -f
-                $graphBase, $AdminUnit.Id
-            Body   = @{
-                '@odata.id' = "$graphBase/groups/$($Group.Id)"
-            }
-            ReferencedObjectIds = @($AdminUnit.Id, $Group.Id)
-        }
-
-        $null = Invoke-Graph @requestParameters
-        $null = $members.Add($Group.Id)
-
-        Write-Host (
-            "Protected group '$($Group.DisplayName)' with '$($AdminUnit.DisplayName)'."
-        )
-    }
-    else {
-        $deploymentState.Complete = $false
-    }
-}
-
 # Validate input and output paths before making any changes.
 $inputFullPath = (Resolve-Path -LiteralPath $GdapPimRoleConfiguration).ProviderPath
 
@@ -534,9 +374,6 @@ if ($configuration.Count -eq 0) {
 
 $requiredProperties = @(
     'roleAssignableSecurityGroupName'
-    'eligibleAssignmentSecurityGroupName'
-    'activeAssignmentSecurityGroupName'
-    'restrictedAdminUnitDisplayName'
 )
 
 $groupPurposes = @{}
@@ -559,7 +396,7 @@ foreach ($entry in $configuration) {
     }
 
     # Validate shared group names across the entire configuration before writing.
-    foreach ($propertyName in $requiredProperties[0..2]) {
+    foreach ($propertyName in $requiredProperties) {
         $groupName = [string] $entry.$propertyName
         $purpose = if ($propertyName -eq 'roleAssignableSecurityGroupName') {
             'Target'
@@ -583,8 +420,6 @@ $connectParameters = @{
     TenantId     = $TenantFqdn
     Scopes       = @(
         'Group.ReadWrite.All'
-        'RoleManagement.ReadWrite.Directory'
-        'AdministrativeUnit.ReadWrite.All'
     )
     ContextScope = 'Process'
     NoWelcome    = $true
@@ -605,31 +440,6 @@ foreach ($entry in $configuration) {
     }
     $targetGroup = Get-OrCreateGroup @groupParameters
 
-    $adminUnitParameters = @{
-        DisplayName = $entry.restrictedAdminUnitDisplayName
-    }
-    $adminUnit = Get-OrCreateRestrictedAdminUnit @adminUnitParameters
-
-    $groupParameters = @{
-        DisplayName    = $entry.eligibleAssignmentSecurityGroupName
-        RoleAssignable = $false
-    }
-    $eligibleGroup = Get-OrCreateGroup @groupParameters
-
-    $groupParameters.DisplayName = $entry.activeAssignmentSecurityGroupName
-    $activeGroup = Get-OrCreateGroup @groupParameters
-
-
-    # Only source groups are placed in the restricted administrative unit.
-    $membershipParameters = @{
-        AdminUnit = $adminUnit
-        Group     = $eligibleGroup
-    }
-    Ensure-AdminUnitMembership @membershipParameters
-
-    $membershipParameters.Group = $activeGroup
-    Ensure-AdminUnitMembership @membershipParameters
-
     # Preserve configuration metadata, including properties unknown to this script.
     $outputEntry = [ordered]@{}
 
@@ -639,15 +449,6 @@ foreach ($entry in $configuration) {
 
     $outputEntry['roleAssignableSecurityGroupName'] = $targetGroup.DisplayName
     $outputEntry['roleAssignableSecurityGroupObjectId'] = $targetGroup.Id
-
-    $outputEntry['eligibleAssignmentSecurityGroupName'] = $eligibleGroup.DisplayName
-    $outputEntry['eligibleAssignmentSecurityGroupObjectId'] = $eligibleGroup.Id
-
-    $outputEntry['activeAssignmentSecurityGroupName'] = $activeGroup.DisplayName
-    $outputEntry['activeAssignmentSecurityGroupObjectId'] = $activeGroup.Id
-
-    $outputEntry['restrictedAdminUnitDisplayName'] = $adminUnit.DisplayName
-    $outputEntry['restrictedAdminUnitObjectId'] = $adminUnit.Id
 
     $results.Add([pscustomobject] $outputEntry)
 }

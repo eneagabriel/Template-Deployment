@@ -1,0 +1,595 @@
+{
+  "DefaultValues": {
+    "IT_ServiceGruppe": "SCM000000070680",
+    "Funktionsbeschreibung": "Bereitsteller",
+    "Zeitraum_der_Rechtevergabe": "permanent",
+    "Benutzerkreis": "Atruvia",
+    "SODKlasse": "SOD Klasse: SoD neutral (0)",
+    "bestellbar": "1",
+    "SOD_Empfehlung_ignorieren": "0",
+    "Begruendung_der_SOD_Abweichung": "",
+    "Einschraenkungen": "",
+    "Rollentreuhaender_Vorabfreigabe": "0"
+  },
+  "TechnischeFunktionsRollen": [
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_PowerPlatformAdministrator_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "PowerPlatformAdministrator",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Schreibende Berechtigungen auf alle Aspekte von Microsoft Power Platform in der Tenantgruppe Banken",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIE-PowerPlatformAdministrator",
+          "objectId": "a6d842ab-8d18-4458-82b0-7da46fba4cee"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_ComplianceAdministrator_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "ComplianceAdministrator",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Schreibende Berechtigung auf das M365 Security & Compliance Portal in der Tenantgruppe Banken",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIE-ComplianceAdministrator",
+          "objectId": "9bf08af7-9f0c-417d-9b29-515929ac51cd"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_SecurityAdministrator_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "SecurityAdministrator",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Schreibende Berechtigung auf sicherheitsbezogene Features, einschließlich alle Informationen in Microsoft 365 Security Center, Entra ID Identity Protection und Privileged Identity Management, sowie die Möglichkeit zum Lesen von Entra ID-Anmeldeberichten und Überwachungsprotokollen und für das Microsoft 365 Security & Compliance Center in der Tenantgruppe Banken",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIE-SecurityAdministrator",
+          "objectId": "7a509a91-2e58-43f1-a85f-3c044fa2ed97"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-DefenderPlan2"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_SharePointEmbeddedAdministrator_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "SharePointEmbeddedAdministrator",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Schreibende Berechtigungen auf alle Aspekte von SharePoint Embedded Containern in der Tenantgruppe Banken",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIE-SharePointEmbeddedAdministrator",
+          "objectId": "ca6f6c4f-d602-4110-8401-8c8b1f445257"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_ExchangeAdministrator_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "ExchangeAdministrator",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Schreibender Zugriff auf alle Einstellungen in Microsoft Exchange Online in der Tenantgruppe Banken",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIE-ExchangeAdministrator",
+          "objectId": "9011c917-dd40-41d7-9fa1-c163c842cc18"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-ExchangeOnlinePlan2"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_OfficeAppsAdministrator_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "OfficeAppsAdministrator",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Schreibender Zugriff auf die Einstellungen und Richtlinien von Office Anwendungen in Microsoft 365 in der Tenantgruppe Banken",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIE-OfficeAppsAdministrator",
+          "objectId": "bd8e3e00-53b1-4d9a-90fd-ddb7d356ccc4"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_ExchangeRecipientAdministrator_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "ExchangeRecipientAdministrator",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Schreibende Berechtigung auf alle Attribute der Mailempfaenger in Exchange Online in der Tenantgruppe Banken",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIE-ExchangeRecipientAdministrator",
+          "objectId": "40d3eb43-f3f6-4ba1-b707-0344358e86e7"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_IntuneAdministrator_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "IntuneAdministrator",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Schreibene Berechtigungen auf alle Aspekte von Microsoft Intune in der Tenantgruppe Banken",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIE-IntuneAdministrator",
+          "objectId": "49476d0f-7e0e-4261-9e19-7f52477ea9db"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_EdgeAdministrator_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "EdgeAdministrator",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Schreibene Berechtigungen auf alle Aspekte von Microsoft Edge in der Tenantgruppe Banken",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIE-EdgeAdministrator",
+          "objectId": "93719418-16df-4d1d-ac57-ed28b5c92c92"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_ReportsReader_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "ReportsReader",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Lesende Berechtigung auf PowerBI Berichtsdaten in der Tenantgruppe Banken",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIM-ReportsReader",
+          "objectId": "6d61f484-9d87-42f8-b9f5-6bcfe8531734"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_LicenseAdministrator_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "LicenseAdministrator",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Schreibende Berechtigung auf Lizenzzuweisungen in Microsoft 365 in der Tenantgruppe Banken",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIE-LicenseAdministrator",
+          "objectId": "f7c76086-09ce-44bb-b55c-db57145a739a"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_SecurityReader_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "SecurityReader",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Lesende Berechtigung auf sicherheitsbezogene Features, einschließlich alle Informationen in Microsoft 365 Security Center, Entra ID Identity Protection und Privileged Identity Management, sowie die Möglichkeit zum Lesen von Entra ID-Anmeldeberichten und Überwachungsprotokollen und für das Microsoft 365 Security & Compliance Center in der Tenantgruppe Banken",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIM-SecurityReader",
+          "objectId": "cb9526ba-0766-4eb6-acde-fd649eca29ea"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-DefenderPlan2"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_SecurityOperator_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "SecurityOperator",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Schreibende Berechtigungen für sicherheitsrelevante Warnungen in Microsoft 365. Lesende Berechtigung auf sicherheitsbezogene Features, einschließlich alle Informationen in Microsoft 365 Security Center, Entra ID Identity Protection und Privileged Identity Management, sowie die Möglichkeit zum Lesen von Entra ID-Anmeldeberichten und Überwachungsprotokollen und für das Microsoft 365 Security & Compliance Center in der Tenantgruppe Banken",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIE-SecurityOperator",
+          "objectId": "ed0be266-5b7c-4c1a-9d72-8943141b6bfa"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-DefenderPlan2"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_GlobalAdministrator_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "GlobalAdministrator",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Schreibende Berechtigung auf alle Einstellungen in Microsoft 365 und Entra ID in der Tenantgruppe Banken.",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIE-GlobalAdministrator",
+          "objectId": "d65c271a-6acf-41fb-a498-e57c7b2458ec"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-DefenderPlan2"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_TeamsAdministrator_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "TeamsAdministrator",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Schreibende Berechtigung auf Aspekte der Microsoft Teams-Workload im Zusammenhang mit Sprache und Telefonie verwalten. Dazu gehören die Verwaltungstools für die Telefonnummernzuweisung, Sprach- und Besprechungsrichtlinien und der uneingeschränkte Zugriff auf das Toolset zur Anrufanalyse in der Tenantgruppe Banken",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIE-TeamsAdministrator",
+          "objectId": "8a4e5286-9b02-44c7-8312-1da909bbdb1c"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_CloudDeviceAdministrator_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "CloudDeviceAdministrator",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Schreibender Zugriff auf Geräteobjekte in Entra ID für die Tenantgruppe Banken",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIE-CloudDeviceAdministrator",
+          "objectId": "a6efc07a-56e1-44eb-ae40-b43980451a94"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_PrivilegedAuthenticationAdministrator_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "PrivilegedAuthenticationAdministrator",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Schreibende Berechtigung auf Anmeldeinformationen ohne Kennwort für alle Benutzer. Ausführende Berechtigung zum Zurücksetzen von Benutzerkennwörtern in der Tenantgruppe Banken.",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIE-PrivilegedAuthenticationAdministrator",
+          "objectId": "01ad6e6b-8a57-4474-b0a7-881354256f06"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_YammerAdministrator_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "YammerAdministrator",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Schreibender Zugriff auf alle Aspekte von Microsoft Yammer in der Tenantgruppe Banken.",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIE-YammerAdministrator",
+          "objectId": "5bd6c0cb-a18c-458a-a0c0-2087e6a898d1"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_ApplicationAdministrator_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "ApplicationAdministrator",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Schreibende Berechtigung auf alle Aspekte von Unternehmensanwendungen (Service Principals), Anwendungsregistrierungen (App Registration) und Anwendungsproxyeinstellungen (Application Proxy) in der Tenantgruppe Banken",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIE-ApplicationAdministrator",
+          "objectId": "56d9a852-79c6-4dd7-a5a4-edb234c69e01"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_FabricAdministrator_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "FabricAdministrator",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Schreibender Zugriff auf alle Aspekte von Microsoft Fabric und PowerBI in der Tenantgruppe Banken",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIE-FabricAdministrator",
+          "objectId": "e65f4b41-2347-40ab-8ced-61c133c49217"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_MessageCenterPrivacyReader_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "MessageCenterPrivacyReader",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Lesender Zugriff im M365 Message Center inklusive Datenschutz relevanter Nachrichten in der Tenantgruppe Banken",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIM-MessageCenterPrivacyReader",
+          "objectId": "360fcfa3-96b2-42ab-adb6-22b0b8525437"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_ConditionalAccessAdministrator_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "ConditionalAccessAdministrator",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Schreibender Zugriff auf alle Aspekte von Conditional Access Policies in Entra ID in der Tenantgruppe Banken",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIE-ConditionalAccessAdministrator",
+          "objectId": "449e91e3-bea9-4be0-93d2-8ca5862a68a6"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_TeamsCommunicationsAdministrator_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "TeamsCommunicationsAdministrator",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Schreibender Zugriff auf Aspekte des Microsoft Teams-Workload im Zusammenhang mit Sprache und Telefonie in der Tenantgruppe Banken. Dazu gehören die Verwaltungstools für die Telefonnummernzuweisung, Sprach- und Besprechungsrichtlinien und der uneingeschränkte Zugriff auf das Toolset zur Anrufanalyse.",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIE-TeamsCommunicationsAdministrator",
+          "objectId": "015695a6-672b-429c-9676-7ae629034031"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_AIAdministrator_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "AIAdministrator",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Schreibender Zugriff auf alle Aspekte von Microsoft Copilot und Features in Zusammenhang mit Künstlicher Intelligenz in der Tenantgruppe Banken.",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIE-AIAdministrator",
+          "objectId": "7c452390-3d37-4fc4-8502-9f8e8e4fb307"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_PrivilegedRoleAdministrator_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "PrivilegedRoleAdministrator",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Schreibende Berechtigung auf alle Aspekte in Entra ID Privileged Identity Management zur Administration von Rollen und Rechte in der Tenantgruppe Banken",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIE-PrivilegedRoleAdministrator",
+          "objectId": "867a1673-af1b-4ef7-9e7c-7e618c8d6e7b"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_SharePointAdministrator_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "SharePointAdministrator",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Schreibende Berechtigung auf alle Einstellungen von Microsoft SharePoint Online in der Tenantgruppe Banken. Schreibende Berechtigung für Office 365-Gruppen Supporttickets in der Tenantgruppe Banken.",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIE-SharePointAdministrator",
+          "objectId": "6d832ca9-1bd3-4807-80ab-7e6088dd4892"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_GlobalReader_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "GlobalReader",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Lesende Berechtigung auf alle Einstellungen und administrative Informationen in Microsoft 365 und Entra ID in der Tenantgruppe Banken.",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIM-GlobalReader",
+          "objectId": "303e7c05-5344-4b73-87ea-7ad4983cd543"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_GroupsAdministrator_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "GroupsAdministrator",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Schreibende Berechtigung auf Gruppen und die zugehoerigen Einstellungen wie Benennungs- und Ablaufrichtlinien in der Tenantgruppe Banken.",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIE-GroupsAdministrator",
+          "objectId": "979e9ea4-b67b-4faf-baaf-4f0d3ca064f4"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_UserAdministrator_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "UserAdministrator",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Schreibende Berechtigung auf Entra ID Benutzerverwaltung für unprivilegierte Benutzer in der Tenantgruppe Banken.",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIE-UserAdministrator",
+          "objectId": "09f3ab98-5d75-479e-9a25-ba37bc4b5f74"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_EntraIdGovernance-Admin"
+        },
+        {
+          "displayName": "GLO-LIC-AzureAD_P2-Admin"
+        }
+      ]
+    },
+    {
+      "Name": "AzureAD_GDAP-Banken_Bereitsteller_DirectoryReaders_permanent_Entwicklung",
+      "Komponente": "GDAP-Banken",
+      "Serviceinterne_Rolle": "DirectoryReaders",
+      "Wirkende_Umgebung": "Entwicklung",
+      "Fachbeschreibung": "Lesender Zugriff auf die Basis-Informationen von Objekten in Entra ID.",
+      "members": [
+        {
+          "displayName": "GDAP-Bnk-PIM-DirectoryReaders",
+          "objectId": "c104963f-a29e-40db-8e2f-18afe7851c92"
+        }
+      ]
+    }
+  ]
+}

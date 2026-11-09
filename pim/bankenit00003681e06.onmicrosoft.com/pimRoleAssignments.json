@@ -34,5 +34,11 @@
     "roleTemplateId": "5d6b6bb7-de71-4623-b4af-96380a352509",
     "assignmentType": "Active",
     "roleAssignableSecurityGroupName": "GOV-PIM-SecurityReader"
+  },
+  {
+    "roleName": "Directory Readers",
+    "roleTemplateId": "88d8e3e3-8f55-4a1e-953a-9b9898b8876b",
+    "assignmentType": "Active",
+    "roleAssignableSecurityGroupName": "GOV-PIM-DirectoryReaders"
   }
 ]

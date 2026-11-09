@@ -1,0 +1,24 @@
+{
+    "iamStage": "Entwicklung",
+    "governanceTenantPrimaryDomain": "bankenit00003681e06.onmicrosoft.com",
+    "governanceTenantId": "",
+    "tenantGroupBank": [
+        {
+            "tenantPrimaryDomain": "bankenit00008505t01.onmicrosoft.com",
+            "tenantId": ""
+        }
+    ],
+    "tenantGroupInhouse": [
+        {
+            "tenantPrimaryDomain": "bankenit00008505t01.onmicrosoft.com",
+            "tenantId": ""
+        }
+    ],
+    "tenantGroupResource": [
+        {
+            "tenantPrimaryDomain": "bankenit00003681s01.onmicrosoft.com",
+            "tenantId": ""
+        }
+    ]
+
+}

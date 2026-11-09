@@ -1,0 +1,2 @@
+IT_Servicegruppe;Komponente;Funktionsbeschreibung;Serviceinterne_Rolle;Zeitraum_der_Rechtevergabe;Wirkende_Umgebung;Fachbeschreibung;Einschraenkungen;Benutzerkreis;Rollentreuhaender_Vorabfreigabe;SODKlasse;bestellbar;SOD_Empfehlung_ignorieren;Begruendung_der_SOD_Abweichung
+Zentrales Identity- und Accessmanagement (ZIAM);Service;Helpdesk, Servicedesk;Administrator;permanent;Entwicklung;<Fachbeschreibung>;Kein Zugriff auf Anwendungsdaten;Atruvia;0;SOD Klasse: SoD neutral (0);1;0;<Begruendung_der_SOD_Abweichung>

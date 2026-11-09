@@ -1,0 +1,11 @@
+{
+    "id": "default",
+    "displayName": "default",
+    "description": "Default policy template used in automatically created governance relationships for add on tenants",
+    "governedTenantCanTerminate": false,
+    "createdDateTime": "2026-10-30T16:50:34.8729601Z",
+    "lastModifiedDateTime": "2026-10-30T16:50:34.8729605Z",
+    "version": "1",
+    "multiTenantApplicationsToProvision": [],
+    "delegatedAdministrationRoleAssignments": []
+}
