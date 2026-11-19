@@ -1,0 +1,82 @@
+<Types>
+  <!-- AzureApiResult: kurze Tabellenansicht -->
+  <Type>
+    <Name>AzureApiEngine.AzureApiResult</Name>
+    <Members>
+      <ScriptProperty>
+        <Name>Time</Name>
+        <GetScriptBlock>$this.Timestamp.ToString('HH:mm:ss.fff')</GetScriptBlock>
+      </ScriptProperty>
+      <ScriptProperty>
+        <Name>Tenant</Name>
+        <GetScriptBlock>$this.TenantId</GetScriptBlock>
+      </ScriptProperty>
+    </Members>
+  </Type>
+
+  <!-- AzureApiEngineStatus: komprimierte Übersicht -->
+  <Type>
+    <Name>AzureApiEngine.AzureApiEngineStatus</Name>
+    <Members>
+      <!-- Queue / Requests / Tokens flach aus dem Statusobjekt auslesen -->
+      <ScriptProperty>
+        <Name>QueueDepth</Name>
+        <GetScriptBlock>$this.Queue.Depth</GetScriptBlock>
+      </ScriptProperty>
+      <ScriptProperty>
+        <Name>PendingResults</Name>
+        <GetScriptBlock>$this.Queue.PendingResults</GetScriptBlock>
+      </ScriptProperty>
+      <ScriptProperty>
+        <Name>TotalRequests</Name>
+        <GetScriptBlock>$this.Requests.Total</GetScriptBlock>
+      </ScriptProperty>
+      <ScriptProperty>
+        <Name>SuccessfulRequests</Name>
+        <GetScriptBlock>$this.Requests.Successful</GetScriptBlock>
+      </ScriptProperty>
+      <ScriptProperty>
+        <Name>FailedRequests</Name>
+        <GetScriptBlock>$this.Requests.Failed</GetScriptBlock>
+      </ScriptProperty>
+      <ScriptProperty>
+        <Name>TotalRetries</Name>
+        <GetScriptBlock>$this.Requests.Retries</GetScriptBlock>
+      </ScriptProperty>
+      <ScriptProperty>
+        <Name>ThrottleCount</Name>
+        <GetScriptBlock>$this.Requests.Throttles</GetScriptBlock>
+      </ScriptProperty>
+      <ScriptProperty>
+        <Name>TokenEntryCount</Name>
+        <GetScriptBlock>$this.Tokens.EntryCount</GetScriptBlock>
+      </ScriptProperty>
+    </Members>
+  </Type>
+
+  <!-- AzureApiLogEvent: neues, generisches Log-Event -->
+  <Type>
+    <Name>AzureApiEngine.Logging.AzureApiLogEvent</Name>
+    <Members>
+      <ScriptProperty>
+        <Name>Time</Name>
+        <GetScriptBlock>$this.Timestamp.ToString('HH:mm:ss.fff')</GetScriptBlock>
+      </ScriptProperty>
+    </Members>
+  </Type>
+
+  <!-- ServicePrincipalInfo: Tenant in kompakter Form anzeigen -->
+  <Type>
+    <Name>AzureApiEngine.ServicePrincipalInfo</Name>
+    <Members>
+      <ScriptProperty>
+        <Name>Tenant</Name>
+        <GetScriptBlock>
+          if ($this.TenantDefaultDomain) { $this.TenantDefaultDomain }
+          elseif ($this.TenantInitialDomain) { $this.TenantInitialDomain }
+          else { $this.TenantId.ToString() }
+        </GetScriptBlock>
+      </ScriptProperty>
+    </Members>
+  </Type>
+</Types>

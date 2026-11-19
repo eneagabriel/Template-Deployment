@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="tests/AzureApiEngine.Tests/AzureApiEngine.Tests.csproj" />
+  <Project Path="src/AzureApiEngine/AzureApiEngine.csproj" />
+</Solution>

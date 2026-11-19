@@ -302,4 +302,17 @@ $params = @{
 
 ### Initial Handshake
 
+The initial handshake has three steps: the Member (governed tenant) sends a governance invitation to the Master (governing tenant), the Master answers with a governance request that carries a template, and the Member accepts it. `governanceRelationships\Invoke-GovernanceHandshake.ps1` automates the first step (phase 1: sign in to the Master once, verify the PIM role `Tenant Governance Administrator`, open one Member terminal per Member, verify the role there, send the invitation, and confirm it in the Master). Activate the role in the Entra admin center before starting: a role the script activates itself is missing from the already issued token, and the Windows broker returns that cached token again. The script then stops with instructions, or, with `-UseDeviceCode`, signs in once more by device code (a new token, bypassing the broker; not possible where Conditional Access blocks the device-code flow). See the Governance Relationships README. The request and the acceptance (phase 2) are not implemented yet.
+
+```powershell
+$params = @{
+    GoverningTenantFqdn = "bankenit00003681e06.onmicrosoft.com"
+    ConfigurationPath   = ".\governanceRelationships\bankenit00003681e06.onmicrosoft.com\governanceRelationships.json"
+}
+
+.\governanceRelationships\Invoke-GovernanceHandshake.ps1 @params -WhatIf
+```
+
+Siehe auch: [Governance Relationships README.md](.\governanceRelationships\README.md)
+
 ### Handshake after update of Governance Templates

@@ -132,7 +132,7 @@ Die beschriebene Funktionsweise ist im Skript umgesetzt. Geprüft wurde sie wie 
 
 Governance Handshakes werden auf Basis der Konfiguration in JSON erstellt. Die Konfiguration ist der Single-Point-Of-Truth, welche Governance Beziehungen bestehen. 
 
-**Stand:** Die Handshake-Automatisierung ist in diesem Repository nicht implementiert; `New-GovernancePolicyTemplate.ps1` legt keine Beziehungen an und ändert oder löscht keine. Das folgende JSON ist ein Entwurf und entspricht nicht dem Format der vorhandenen Dateien unter `governanceRelationships\<Tenant>\governanceRelationships.json` (dort: `tenantGroupBank`, `tenantGroupInhouse` und `tenantGroupResource`, ohne Statusfelder). Der Umgang mit Beziehungen, die nicht im JSON erfasst sind, ist nicht festgelegt.
+**Stand:** Die Handshake-Automatisierung ist nur teilweise umgesetzt: `governanceRelationships\Invoke-GovernanceHandshake.ps1` setzt Phase 1 um (der Member sendet die Einladung, der Master bestätigt sie; siehe `governanceRelationships\README.md`). Request des Masters, Annahme und Abgleich der Beziehungen fehlen. `New-GovernancePolicyTemplate.ps1` legt keine Beziehungen an und ändert oder löscht keine. Das folgende JSON ist ein Entwurf und entspricht nicht dem Format der vorhandenen Dateien unter `governanceRelationships\<Tenant>\governanceRelationships.json` (dort: `tenantGroupBank`, `tenantGroupInhouse` und `tenantGroupResource`, ohne Statusfelder). Der Umgang mit Beziehungen, die nicht im JSON erfasst sind, ist nicht festgelegt.
 
 ```json
 {
