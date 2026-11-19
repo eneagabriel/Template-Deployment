@@ -18,7 +18,7 @@
     Das Master-Terminal (dieses Fenster) beginnt mit einer Anmeldung am Master und bedient alle Member nacheinander.
     Je Member öffnet das Master-Terminal einen eigenen Member-Prozess mit eigenem Anmeldekontext. Beide Prozesse
     halten ihren Anmeldekontext nur im Speicher (ContextScope 'Process') und tauschen über JSON-Dateien in einem
-    Laufordner betriebliche Parameter, Konto-Hinweise und Status aus, jedoch niemals Tokens, Passwörter,
+    Laufordner betriebliche Parameter und Status aus, jedoch niemals Tokens, Passwörter,
     App-/Client-Secrets oder private Schlüssel.
 
     Ablauf im Master-Terminal:
@@ -28,11 +28,11 @@
          Relationship Administrator' akzeptiert) und bei vorhandener PIM-Berechtigung automatisch aktivieren
          (selfActivate). Ist die Rolle weder aktiv noch in PIM aktivierbar, bricht das Skript mit einem Fehler ab.
          Anschließend wird geprüft, ob das Zugriffstoken die Rolle im Claim wids enthält. Ein Token, das
-         nachweislich vor der Rolle ausgestellt wurde (nach einer Aktivierung durch das Skript immer), enthält sie
-         nicht. Mit -UseDeviceCode meldet das Skript dann einmalig per Gerätecode neu an (neues Token am
-         Windows-Broker vorbei); sonst bricht es mit einer Anweisung ab, statt Aufrufe zu senden, die der Dienst
-         ablehnen würde. Die Rolle deshalb möglichst vor dem Start im Entra Admin Center aktivieren (wirksam nur,
-         solange der Broker kein älteres Token zwischengespeichert hat).
+         nachweislich vor der Rolle ausgestellt wurde (unabhängig davon, ob dieses Skript, ein früherer Lauf oder das
+         Portal die Rolle aktiviert hat), enthält sie nicht. Das Skript versucht dann genau eine Browser-Neuanmeldung
+         mit temporär deaktiviertem WAM und stellt die ursprüngliche Einstellung in finally wieder her. Mit
+         -UseDeviceCode wird stattdessen einmalig per Gerätecode neu angemeldet. Bleibt das Token alt, stoppt das
+         Skript vor Tenant-Governance-Aufrufen mit fresh-token-required.
       4. Je Member Tenant-ID auflösen und den Modus bestimmen:
          onboarding     Es besteht nach aktueller Implementierung keine aktive Beziehung, die den Filter
                         Test-ManagedRelationship besteht. Der Member sendet eine Einladung.
@@ -48,13 +48,12 @@
 
     Ablauf im Member-Terminal:
       1. master-context.json lesen und die runId prüfen.
-      2. Anmeldung am Member-Tenant (mit -LoginHint, falls angegeben); Kontext prüfen, der Tenant darf nicht
-         der Master sein.
+      2. Anmeldung am Member-Tenant; Kontext prüfen, der Tenant darf nicht der Master sein.
       3. Rolle 'Tenant Governance Administrator' prüfen und, falls noch nicht aktiv, über PIM automatisch
          aktivieren. Fehlt sowohl eine aktive als auch eine aktivierbare Zuweisung, meldet das Member-Terminal
          einen Fehler an den Master. Danach wird wie im Master der Claim wids des Tokens geprüft; ein nachweislich
-         zu altes Token führt (ohne -UseDeviceCode) zum Status failed mit einer Anweisung. Das Member-Terminal
-         übernimmt -UseDeviceCode aus master-context.json.
+         zu altes Token führt nach dem brokerfreien Erneuerungsversuch zum Status fresh-token-required. Das
+         Member-Terminal übernimmt -UseDeviceCode aus master-context.json.
       4. Modus onboarding: vorhandene gültige Einladung an den Master wiederverwenden, sonst eine neue senden.
       5. Status in member-status.json schreiben, Fenster offen lassen (Phase 2 ist nicht umgesetzt).
 
@@ -70,25 +69,16 @@
     Gruppen tenantGroup* (ohne Doppelte) sind dann die Member. governanceTenantPrimaryDomain muss zu
     -GoverningTenantFqdn passen. Eine Zuordnung der Gruppen zu Template-Präfixen erfolgt in Phase 1 nicht.
 
-.PARAMETER GoverningLoginHint
-    Optional. Konto (UPN) für die Anmeldung am Master (-LoginHint). Verhindert, dass der Windows-Broker ein
-    falsches Konto vorschlägt. Das Master-Token wird nie für Member verwendet.
-
-.PARAMETER GovernedLoginHint
-    Optional. Konto (UPN) für die Anmeldung im Member-Fenster (-LoginHint). Das Member-Terminal ist ein eigener
-    Prozess und meldet sich erst nach den Master-Prüfungen am Member an. Hat jeder Member ein anderes Konto,
-    leer lassen; das Konto wird dann im Anmeldefenster gewählt.
-
 .PARAMETER UseDeviceCode
     Optional. Meldet im Master und in jedem Member-Terminal per Gerätecode an (Connect-MgGraph -UseDeviceCode)
     statt über den Windows-Anmeldebroker (WAM). Die Anmeldung umgeht den Token-Cache des Brokers und liefert immer
     ein neues Token, das die zum Zeitpunkt der Anmeldung aktiven Rollen im Claim wids enthält. Das ist die Abhilfe,
     wenn der Broker ein vor der Rollenaktivierung ausgestelltes Token zurückliefert. Der Browser zeigt den Code;
-    das Konto wird dort gewählt, die Kontohinweise wirken nicht und werden nur abgeglichen (Warnung bei
-    Abweichung). Aktiviert das Skript eine Rolle selbst, meldet es danach einmalig erneut per Gerätecode an,
-    damit das neue Token die Rolle enthält. Ohne den Schalter bricht das Skript in dieser Lage ab. In Tenants, in
-    denen Conditional Access den Gerätecode-Flow sperrt (häufig in produktiven Umgebungen), ist der Schalter nicht
-    nutzbar.
+    das Konto wird dort gewählt. Ist das erste Token älter als die aktive Rolle, meldet das Skript einmalig erneut
+    per Gerätecode an und verlangt dabei dasselbe Konto wie bei der ersten Anmeldung, damit das neue Token die Rolle
+    enthält. Ohne den Schalter wird bei jedem nachweislich zu alten Token ein temporärer WAM-Aus-Versuch verwendet.
+    In Tenants, in denen Conditional Access den Gerätecode-Flow sperrt (häufig in produktiven Umgebungen), ist der
+    Schalter nicht nutzbar.
 
 .PARAMETER RoleActivationDurationMinutes
     Optional (Standard 60, Bereich 15 bis 1440). Aktivierungsdauer in Minuten, wenn die Rolle 'Tenant Governance
@@ -121,10 +111,8 @@
 
 .EXAMPLE
     $params = @{
-        GoverningTenantFqdn = 'master001.onmicrosoft.com'
-        GovernedTenantFqdn  = 'member001.onmicrosoft.com'
-        GoverningLoginHint  = 'admin@master001.onmicrosoft.com'
-        GovernedLoginHint   = 'admin@member001.onmicrosoft.com'
+        GoverningTenantFqdn = '6hys28.onmicrosoft.com'
+        GovernedTenantFqdn  = 'm365x61557987.onmicrosoft.com'
     }
     .\governanceRelationships\Invoke-GovernanceHandshake.ps1 @params
 
@@ -134,8 +122,6 @@
     $params = @{
         GoverningTenantFqdn = 'master001.onmicrosoft.com'
         GovernedTenantFqdn  = 'member001.onmicrosoft.com'
-        GoverningLoginHint  = 'admin@master001.onmicrosoft.com'
-        GovernedLoginHint   = 'admin@member001.onmicrosoft.com'
         UseDeviceCode       = $true
     }
     .\governanceRelationships\Invoke-GovernanceHandshake.ps1 @params
@@ -157,7 +143,7 @@
     Keine Pipeline-Eingabe.
 
 .OUTPUTS
-    Je Member ein Objekt mit Member, Status (Invited, Ready, Failed, Planned), InvitationId und Duration
+    Je Member ein Objekt mit Member, Status (Invited, Ready, FreshTokenRequired, Failed, Planned), InvitationId und Duration
     (Standardansicht als Tabelle). Weitere Eigenschaften: Mode, InvitationReused, DurationSeconds, Message.
     Fehler vor dem ersten Member beenden das Skript mit einer Ausnahme.
 
@@ -196,10 +182,11 @@
       zusätzlich member-transcript.txt. Dateien werden atomar geschrieben (Temp-Datei, dann Move), UTF-8 ohne
       BOM. Dateien mit abweichender runId werden ignoriert.
         master-context.json  Master an Member: runId, createdUtc, masterTenantId, masterTenantFqdn,
-                             masterTenantName, governedTenantFqdn, governedTenantId, governedLoginHint, mode,
+                             masterTenantName, governedTenantFqdn, governedTenantId, mode,
                              roleActivationDurationMinutes, roleActivationJustification,
                              roleActivationTicketNumber, roleActivationTicketSystem, useDeviceCode
-        member-status.json   Member an Master: runId, updatedUtc, status (started, invited, failed),
+        member-status.json   Member an Master: runId, updatedUtc, status (started, invited,
+                             fresh-token-required, failed),
                              memberTenantId, memberTenantName, roleActivated, invitationId, expirationDateTime,
                              invitationReused, error
       Im Reconciliation-Modus dient started aktuell als Bereitschaftssignal; ein expliziter ready-Status ist noch
@@ -222,21 +209,17 @@
       - Rollen stehen im Token-Claim wids und werden nur bei der Ausstellung übernommen. Zeigt PIM die Rolle als
         aktiv, das Token enthält sie aber nicht, antwortet der Tenant-Governance-Dienst mit HTTP 403 ('Insufficient
         directory role'). Das Skript liest wids lokal (ein zusätzlicher GET /me; kein Tokenwert wird ausgegeben)
-        und vergleicht iat mit dem Beginn der Rolle. Ein nachweislich vor der Rolle ausgestelltes Token (nach einer
-        Aktivierung durch das Skript immer) führt zum Abbruch mit einer Anweisung. Fehlt die Rolle ohne diesen
-        Nachweis (etwa bei einer Zuweisung über eine Gruppe, deren Beginn nicht dem Zeitpunkt der Aktivierung
-        entspricht), wird nur gewarnt, und die Antwort des Dienstes entscheidet.
-      - Über den Windows-Broker (WAM) lässt sich mit der Standardanwendung kein neues Token erzwingen: Eine erneute
-        Anmeldung liefert das zwischengespeicherte Token (im Lab etwa 24 Stunden gültig), Disconnect-MgGraph leert
-        den Broker nicht, -DisableLoginByWAM wirkt nur mit eigener ClientId, und Disconnect-MgGraph
-        -SignOutFromBroker entfernt im installierten SDK (2.41.1) keine Konten: Der SDK ruft GetAccountsAsync ohne
-        ListOperatingSystemAccounts auf, MSAL liefert dann eine leere Kontenliste (aus Quelltext und installierten
-        DLLs abgeleitet, nicht live bestätigt). Das Skript führt den Schalter nie aus. Abhilfe: -UseDeviceCode
-        (Anmeldung am Broker vorbei, immer ein neues Token) oder das Ablaufen des Tokens abwarten. Ohne
-        -UseDeviceCode lässt sich der Lauf nach einer Aktivierung durch das Skript nicht mit demselben Token
-        fortsetzen; die Rolle deshalb möglichst vor dem Start im Entra Admin Center aktivieren (wirksam nur, solange
-        der Broker kein älteres Token zwischengespeichert hat). Nur bei nicht lesbarem Claim bleibt eine einmalige
-        Tokenerneuerung bei einem HTTP 403 unmittelbar nach der Aktivierung.
+        und vergleicht iat mit dem Beginn der Rolle. Ein nachweislich vor der Rolle ausgestelltes Token (unabhängig
+        davon, wer die Rolle aktiviert hat) löst genau einen brokerfreien Erneuerungsversuch aus und führt bei
+        weiterhin altem Token zum Abbruch mit fresh-token-required. Fehlt die Rolle ohne diesen Nachweis (etwa bei
+        einer Zuweisung über eine Gruppe, deren Beginn nicht dem Zeitpunkt der Aktivierung entspricht), wird nur
+        gewarnt, und die Antwort des Dienstes entscheidet.
+      - WAM kann dasselbe, bis etwa 24 Stunden gültige Token zurückliefern. Bei einem nachweislich älteren Token
+        wird deshalb ein temporärer WAM-Aus-Versuch unternommen, wenn der installierte Set-MgGraphOption-Befehl eine
+        unterstützte Option und lesbare Rückgabe bietet. Der ursprüngliche persistente Wert wird in finally
+        wiederhergestellt. Ein gesetzter Optionswert allein gilt nicht als Beweis; nur ein neues Token mit Rolle in
+        wids zählt. Ob die Standard-ClientId WAM tatsächlich umgeht oder ein anderer Cache greift, bleibt live zu
+        prüfen. Gerätecode bleibt explizit.
       - Eine abgebrochene oder durch ausstehende Administratoreinwilligung blockierte Anmeldung liefert eine
         gezielte Meldung mit dem ursprünglichen SDK-Fehler. Ein Graph-Token wurde dann nicht erzeugt.
       - Diagnoseausgaben protokollieren nur tid, upn, appid, scp, wids, amr, iat und exp aus dem Token. Die lokale
@@ -248,7 +231,7 @@
       - Außer Microsoft Graph wird nur der öffentliche Metadatenendpunkt von login.microsoftonline.com
         abgefragt (FQDN zu Tenant-ID, ohne Anmeldedaten).
       - Logdatei, Laufordner und Member-Transkript enthalten Tenant-FQDNs, Tenant-IDs, Einladungs-IDs,
-        Konto-Hinweise und ggf. PIM-Ticketangaben, aber niemals Tokenwerte oder Bearer-Header.
+        angemeldete Konten und ggf. PIM-Ticketangaben, aber niemals Tokenwerte oder Bearer-Header.
       - Die Gerätecode-Anmeldung zeigt einen kurzlebigen Code im Fenster. Er wird nicht in die Logdatei geschrieben,
         kann aber im Member-Transkript (-Diagnostic) stehen; er ist kein Token und nach wenigen Minuten wertlos.
 
@@ -258,9 +241,10 @@
         gültige Token, ausgestellt vor der ersten Aktivierung; wids enthielt die Rolle nicht, und der
         Tenant-Governance-Dienst antwortete mit HTTP 403 ('Insufficient directory role').
       - Eine vom Skript ausgelöste erneute Anmeldung über den Broker öffnet ein weiteres Fenster; deren Abbruch
-        durch den Benutzer beendete den Lauf. Deshalb erneuert das Skript die Anmeldung über den Broker nicht mehr.
-      - Nach einer Aktivierung durch das Skript brach das Skript wie vorgesehen mit der Anweisung ab: Das Token war
-        um 11:33 UTC ausgestellt, die Rolle wurde um 15:29 UTC aktiv, und der Broker lieferte das alte Token weiter.
+        durch den Benutzer beendete den Lauf. Der Standardpfad versucht bei jedem nachweislich zu alten Token genau
+        einen temporären WAM-Aus-Browserlauf und stellt die Einstellung wieder her.
+      - Zwei aufeinanderfolgende Läufe erhielten dasselbe Token (ausgestellt 14:26 UTC, Ablauf am Folgetag 14:31 UTC),
+        obwohl die Rolle ab 14:31 UTC aktiv war. Ein einfacher rerun ist daher keine Token-Erneuerung.
 
     Nicht live geprüft (Annahmen):
       - Ein Request ohne vorherige Einladung.
@@ -271,9 +255,10 @@
         DLLs abgeleitet).
       - Ob Rollen aus einer Gruppenzuweisung (GOV-PIE-*) in wids stehen und welchen Beginn die Rolleninstanz dann
         hat; davon hängt ab, ob ein altes Token nachweisbar ist oder nur gewarnt wird.
-      - -LoginHint gegen den Windows-Anmeldebroker bei mehreren Konten auf dem Rechner.
       - Vollständiger Handshake nach Genehmigung der Administratoreinwilligung, insbesondere in den Member-Tenants.
         Im Master wurden Consent, PIM-Aktivierung und HTTP 403 bereits beobachtet.
+      - Ob das installierte SDK WAM mit der Standard-ClientId trotz DisableLoginByWAM tatsächlich umgeht. Der
+        Scriptpfad verlangt dafür ein neues Token mit Rolle; die Option allein ist kein Beweis.
       - Das Feld policySnapshot.version (in Microsoft Learn nicht dokumentiert).
 #>
 
@@ -290,12 +275,6 @@ param(
     [Parameter(ParameterSetName = 'Master')]
     [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
     [string] $ConfigurationPath,
-
-    [Parameter(ParameterSetName = 'Master')]
-    [string] $GoverningLoginHint = '',
-
-    [Parameter(ParameterSetName = 'Master')]
-    [string] $GovernedLoginHint = '',
 
     [Parameter(ParameterSetName = 'Master')]
     [switch] $UseDeviceCode,
@@ -379,6 +358,8 @@ $script:KnownGovernanceRoles = [ordered]@{
 }
 $script:DefaultActivationDurationMinutes = 60
 $script:DefaultActivationJustification = 'Automatisierter Governance-Handshake (Invoke-GovernanceHandshake.ps1)'
+$script:FreshTokenRequiredStatus = 'fresh-token-required'
+$script:HandshakeStatusDataKey = 'GovernanceHandshakeStatus'
 $script:PostActivationSession = $null
 # Ergebnis der Prüfung, ob das Zugriffstoken die aktive Rolle im wids-Claim enthält (siehe Confirm-RoleInAccessToken).
 $script:TokenRoleCheck = $null
@@ -810,14 +791,22 @@ function Write-TokenClaimsDiagnostic {
     param(
         [string] $Stage = 'Nach Anmeldung',
 
-        [string] $ExpectedRoleDefinitionId = ''
+        [string] $ExpectedRoleDefinitionId = '',
+
+        [AllowNull()]
+        [object] $TokenClaimsResult = $null
     )
 
     if (-not $script:DiagnosticEnabled) {
         return
     }
 
-    $result = Get-AccessTokenClaims
+    $result = if ($null -ne $TokenClaimsResult) {
+        $TokenClaimsResult
+    }
+    else {
+        Get-AccessTokenClaims
+    }
 
     if (-not $result.Readable) {
         Write-DiagnosticLog -Level WARN -Message (
@@ -851,7 +840,10 @@ function Write-AuthenticationDiagnostics {
 
         [long] $ElapsedMilliseconds = 0,
 
-        [string] $ExpectedRoleDefinitionId = ''
+        [string] $ExpectedRoleDefinitionId = '',
+
+        [AllowNull()]
+        [object] $TokenClaimsResult = $null
     )
 
     if (-not $script:DiagnosticEnabled) {
@@ -888,7 +880,12 @@ function Write-AuthenticationDiagnostics {
         "TokenCredentialType=$credentialType ContextScope=$contextScope AppName=$appName Scopes=$scopes " +
         "ElapsedMs=$ElapsedMilliseconds PromptHint=$promptHint SdkPromptIndicator=Unavailable"
     )
-    Write-TokenClaimsDiagnostic -Stage $Stage -ExpectedRoleDefinitionId $ExpectedRoleDefinitionId
+    $claimsDiagnosticParameters = @{
+        Stage                    = $Stage
+        ExpectedRoleDefinitionId = $ExpectedRoleDefinitionId
+        TokenClaimsResult        = $TokenClaimsResult
+    }
+    Write-TokenClaimsDiagnostic @claimsDiagnosticParameters
 }
 
 # ---------------------------------------------------------------------------
@@ -941,29 +938,335 @@ function Disconnect-GovernanceSession {
     }
 }
 
+function New-HandshakeStatusException {
+    param(
+        [Parameter(Mandatory)]
+        [string] $Status,
+
+        [Parameter(Mandatory)]
+        [string] $Message,
+
+        [AllowNull()]
+        [System.Exception] $InnerException = $null
+    )
+
+    $exception = [System.InvalidOperationException]::new($Message, $InnerException)
+    $exception.Data[$script:HandshakeStatusDataKey] = $Status
+    return $exception
+}
+
+function Get-HandshakeStatusFromErrorRecord {
+    param(
+        [AllowNull()]
+        [System.Management.Automation.ErrorRecord] $ErrorRecord
+    )
+
+    if ($null -eq $ErrorRecord) {
+        return ''
+    }
+
+    $exception = $ErrorRecord.Exception
+
+    while ($null -ne $exception) {
+        $status = [string] $exception.Data[$script:HandshakeStatusDataKey]
+
+        if (-not [string]::IsNullOrWhiteSpace($status)) {
+            return $status
+        }
+
+        $exception = $exception.InnerException
+    }
+
+    return ''
+}
+
+function Get-WamLoginOptionState {
+    $setCommand = Get-Command -Name 'Set-MgGraphOption' -ErrorAction SilentlyContinue
+    $getCommand = Get-Command -Name 'Get-MgGraphOption' -ErrorAction SilentlyContinue
+
+    if ($null -eq $setCommand -or $null -eq $getCommand) {
+        return [pscustomobject]@{
+            Supported       = $false
+            SetParameter    = ''
+            Disabled        = $null
+            UnsupportedText = 'Set-MgGraphOption or Get-MgGraphOption is unavailable in the installed authentication module.'
+        }
+    }
+
+    $setParameter = if ($setCommand.Parameters.ContainsKey('DisableLoginByWAM')) {
+        'DisableLoginByWAM'
+    }
+    elseif ($setCommand.Parameters.ContainsKey('EnableLoginByWAM')) {
+        'EnableLoginByWAM'
+    }
+    else {
+        ''
+    }
+
+    if (-not $setParameter) {
+        return [pscustomobject]@{
+            Supported       = $false
+            SetParameter    = ''
+            Disabled        = $null
+            UnsupportedText = 'The installed Set-MgGraphOption does not expose a supported WAM enable/disable parameter.'
+        }
+    }
+
+    $options = & $getCommand -ErrorAction Stop
+
+    if ($null -eq $options) {
+        return [pscustomobject]@{
+            Supported       = $true
+            SetParameter    = $setParameter
+            Disabled        = $false
+            UnsupportedText = ''
+        }
+    }
+
+    $disabled = $null
+
+    foreach ($propertyName in @('DisableLoginByWAM', 'DisableWAMForMSGraph')) {
+        $property = $options.PSObject.Properties[$propertyName]
+
+        if ($null -ne $property) {
+            $disabled = if ($null -eq $property.Value) { $false } else { [bool] $property.Value }
+            break
+        }
+    }
+
+    if ($null -eq $disabled) {
+        $enabledProperty = $options.PSObject.Properties['EnableLoginByWAM']
+
+        if ($null -ne $enabledProperty) {
+            $disabled = if ($null -eq $enabledProperty.Value) { $false } else { -not [bool] $enabledProperty.Value }
+        }
+    }
+
+    if ($null -eq $disabled) {
+        return [pscustomobject]@{
+            Supported       = $false
+            SetParameter    = $setParameter
+            Disabled        = $null
+            UnsupportedText = 'Get-MgGraphOption does not expose the state needed to restore the original WAM setting safely.'
+        }
+    }
+
+    return [pscustomobject]@{
+        Supported       = $true
+        SetParameter    = $setParameter
+        Disabled        = [bool] $disabled
+        UnsupportedText = ''
+    }
+}
+
+function Get-DisableLoginByWamLogValue {
+    $getCommand = Get-Command -Name 'Get-MgGraphOption' -ErrorAction SilentlyContinue
+
+    if ($null -eq $getCommand) {
+        return 'unavailable (Get-MgGraphOption missing)'
+    }
+
+    try {
+        $options = & $getCommand -ErrorAction Stop
+    }
+    catch {
+        return "error ($(Protect-SensitiveText -Value $_.Exception.Message))"
+    }
+
+    if ($null -eq $options) {
+        return 'null (unset; default False)'
+    }
+
+    $property = $options.PSObject.Properties['DisableLoginByWAM']
+
+    if ($null -ne $property) {
+        if ($null -eq $property.Value) {
+            return 'null'
+        }
+
+        return [string] ([bool] $property.Value)
+    }
+
+    $fallback = $options.PSObject.Properties['DisableWAMForMSGraph']
+
+    if ($null -ne $fallback -and $null -ne $fallback.Value) {
+        return "$([bool] $fallback.Value) (from DisableWAMForMSGraph)"
+    }
+
+    $enabled = $options.PSObject.Properties['EnableLoginByWAM']
+
+    if ($null -ne $enabled -and $null -ne $enabled.Value) {
+        return "$(-not [bool] $enabled.Value) (from EnableLoginByWAM=$([bool] $enabled.Value))"
+    }
+
+    return 'unavailable (DisableLoginByWAM property missing)'
+}
+
+function Set-WamLoginDisabled {
+    param(
+        [Parameter(Mandatory)]
+        [bool] $Disabled
+    )
+
+    $state = Get-WamLoginOptionState
+
+    if (-not $state.Supported) {
+        throw $state.UnsupportedText
+    }
+
+    $parameterValue = if ($state.SetParameter -eq 'DisableLoginByWAM') {
+        $Disabled
+    }
+    else {
+        -not $Disabled
+    }
+    $parameters = @{ ErrorAction = 'Stop' }
+    $parameters[$state.SetParameter] = $parameterValue
+    Set-MgGraphOption @parameters
+
+    $readback = Get-WamLoginOptionState
+
+    if (-not $readback.Supported -or $readback.Disabled -ne $Disabled) {
+        throw (
+            "Set-MgGraphOption did not expose the requested WAM state " +
+            "(requested Disabled=$Disabled, readback=$($readback.Disabled))."
+        )
+    }
+}
+
+function Invoke-WithWamLoginDisabled {
+    param(
+        [Parameter(Mandatory)]
+        [scriptblock] $Action
+    )
+
+    $originalState = Get-WamLoginOptionState
+
+    if (-not $originalState.Supported) {
+        $exceptionParameters = @{
+            Status  = $script:FreshTokenRequiredStatus
+            Message = (
+                'A fresh broker-free token is required, but the installed Graph authentication module ' +
+                "cannot safely control the WAM setting. $($originalState.UnsupportedText)"
+            )
+        }
+        throw (New-HandshakeStatusException @exceptionParameters)
+    }
+
+    $restoreNeeded = -not $originalState.Disabled
+    $actionStarted = $false
+    $failure = $null
+    $restoreFailure = $null
+    $result = $null
+    Write-DiagnosticLog -Message (
+        "WamOptionControl Parameter=$($originalState.SetParameter) OriginalDisabled=$($originalState.Disabled) " +
+        "RestoreRequired=$restoreNeeded"
+    )
+
+    try {
+        if ($restoreNeeded) {
+            Set-WamLoginDisabled -Disabled $true
+        }
+
+        $disabledState = Get-WamLoginOptionState
+
+        if (-not $disabledState.Supported -or -not $disabledState.Disabled) {
+            throw (
+                'The SDK still reports WAM as enabled after the attempted broker-bypass configuration.'
+            )
+        }
+
+        $actionStarted = $true
+        $result = & $Action
+    }
+    catch {
+        $caught = $_
+
+        if (-not $actionStarted) {
+            $exceptionParameters = @{
+                Status         = $script:FreshTokenRequiredStatus
+                Message        = (
+                    'A fresh broker-free token is required, but WAM could not be disabled safely: ' +
+                    $caught.Exception.Message
+                )
+                InnerException = $caught.Exception
+            }
+            $failure = New-HandshakeStatusException @exceptionParameters
+        }
+        else {
+            $failure = $caught
+        }
+    }
+    finally {
+        if ($restoreNeeded) {
+            try {
+                Set-WamLoginDisabled -Disabled $originalState.Disabled
+                Write-DiagnosticLog -Message (
+                    "WamOptionRestored Parameter=$($originalState.SetParameter) " +
+                    "Disabled=$($originalState.Disabled)"
+                )
+            }
+            catch {
+                $restoreFailure = $_
+            }
+        }
+    }
+
+    if ($null -ne $restoreFailure) {
+        $context = if ($null -ne $failure) {
+            $failureText = if ($failure -is [System.Management.Automation.ErrorRecord]) {
+                $failure.Exception.Message
+            }
+            else {
+                [string] $failure.Message
+            }
+            " Original failure: $failureText"
+        }
+        else {
+            ''
+        }
+        throw [System.InvalidOperationException]::new(
+            "The original WAM setting could not be restored.$context Restore failure: $($restoreFailure.Exception.Message)",
+            $restoreFailure.Exception
+        )
+    }
+
+    if ($null -ne $failure) {
+        throw $failure
+    }
+
+    return $result
+}
+
 function Connect-GovernanceTenant {
     <#
     .SYNOPSIS
         Meldet interaktiv an einem Tenant an (delegiert, nur im Prozessspeicher).
     .DESCRIPTION
         Eine vorhandene Graph-Sitzung dieses Prozesses wird vorher beendet, damit keine Tokens oder Scopes eines
-        anderen Tenants wiederverwendet werden. -LoginHint verhindert, dass der Windows-Broker ein falsches Konto
-        vorschlägt. Eine abgebrochene Anmeldung oder eine ausstehende Administratoreinwilligung wird als
-        Authentifizierungsfehler mit dem ursprünglichen SDK-Fehlertext gemeldet. Die Prüfung eines erfolgreichen
-        Ergebnisses erfolgt mit Assert-GraphContext.
+        anderen Tenants wiederverwendet werden. Eine abgebrochene Anmeldung oder eine ausstehende
+        Administratoreinwilligung wird als Authentifizierungsfehler mit dem ursprünglichen SDK-Fehlertext gemeldet.
+        Vor jeder Diagnose oder Graph-Anfrage werden Tenant, delegierte Tokenart und alle erforderlichen Scopes
+        geprüft. Bei einer erneuten Anmeldung muss ExpectedAccount mit dem zuerst angemeldeten Konto übereinstimmen.
         Mit $script:UseDeviceCode (Schalter -UseDeviceCode) erfolgt die Anmeldung per Gerätecode am Windows-Broker
-        vorbei und liefert immer ein neues Token. Ein Kontohinweis wirkt dabei nicht; das angemeldete Konto wird
-        nach der Anmeldung nur mit dem Hinweis verglichen und bei Abweichung gewarnt. Der SDK meldet den Gerätecode
-        als Ausgabe; sie wird sofort angezeigt, aber nicht in die Logdatei geschrieben.
+        vorbei und liefert immer ein neues Token. Der SDK meldet den Gerätecode als Ausgabe; er wird sofort
+        angezeigt, aber nicht in die Logdatei geschrieben.
     #>
     param(
         [Parameter(Mandatory)]
         [string] $TenantId,
 
         [Parameter(Mandatory)]
+        [string] $ExpectedTenantId,
+
+        [Parameter(Mandatory)]
         [string[]] $Scopes,
 
-        [string] $LoginHint = '',
+        [string[]] $RequiredScopes = @(),
+
+        [string] $ForbiddenTenantId = '',
+
+        [string] $ExpectedAccount = '',
 
         [string] $ExpectedRoleDefinitionId = ''
     )
@@ -983,14 +1286,12 @@ function Connect-GovernanceTenant {
     if ($useDeviceCode) {
         $connectParameters.UseDeviceCode = $true
     }
-    elseif (-not [string]::IsNullOrWhiteSpace($LoginHint)) {
-        $connectParameters.LoginHint = $LoginHint
-    }
+
+    $disableLoginByWam = Get-DisableLoginByWamLogValue
+    Write-Log -Message "Before Connect-MgGraph ($TenantId): DisableLoginByWAM=$disableLoginByWam."
 
     $signInMode = if ($useDeviceCode) { 'DeviceCode' } else { 'Broker' }
-    Write-DiagnosticLog -Message (
-        "SignIn Mode=$signInMode TenantId=$TenantId LoginHintProvided=$(-not [string]::IsNullOrWhiteSpace($LoginHint))"
-    )
+    Write-DiagnosticLog -Message "SignIn Mode=$signInMode TenantId=$TenantId DisableLoginByWAM=$disableLoginByWam"
 
     try {
         if ($useDeviceCode) {
@@ -1011,7 +1312,6 @@ function Connect-GovernanceTenant {
         }
 
         $signInStopwatch.Stop()
-        Write-AuthenticationDiagnostics -Stage 'AfterConnect-MgGraph' -ElapsedMilliseconds $signInStopwatch.ElapsedMilliseconds -ExpectedRoleDefinitionId $ExpectedRoleDefinitionId
     }
     catch {
         $failure = $_
@@ -1062,17 +1362,86 @@ function Connect-GovernanceTenant {
         )
     }
 
-    if ($useDeviceCode -and -not [string]::IsNullOrWhiteSpace($LoginHint)) {
-        $signedInAccount = [string] (Get-SafeProperty -InputObject (Get-MgContext -ErrorAction SilentlyContinue) -Name 'Account')
+    $effectiveRequiredScopes = if ($RequiredScopes.Count -gt 0) {
+        $RequiredScopes
+    }
+    else {
+        $Scopes
+    }
+    $assertParameters = @{
+        ExpectedTenantId  = $ExpectedTenantId
+        RequiredScopes    = $effectiveRequiredScopes
+        ForbiddenTenantId = $ForbiddenTenantId
+        ExpectedAccount   = $ExpectedAccount
+    }
+    $observedContext = Get-MgContext -ErrorAction SilentlyContinue
 
-        if ($signedInAccount -and $signedInAccount -ne $LoginHint) {
-            Write-Log -Level WARN -Message (
-                "Angemeldet als '$signedInAccount'; der Kontohinweis lautet '$LoginHint'. Bei der Gerätecode-Anmeldung " +
-                'wählt der Benutzer das Konto im Browser. Ist es nicht das gewünschte Konto, den Vorgang abbrechen ' +
-                'und mit dem richtigen Konto wiederholen.'
-            )
+    if ($null -eq $observedContext) {
+        Disconnect-GovernanceSession
+        throw "Die Anmeldung für den erwarteten Tenant $ExpectedTenantId wurde nicht abgeschlossen; es besteht keine Microsoft-Graph-Sitzung."
+    }
+
+    $observedAccount = [string] $observedContext.Account
+    $observedTenantId = [string] $observedContext.TenantId
+
+    if ([string]::IsNullOrWhiteSpace($observedAccount)) {
+        $observedAccount = '(account unavailable)'
+    }
+
+    Write-Log -Message "Signed in as $observedAccount in $observedTenantId."
+
+    try {
+        $session = Assert-GraphContext @assertParameters
+    }
+    catch {
+        Disconnect-GovernanceSession
+        throw
+    }
+
+    $contextScope = [string] (Get-SafeProperty -InputObject $observedContext -Name 'ContextScope')
+    $authType = [string] (Get-SafeProperty -InputObject $observedContext -Name 'AuthType')
+    $tokenCredentialType = [string] (Get-SafeProperty -InputObject $observedContext -Name 'TokenCredentialType')
+
+    if ([string]::IsNullOrWhiteSpace($contextScope)) {
+        $contextScope = 'unavailable'
+    }
+
+    if ([string]::IsNullOrWhiteSpace($authType)) {
+        $authType = 'unavailable'
+    }
+
+    if ([string]::IsNullOrWhiteSpace($tokenCredentialType)) {
+        $tokenCredentialType = 'unavailable'
+    }
+
+    $tokenClaimsResult = Get-AccessTokenClaims
+    $tokenIssuedText = 'unavailable'
+
+    if ($null -ne $tokenClaimsResult -and [bool] $tokenClaimsResult.Readable -and $null -ne $tokenClaimsResult.Claims) {
+        $issuedUtc = ConvertFrom-UnixTimeSeconds -Value (Get-SafeProperty -InputObject $tokenClaimsResult.Claims -Name 'iat')
+
+        if ($null -ne $issuedUtc) {
+            $tokenIssuedText = Format-UtcAndLocalTime -Utc $issuedUtc
         }
     }
+    elseif ($null -ne $tokenClaimsResult -and -not [string]::IsNullOrWhiteSpace([string] $tokenClaimsResult.Limitation)) {
+        $tokenIssuedText = "unavailable ($($tokenClaimsResult.Limitation))"
+    }
+
+    Write-Log -Message (
+        "After Connect-MgGraph: ContextScope=$contextScope, AuthType=$authType, " +
+        "TokenCredentialType=$tokenCredentialType, TokenIssued=$tokenIssuedText."
+    )
+
+    $authenticationDiagnosticParameters = @{
+        Stage                    = 'AfterConnect-MgGraph'
+        ElapsedMilliseconds      = $signInStopwatch.ElapsedMilliseconds
+        ExpectedRoleDefinitionId = $ExpectedRoleDefinitionId
+        TokenClaimsResult        = $tokenClaimsResult
+    }
+    Write-AuthenticationDiagnostics @authenticationDiagnosticParameters
+
+    return $session
 }
 
 function Assert-GraphContext {
@@ -1093,26 +1462,31 @@ function Assert-GraphContext {
         [Parameter(Mandatory)]
         [string[]] $RequiredScopes,
 
-        [string] $ForbiddenTenantId = ''
+        [string] $ForbiddenTenantId = '',
+
+        [string] $ExpectedAccount = ''
     )
 
     $context = Get-MgContext -ErrorAction SilentlyContinue
 
     if ($null -eq $context) {
-        throw 'Es besteht keine Microsoft-Graph-Sitzung.'
+        throw "Die Anmeldung für den erwarteten Tenant $ExpectedTenantId wurde nicht abgeschlossen; es besteht keine Microsoft-Graph-Sitzung."
     }
 
     $contextTenant = [string] $context.TenantId
 
     if ($ForbiddenTenantId -and $contextTenant -eq $ForbiddenTenantId) {
         throw (
-            "Die Anmeldung erfolgte im Master-Tenant ($contextTenant) statt im Member-Tenant. " +
-            'Bitte mit einem Konto des Member-Tenants anmelden.'
+            "Die Anmeldung erfolgte im Master-Tenant $contextTenant; erwartet wird der Member-Tenant " +
+            "$ExpectedTenantId. Bitte mit einem Konto des Member-Tenants erneut anmelden."
         )
     }
 
     if ($contextTenant -ne $ExpectedTenantId) {
-        throw "Die Anmeldung erfolgte im Tenant $contextTenant; erwartet wird $ExpectedTenantId."
+        throw (
+            "Die Anmeldung erfolgte im Tenant $contextTenant; erwartet wird $ExpectedTenantId. " +
+            "Bitte erneut anmelden und ein Konto des Tenants $ExpectedTenantId auswählen."
+        )
     }
 
     if ([string] $context.AuthType -ne 'Delegated') {
@@ -1126,9 +1500,29 @@ function Assert-GraphContext {
         throw "Dem Token fehlen Berechtigungen: $($missingScopes -join ', ')."
     }
 
+    $account = [string] $context.Account
+
+    if ([string]::IsNullOrWhiteSpace($account)) {
+        throw (
+            "Die Anmeldung im Tenant $contextTenant enthält keine verwendbare Kontokennung. " +
+            'Bitte die Anmeldung mit dem vorgesehenen Konto wiederholen.'
+        )
+    }
+
+    if (
+        -not [string]::IsNullOrWhiteSpace($ExpectedAccount) -and
+        -not [string]::Equals($account, $ExpectedAccount, [System.StringComparison]::OrdinalIgnoreCase)
+    ) {
+        throw (
+            "Die erneute Anmeldung im Tenant $contextTenant erfolgte als '$account'; " +
+            "erwartet wird dasselbe Konto '$ExpectedAccount' wie bei der ersten Anmeldung. " +
+            'Bitte die Anmeldung abbrechen und mit diesem Konto wiederholen.'
+        )
+    }
+
     return [pscustomobject]@{
         TenantId = $contextTenant
-        Account  = [string] $context.Account
+        Account  = $account
         Scopes   = $grantedScopes
     }
 }
@@ -1152,8 +1546,8 @@ $script:MemberForbiddenMessage = (
     'fehlende Administratoreinwilligung für TenantGovernance-Invitation.ReadWrite.All.'
 )
 $script:StaleTokenPreventionHint = (
-    'Im Regelbetrieb die Rolle im Entra Admin Center aktivieren, bevor die erste Anmeldung erfolgt; das genügt ' +
-    'allerdings nur, solange der Windows-Broker kein vor der Aktivierung ausgestelltes Token zwischengespeichert hat.'
+    'Im Regelbetrieb die Rolle im Entra Admin Center aktivieren, bevor das erste Token ausgestellt wird; das hilft ' +
+    'nicht mehr, wenn der Windows-Broker bereits ein älteres Token zwischengespeichert hat.'
 )
 # Zeitversatz zwischen dem Claim iat und der tatsächlichen Ausstellung eines Tokens (siehe Confirm-RoleInAccessToken).
 $script:TokenIssuedAtSkewSeconds = 300
@@ -1161,23 +1555,22 @@ $script:TokenIssuedAtSkewSeconds = 300
 function Get-StaleTokenRemedyText {
     <#
     .SYNOPSIS
-        Liefert den Abhilfetext für ein Zugriffstoken, das die aktive Rolle nicht enthält.
+        Liefert den kurzen nächsten Schritt für ein nicht verwendbares Zugriffstoken.
     .DESCRIPTION
-        Der Windows-Anmeldebroker (WAM) liefert bei jeder erneuten Anmeldung das zwischengespeicherte Token zurück. Mit
-        der Standardanwendung ist WAM nicht abschaltbar. Disconnect-MgGraph leert den Broker nicht, und
-        'Disconnect-MgGraph -SignOutFromBroker' entfernt im installierten SDK (2.41.1) keine Konten: Der SDK ruft
-        GetAccountsAsync ohne ListOperatingSystemAccounts auf, MSAL liefert dann eine leere Kontenliste (aus Quelltext
-        und installierten DLLs abgeleitet, nicht live bestätigt). Die Gerätecode-Anmeldung umgeht den Broker.
+        Ein normaler Neustart wird nicht als Abhilfe empfohlen, weil WAM dasselbe bis etwa 24 Stunden gültige Token
+        zurückliefern kann. Ob das WAM-Abschalten mit der Standard-ClientId wirksam ist, wird über den Token-Claim
+        verifiziert. Gerätecode bleibt eine explizite, nicht automatische Alternative.
     #>
     if ($script:UseDeviceCode) {
-        return 'Das Skript erneut starten; die Rolle bleibt aktiv.'
+        return (
+            'Nächster Schritt: den Vorgang stoppen und einen vom Tenant freigegebenen brokerfreien Sign-in prüfen; ' +
+            'ein normaler Neustart ist keine Abhilfe.'
+        )
     }
 
     return (
-        'Das Skript mit -UseDeviceCode erneut starten (die Rolle bleibt aktiv): Die Anmeldung per Gerätecode umgeht ' +
-        'den Windows-Broker und liefert ein neues Token mit der Rolle. Sperrt Conditional Access den Gerätecode-Flow, ' +
-        'hilft nur eine eigene App-Registrierung ohne WAM (Set-MgGraphOption -DisableLoginByWAM wirkt nur mit ' +
-        'eigener ClientId; vom Skript nicht unterstützt).'
+        'Nächster Schritt: eine ausdrücklich genehmigte brokerfreie Anmeldung ausführen; -UseDeviceCode ist nur ein ' +
+        'expliziter Lab-Pfad, falls Conditional Access ihn erlaubt. Ein normaler Neustart ist keine Abhilfe.'
     )
 }
 
@@ -1470,7 +1863,7 @@ function Invoke-Graph {
         governanceInvitations und governanceRequests (Propagation nach dem Anlegen) sowie kurzzeitig bei HTTP 403
         auf /tenantGovernance/-Aufrufe unmittelbar nach einer PIM-Rollenaktivierung in dieser Sitzung (Wartezeit auf
         die Verzeichnisreplikation; bei nicht lesbarem wids-Claim zusätzlich einmalige Tokenerneuerung mit
-        -LoginHint): höchstens 7 Versuche,
+        Prüfung desselben Kontos): höchstens 7 Versuche,
         Wartezeit 4, 8, 16, danach 30 Sekunden; Retry-After wird nicht ausgewertet. Andere Fehler, auch ein
         gewöhnliches HTTP 403 ohne vorherige PIM-Aktivierung, werden sofort weitergegeben.
     .PARAMETER Body
@@ -1651,7 +2044,8 @@ function Invoke-Graph {
                     $savedSession['TokenRefreshed'] = $true
                     Write-Log -Level WARN -Message (
                         'HTTP 403 unmittelbar nach der PIM-Rollenaktivierung: Erneuere die Graph-Sitzung für ' +
-                        "$($savedSession['LoginHint']), damit die aktivierte Rolle im Token wirksam wird."
+                        "'$($savedSession['Account'])', damit die aktivierte Rolle im Token wirksam wird. " +
+                        'Die erneute Anmeldung muss mit demselben Konto erfolgen.'
                     )
                     Write-Log -Level WARN -Message (
                         'Das erneute Anmeldefenster kann hinter anderen Fenstern liegen. Bitte in den Vordergrund ' +
@@ -1664,17 +2058,14 @@ function Invoke-Graph {
                     try {
                         $reconnectParameters = @{
                             TenantId                 = [string] $savedSession['TenantFqdn']
+                            ExpectedTenantId         = [string] $savedSession['ExpectedTenantId']
                             Scopes                   = [string[]] $savedSession['ConnectScopes']
-                            LoginHint                = [string] $savedSession['LoginHint']
+                            RequiredScopes           = [string[]] $savedSession['RequiredScopes']
+                            ForbiddenTenantId        = [string] $savedSession['ForbiddenTenantId']
+                            ExpectedAccount          = [string] $savedSession['Account']
                             ExpectedRoleDefinitionId = [string] $savedSession['RoleDefinitionId']
                         }
-                        Connect-GovernanceTenant @reconnectParameters
-                        $reassertParameters = @{
-                            ExpectedTenantId  = [string] $savedSession['ExpectedTenantId']
-                            RequiredScopes    = [string[]] $savedSession['RequiredScopes']
-                            ForbiddenTenantId = [string] $savedSession['ForbiddenTenantId']
-                        }
-                        $null = Assert-GraphContext @reassertParameters
+                        $null = Connect-GovernanceTenant @reconnectParameters
                     }
                     catch {
                         Write-DiagnosticLog -Level ERROR -Message (
@@ -2272,10 +2663,9 @@ function Confirm-RoleInAccessToken {
         Ausstellungszeitpunkt (iat) mit dem Beginn der Rolle. iat kann bis zu fünf Minuten vor der tatsächlichen
         Ausstellung liegen; ein Token gilt daher nur als nachweislich älter, wenn selbst iat plus fünf Minuten vor
         dem Beginn der Rolle liegt.
-        Die Funktion erneuert die Anmeldung nicht selbst: Über den Windows-Broker (WAM) liefert eine erneute Anmeldung
-        dasselbe zwischengespeicherte Token, öffnet aber ein weiteres Fenster, dessen Abbruch den Lauf beendet.
-        Mit -UseDeviceCode ruft Assert-RoleInAccessToken Update-RoleAccessToken auf, weil die Gerätecode-Anmeldung
-        den Broker umgeht.
+        Die Funktion erneuert die Anmeldung nicht selbst. Assert-RoleInAccessToken entscheidet bei jedem nachweislich
+        vor der Rolle ausgestellten Token über genau einen Browser-Versuch mit temporär deaktiviertem WAM; mit
+        -UseDeviceCode ist die explizite Alternative Gerätecode.
     .PARAMETER AssumeIssuedBeforeRole
         Gesetzt, wenn das Skript die Rolle soeben selbst aktiviert hat: Das Token stammt dann zwangsläufig aus der
         Zeit davor.
@@ -2346,23 +2736,8 @@ function Confirm-RoleInAccessToken {
         "RoleStart=$roleStart"
     )
 
-    $roleEndText = if ($null -ne $RoleEndUtc) { ", bis $(Format-UtcAndLocalTime -Utc $RoleEndUtc)" } else { '' }
-    $tokenText = "Token ausgestellt $issued, gültig bis $expires; Rolle aktiv ab $roleStart$roleEndText"
+    $tokenText = "Token ausgestellt $issued; Rolle aktiv ab $roleStart"
     $remedy = Get-StaleTokenRemedyText
-
-    # Abwarten ist nur sinnvoll, wenn das Token bald abläuft und die Rolle dann noch aktiv ist.
-    $waitSensible = $false
-
-    if ($null -ne $expiresUtc -and ($expiresUtc - [DateTime]::UtcNow).TotalMinutes -le 90) {
-        $waitSensible = ($null -eq $RoleEndUtc) -or ($expiresUtc -lt ([DateTime] $RoleEndUtc).ToUniversalTime())
-    }
-
-    if ($waitSensible) {
-        $waitText = "Alternativ das Ablaufen des Tokens abwarten (bis $expires); die Rolle muss dann noch aktiv sein."
-    }
-    else {
-        $waitText = "Abwarten hilft nicht: Das Token gilt noch bis $expires."
-    }
 
     # Die Meldungen enthalten bewusst keine HTTP-Statuszahl, damit Get-GraphFailureMessage sie nicht als Graph-Fehler
     # behandelt und umschreibt.
@@ -2377,12 +2752,7 @@ function Confirm-RoleInAccessToken {
             Summary  = $summary
         }
         $message = (
-            "Das Zugriffstoken enthält die Rolle '$RoleName' nicht, weil es ausgestellt wurde, bevor die Rolle aktiv " +
-            "wurde ($tokenText). Rollen stehen im Claim wids und werden nur bei der Ausstellung eines Tokens " +
-            'übernommen. Eine erneute Anmeldung über den Windows-Anmeldebroker (WAM) liefert dasselbe ' +
-            'zwischengespeicherte Token. Das Skript bricht deshalb ab, statt Tenant-Governance-Aufrufe zu senden, ' +
-            "die der Dienst mit 'Insufficient directory role' ablehnen würde. Abhilfe: $remedy $waitText " +
-            $script:StaleTokenPreventionHint
+            "Fresh token required for role '$RoleName': $tokenText. $remedy"
         )
 
         return [pscustomobject]@{ State = 'Stale'; Message = $message }
@@ -2404,7 +2774,7 @@ function Confirm-RoleInAccessToken {
         'Mögliche Ursachen sind ein vom Windows-Anmeldebroker zwischengespeichertes älteres Token oder eine Rolle, ' +
         'die der Claim nicht ausweist. Das Skript fährt fort; maßgeblich ist die Antwort des Dienstes. Mit ' +
         "-Diagnostic werden wids und amr protokolliert. Lehnt der Dienst mit 'Insufficient directory role' ab: " +
-        "$remedy $waitText $($script:StaleTokenPreventionHint)"
+        "$remedy $($script:StaleTokenPreventionHint)"
     )
 
     return [pscustomobject]@{ State = 'Missing'; Message = '' }
@@ -2413,13 +2783,13 @@ function Confirm-RoleInAccessToken {
 function Update-RoleAccessToken {
     <#
     .SYNOPSIS
-        Meldet nach einer Rollenaktivierung erneut per Gerätecode an und prüft das neue Token erneut.
+        Meldet bei einem vor der aktiven Rolle ausgestellten Token brokerfrei erneut an und prüft das neue Token.
     .DESCRIPTION
-        Nur mit -UseDeviceCode sinnvoll: Die Gerätecode-Anmeldung umgeht den Windows-Broker und stellt ein neues
-        Token aus, das die inzwischen aktive Rolle im Claim wids enthält. Über den Broker käme dasselbe
-        zwischengespeicherte Token zurück. Die Funktion setzt die Anmeldung auf den Tenant und die Scopes des ersten
-        Versuchs, prüft den Kontext erneut und liefert das Ergebnis von Confirm-RoleInAccessToken. Das neue Token
-        wurde nach dem Beginn der Rolle ausgestellt und gilt daher nicht als nachweislich älter.
+        BrowserWithoutWam ist der einmalige automatische Versuch für jedes nachweislich ältere Token, unabhängig davon,
+        wer die Rolle aktiviert hat. WAM wird temporär deaktiviert, sofern Set-MgGraphOption eine steuerbare Option
+        anbietet, danach erfolgt die Anmeldung und die Prüfung von wids. Der ursprüngliche persistente WAM-Wert wird
+        in finally wiederhergestellt. Da die Standard-ClientId WAM weiterhin verwenden kann, entscheidet allein der
+        Token-Claim. DeviceCode bleibt explizit.
     .OUTPUTS
         PSCustomObject von Confirm-RoleInAccessToken.
     #>
@@ -2451,37 +2821,48 @@ function Update-RoleAccessToken {
         [object] $RoleStartUtc = $null,
 
         [AllowNull()]
-        [object] $RoleEndUtc = $null
+        [object] $RoleEndUtc = $null,
+
+        [ValidateSet('BrowserWithoutWam', 'DeviceCode')]
+        [string] $RenewalMode = 'DeviceCode'
     )
+
+    $renewAction = {
+        $connectParameters = @{
+            TenantId                 = $TenantFqdn
+            ExpectedTenantId         = $ExpectedTenantId
+            Scopes                   = $ConnectScopes
+            RequiredScopes           = $RequiredScopes
+            ForbiddenTenantId        = $ForbiddenTenantId
+            ExpectedAccount          = $Account
+            ExpectedRoleDefinitionId = $RoleDefinitionId
+        }
+        $null = Connect-GovernanceTenant @connectParameters
+
+        $tokenParameters = @{
+            RoleName         = $RoleName
+            RoleDefinitionId = $RoleDefinitionId
+            RoleStartUtc     = $RoleStartUtc
+            RoleEndUtc       = $RoleEndUtc
+        }
+
+        return Confirm-RoleInAccessToken @tokenParameters
+    }
+
+    if ($RenewalMode -eq 'DeviceCode') {
+        Write-Log -Level WARN -Message (
+            "Das Zugriffstoken stammt aus der Zeit vor der Rolle '$RoleName'. Eine explizit angeforderte " +
+            'Gerätecode-Anmeldung wird erneut ausgeführt.'
+        )
+        return & $renewAction
+    }
 
     Write-Log -Level WARN -Message (
-        "Das Zugriffstoken stammt aus der Zeit vor der Rolle '$RoleName'. Melde erneut per Gerätecode an, damit ein " +
-        'neues Token ausgestellt wird; dazu ist eine weitere Anmeldung nötig.'
+        "Das Zugriffstoken stammt aus der Zeit vor der Rolle '$RoleName'. Versuche genau eine interaktive " +
+        'Browser-Anmeldung mit temporär deaktiviertem WAM; die Wirkung wird über den Token-Claim verifiziert.'
     )
-
-    $connectParameters = @{
-        TenantId                 = $TenantFqdn
-        Scopes                   = $ConnectScopes
-        LoginHint                = $Account
-        ExpectedRoleDefinitionId = $RoleDefinitionId
-    }
-    Connect-GovernanceTenant @connectParameters
-
-    $assertParameters = @{
-        ExpectedTenantId  = $ExpectedTenantId
-        RequiredScopes    = $RequiredScopes
-        ForbiddenTenantId = $ForbiddenTenantId
-    }
-    $null = Assert-GraphContext @assertParameters
-
-    $tokenParameters = @{
-        RoleName         = $RoleName
-        RoleDefinitionId = $RoleDefinitionId
-        RoleStartUtc     = $RoleStartUtc
-        RoleEndUtc       = $RoleEndUtc
-    }
-
-    return Confirm-RoleInAccessToken @tokenParameters
+    Disconnect-GovernanceSession
+    return Invoke-WithWamLoginDisabled -Action $renewAction
 }
 
 function Assert-RoleInAccessToken {
@@ -2489,10 +2870,11 @@ function Assert-RoleInAccessToken {
     .SYNOPSIS
         Stellt sicher, dass das Zugriffstoken die aktive Rolle enthält, oder bricht mit einer Anweisung ab.
     .DESCRIPTION
-        Prüft das Token mit Confirm-RoleInAccessToken. Ein nachweislich vor der Rolle ausgestelltes Token führt mit
-        -UseDeviceCode zu einer einmaligen erneuten Anmeldung (Update-RoleAccessToken), sonst zum Abbruch: Über den
-        Windows-Broker käme dasselbe Token zurück. Bleibt das Token danach nachweislich zu alt, bricht die Funktion
-        ebenfalls ab. Fehlt die Rolle ohne Nachweis, wird nur gewarnt.
+        Prüft das Token mit Confirm-RoleInAccessToken. Bei jedem nachweislich vor dem Rollenbeginn ausgestellten Token
+        (unabhängig davon, wer die Rolle aktiviert hat) wird genau ein brokerfreier Browser-Versuch unternommen: WAM
+        wird, sofern die installierte SDK-Version dies unterstützt, temporär deaktiviert und anschließend in finally
+        wiederhergestellt. Mit -UseDeviceCode wird stattdessen die explizite Gerätecode-Neuanmeldung verwendet. Bleibt
+        das Token stale, wird fresh-token-required ausgelöst. Fehlt die Rolle ohne Nachweis, wird nur gewarnt.
     .OUTPUTS
         String: Present, Missing oder Unknown.
     #>
@@ -2538,7 +2920,18 @@ function Assert-RoleInAccessToken {
     }
     $tokenCheck = Confirm-RoleInAccessToken @tokenParameters
 
-    if ($tokenCheck.State -eq 'Stale' -and $script:UseDeviceCode) {
+    $renewalMode = $null
+
+    if ($tokenCheck.State -eq 'Stale') {
+        $renewalMode = if ($script:UseDeviceCode) {
+            'DeviceCode'
+        }
+        else {
+            'BrowserWithoutWam'
+        }
+    }
+
+    if ($null -ne $renewalMode) {
         $renewParameters = @{
             TenantFqdn        = $TenantFqdn
             ExpectedTenantId  = $ExpectedTenantId
@@ -2550,13 +2943,32 @@ function Assert-RoleInAccessToken {
             RoleDefinitionId  = $RoleDefinitionId
             RoleStartUtc      = $RoleStartUtc
             RoleEndUtc        = $RoleEndUtc
+            RenewalMode       = $renewalMode
         }
         $tokenCheck = Update-RoleAccessToken @renewParameters
+
+        if ($tokenCheck.State -ne 'Present') {
+            $message = if ($tokenCheck.State -eq 'Stale' -and $tokenCheck.Message) {
+                $tokenCheck.Message
+            }
+            else {
+                "Fresh token required: The broker-free renewal did not prove that role '$RoleName' is in wids " +
+                "(token state: $($tokenCheck.State)). Do not send Tenant-Governance requests with this token."
+            }
+            $exceptionParameters = @{
+                Status  = $script:FreshTokenRequiredStatus
+                Message = $message
+            }
+            throw (New-HandshakeStatusException @exceptionParameters)
+        }
     }
 
-    # Die Rolle bleibt aktiv; nach dem Abbruch genügt ein Neustart.
     if ($tokenCheck.State -eq 'Stale') {
-        throw $tokenCheck.Message
+        $exceptionParameters = @{
+            Status  = $script:FreshTokenRequiredStatus
+            Message = $tokenCheck.Message
+        }
+        throw (New-HandshakeStatusException @exceptionParameters)
     }
 
     return $tokenCheck.State
@@ -2577,14 +2989,13 @@ function Assert-GovernanceRoleActive {
           3. Ist eine Rolle aktivierbar, wird sie über Enable-GovernancePimRole (selfActivate) aktiviert und per
              Wait-GovernanceRoleActivation bestätigt.
           4. Aktive wie frisch aktivierte Rolle werden mit Assert-RoleInAccessToken gegen den wids-Claim des
-             Zugriffstokens geprüft. Ein Token, das nachweislich vor der Rolle ausgestellt wurde (nach einer
-             Aktivierung durch das Skript immer), enthält sie nicht. Über den Windows-Broker käme bei einer erneuten
-             Anmeldung dasselbe Token zurück; die Funktion bricht daher mit einer Anweisung ab, statt Aufrufe zu
-             senden, die der Dienst ablehnen würde. Mit -UseDeviceCode meldet sie stattdessen einmalig per Gerätecode
-             neu an (neues Token). Fehlt die Rolle im Claim, ohne dass das Token nachweislich älter ist, wird nur
-             gewarnt. Nach einer Aktivierung wird $script:PostActivationSession hinterlegt: Invoke-Graph wartet dann
-             bei einem unmittelbaren HTTP 403 auf die Rollenreplikation (bei nicht lesbarem Claim zusätzlich mit
-             einmaliger Tokenerneuerung).
+             Zugriffstokens geprüft. Ein Token, das nachweislich vor der Rolle ausgestellt wurde (unabhängig davon,
+             wer die Rolle aktiviert hat), enthält sie nicht. Dann erfolgt genau ein Browser-Versuch mit temporär
+             deaktiviertem WAM; die ursprüngliche Option wird in finally wiederhergestellt. Mit -UseDeviceCode wird
+             stattdessen einmalig per Gerätecode neu angemeldet. Bleibt das Token stale, wird fresh-token-required vor
+             dem ersten Tenant-Governance-Aufruf gemeldet. Fehlt die Rolle im Claim, ohne dass das Token nachweislich
+             älter ist, wird nur gewarnt. Nach einer Aktivierung wird $script:PostActivationSession hinterlegt:
+             Invoke-Graph wartet dann bei einem unmittelbaren HTTP 403 auf die Rollenreplikation.
           5. Unter -WhatIf laufen die Leseprüfungen vollständig (fehlende Berechtigungen fallen sofort auf), der
              POST zur Rollenaktivierung wird jedoch übersprungen.
     .OUTPUTS
@@ -2749,7 +3160,7 @@ function Assert-GovernanceRoleActive {
         ForbiddenTenantId               = $ForbiddenTenantId
         ConnectScopes                   = @($ConnectScopes)
         RequiredScopes                  = @($RequiredScopes)
-        LoginHint                       = $Account
+        Account                         = $Account
         # Nur bei nicht lesbarem Claim bleibt die einmalige Tokenerneuerung bei HTTP 403 erlaubt.
         TokenRefreshed                  = ($tokenState -ne 'Unknown')
         PropagationSeconds              = 60
@@ -3868,7 +4279,7 @@ function New-MemberResult {
         Erzeugt das Ergebnisobjekt je Member; die Standardansicht zeigt Member, Status, InvitationId und Duration.
     .DESCRIPTION
         Status: Invited (Einladung im Master bestätigt), Ready (Modus reconciliation, Anmeldung bestätigt),
-        Failed oder Planned (nur -WhatIf).
+        FreshTokenRequired, Failed oder Planned (nur -WhatIf).
     #>
     param(
         [Parameter(Mandatory)]
@@ -3877,7 +4288,7 @@ function New-MemberResult {
         [string] $Mode = '',
 
         [Parameter(Mandatory)]
-        [ValidateSet('Invited', 'Ready', 'Failed', 'Planned')]
+        [ValidateSet('Invited', 'Ready', 'FreshTokenRequired', 'Failed', 'Planned')]
         [string] $Status,
 
         [string] $InvitationId = '',
@@ -4048,8 +4459,6 @@ function Invoke-MemberHandshake {
         [Parameter(Mandatory)]
         [string] $MasterTenantFqdn,
 
-        [string] $LoginHint = '',
-
         [ValidateRange(15, 1440)]
         [int] $RoleActivationDurationMinutes = $script:DefaultActivationDurationMinutes,
 
@@ -4102,7 +4511,6 @@ function Invoke-MemberHandshake {
             masterTenantName              = $Plan.MasterTenantName
             governedTenantFqdn            = $memberFqdn
             governedTenantId              = $memberTenantId
-            governedLoginHint             = $LoginHint
             mode                          = $mode
             roleActivationDurationMinutes = $RoleActivationDurationMinutes
             roleActivationJustification   = $RoleActivationJustification
@@ -4124,10 +4532,10 @@ function Invoke-MemberHandshake {
         Write-Log -Message "${memberFqdn}: Member-Terminal gestartet (PID $($process.Id)). $signInHint"
 
         if ($mode -eq 'onboarding') {
-            $expectedStatus = @('invited', 'failed')
+            $expectedStatus = @('invited', 'fresh-token-required', 'failed')
         }
         else {
-            $expectedStatus = @('started', 'failed')
+            $expectedStatus = @('started', 'fresh-token-required', 'failed')
         }
 
         $waitParameters = @{
@@ -4175,6 +4583,17 @@ function Invoke-MemberHandshake {
 
             Write-Log -Level WARN -Message "${memberFqdn}: Fehler im Member-Terminal: $message"
             return New-MemberResult @base -Status 'Failed' -Duration $stopwatch.Elapsed -Message $message
+        }
+
+        if ($lastStatus -eq $script:FreshTokenRequiredStatus) {
+            $message = [string] (Get-SafeProperty -InputObject $wait.Data -Name 'error')
+
+            if (-not $message) {
+                $message = 'The Member requires a fresh broker-free token.'
+            }
+
+            Write-Log -Level WARN -Message "${memberFqdn}: Fresh token required: $message"
+            return New-MemberResult @base -Status 'FreshTokenRequired' -Duration $stopwatch.Elapsed -Message $message
         }
 
         $reportedTenantId = [string] (Get-SafeProperty -InputObject $wait.Data -Name 'memberTenantId')
@@ -4258,10 +4677,6 @@ function Invoke-MasterPhase {
         [Parameter(Mandatory)]
         [string[]] $GovernedTenantFqdn,
 
-        [string] $GoverningLoginHint = '',
-
-        [string] $GovernedLoginHint = '',
-
         [ValidateRange(15, 1440)]
         [int] $RoleActivationDurationMinutes = $script:DefaultActivationDurationMinutes,
 
@@ -4303,19 +4718,13 @@ function Invoke-MasterPhase {
         $scopes = @($script:MasterRequiredScopes)
         Write-Log -Message "Melde am Master $GoverningTenantFqdn an. Angefordert: $($scopes -join ', ')"
         $connectParameters = @{
-            TenantId  = $GoverningTenantFqdn
-            Scopes    = $scopes
-            LoginHint = $GoverningLoginHint
-        }
-        Connect-GovernanceTenant @connectParameters
-
-        $assertParameters = @{
+            TenantId         = $GoverningTenantFqdn
             ExpectedTenantId = $expectedMasterId
+            Scopes           = $scopes
             RequiredScopes   = $script:MasterRequiredScopes
         }
-        $session = Assert-GraphContext @assertParameters
+        $session = Connect-GovernanceTenant @connectParameters
         $masterTenantId = $session.TenantId
-        Write-Log -Message "Angemeldet als $($session.Account) im Master-Tenant $masterTenantId."
 
         $roleParameters = @{
             TenantFqdn               = $GoverningTenantFqdn
@@ -4369,7 +4778,6 @@ function Invoke-MasterPhase {
                 Plan                          = $plan
                 MasterTenantId                = $masterTenantId
                 MasterTenantFqdn              = $GoverningTenantFqdn
-                LoginHint                     = $GovernedLoginHint
                 RoleActivationDurationMinutes = $RoleActivationDurationMinutes
                 RoleActivationJustification   = $RoleActivationJustification
                 RoleActivationTicketNumber    = $RoleActivationTicketNumber
@@ -4476,7 +4884,6 @@ function Invoke-MemberPhase {
         $masterTenantFqdn = [string] (Get-SafeProperty -InputObject $context -Name 'masterTenantFqdn')
         $memberFqdn = [string] (Get-SafeProperty -InputObject $context -Name 'governedTenantFqdn')
         $memberTenantId = [string] (Get-SafeProperty -InputObject $context -Name 'governedTenantId')
-        $loginHint = [string] (Get-SafeProperty -InputObject $context -Name 'governedLoginHint')
         $mode = [string] (Get-SafeProperty -InputObject $context -Name 'mode')
         $rawDuration = Get-SafeProperty -InputObject $context -Name 'roleActivationDurationMinutes'
         $activationDuration = if ($null -ne $rawDuration -and "$rawDuration" -match '^\d+$') {
@@ -4503,6 +4910,13 @@ function Invoke-MemberPhase {
             }
         }
 
+        if ($memberTenantId -eq $masterTenantId) {
+            throw (
+                "Master und Member wurden auf denselben Tenant $masterTenantId aufgelöst. " +
+                'Der Handshake zwischen einem Tenant und sich selbst ist nicht zulässig.'
+            )
+        }
+
         if (-not (Test-TenantIdentifier -Value $memberFqdn)) {
             throw 'master-context.json enthält keinen gültigen Member-Tenant.'
         }
@@ -4522,19 +4936,13 @@ function Invoke-MemberPhase {
         Write-Log -Message "Melde am Member-Tenant $memberFqdn an. Angefordert: $($script:MemberRequiredScopes -join ', ')"
 
         $connectParameters = @{
-            TenantId  = $memberFqdn
-            Scopes    = $script:MemberRequiredScopes
-            LoginHint = $loginHint
-        }
-        Connect-GovernanceTenant @connectParameters
-
-        $assertParameters = @{
+            TenantId          = $memberFqdn
             ExpectedTenantId  = $memberTenantId
+            Scopes            = $script:MemberRequiredScopes
             RequiredScopes    = $script:MemberRequiredScopes
             ForbiddenTenantId = $masterTenantId
         }
-        $session = Assert-GraphContext @assertParameters
-        Write-Log -Message "Angemeldet als $($session.Account) im Member-Tenant $($session.TenantId)."
+        $session = Connect-GovernanceTenant @connectParameters
 
         $state['memberTenantId'] = $session.TenantId
 
@@ -4598,8 +5006,15 @@ function Invoke-MemberPhase {
         Write-Log -Message 'Phase 2 (Annahme des Governance Requests) ist nicht umgesetzt. Dieses Fenster kann geschlossen werden.'
     }
     catch {
-        $message = Get-GraphFailureMessage -ErrorRecord $_ -ForbiddenMessage $script:MemberForbiddenMessage
-        $state['status'] = 'failed'
+        $caught = $_
+        $message = Get-GraphFailureMessage -ErrorRecord $caught -ForbiddenMessage $script:MemberForbiddenMessage
+        $terminalStatus = Get-HandshakeStatusFromErrorRecord -ErrorRecord $caught
+        $state['status'] = if ($terminalStatus -eq $script:FreshTokenRequiredStatus) {
+            $script:FreshTokenRequiredStatus
+        }
+        else {
+            'failed'
+        }
         $state['error'] = $message
 
         # In einen nicht geprüften Pfad wird nie geschrieben.
@@ -4612,7 +5027,12 @@ function Invoke-MemberPhase {
             }
         }
 
-        Write-Log -Level ERROR -Message "Fehler: $message"
+        if ($state['status'] -eq $script:FreshTokenRequiredStatus) {
+            Write-Log -Level WARN -Message "Fresh token required: $message"
+        }
+        else {
+            Write-Log -Level ERROR -Message "Fehler: $message"
+        }
     }
     finally {
         Disconnect-GovernanceSession
@@ -4678,8 +5098,6 @@ $members = @(Get-GovernedTenantList @memberListParameters)
 $masterParameters = @{
     GoverningTenantFqdn           = $GoverningTenantFqdn
     GovernedTenantFqdn            = $members
-    GoverningLoginHint            = $GoverningLoginHint
-    GovernedLoginHint             = $GovernedLoginHint
     RoleActivationDurationMinutes = $RoleActivationDurationMinutes
     RoleActivationJustification   = $RoleActivationJustification
     RoleActivationTicketNumber    = $RoleActivationTicketNumber
@@ -4690,6 +5108,6 @@ $masterParameters = @{
 $handshakeResults = @(Invoke-MasterPhase @masterParameters)
 $handshakeResults
 
-if (@($handshakeResults | Where-Object { $_.Status -eq 'Failed' }).Count -gt 0) {
+if (@($handshakeResults | Where-Object { $_.Status -in @('Failed', 'FreshTokenRequired') }).Count -gt 0) {
     exit 1
 }
