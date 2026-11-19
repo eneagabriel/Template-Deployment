@@ -1,0 +1,1552 @@
+[CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Low')]
+param(
+    [Parameter(Mandatory = $true)]
+    [ValidateNotNullOrEmpty()]
+    [string]$TenantIdentifier,
+
+    [Parameter(Mandatory = $false)]
+    [ValidateNotNull()]
+    [string]$FederationTarget,
+
+    [Parameter(Mandatory = $false)]
+    [ValidateNotNull()]
+    [string]$FederationDomain,
+
+    [Parameter(Mandatory = $false)]
+    [ValidateNotNullOrEmpty()]
+    [string]$FederationDisplayName,
+
+    [Parameter(Mandatory = $false)]
+    [ValidateSet("wsFed", "saml")]
+    [string]$FederationType = "wsFed",
+
+    [Parameter(Mandatory = $false)]
+    [switch]$ListSkipped,
+
+    [Parameter(Mandatory = $true)]
+    [ValidateNotNullOrEmpty()]
+    [string]$StorageTableConfig,
+
+    [Parameter(Mandatory = $false)]
+    [ValidateNotNull()]
+    [string]$TenantAppName = "SPNCLOUDIDENTITYAUTOMATION"
+)
+
+#region global initialization
+
+$RequiredModules = @(
+    "AzureApiEngine",
+    "CloudIdentity.Common"
+)
+
+$script:FederationResults       = [System.Collections.Generic.List[object]]::new()
+$script:FederationResultIndex   = [System.Collections.Generic.Dictionary[string,object]]::new([System.StringComparer]::OrdinalIgnoreCase)
+$script:FederationMetadataCache = [System.Collections.Generic.Dictionary[string,object]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+#endregion global initialization
+
+#region result functions
+
+function Add-FederationResult {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$TenantId,
+        [Parameter(Mandatory = $true)][string]$TenantName,
+        [Parameter(Mandatory = $true)][string]$Domain,
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('added', 'updated', 'would-add', 'would-update', 'unchanged', 'skipped', 'failed')]
+        [string]$Action
+    )
+
+    $key            = "{0}|{1}" -f $TenantId, $Domain
+    $existingResult = $null
+
+    if ($script:FederationResultIndex.TryGetValue($key, [ref]$existingResult)) {
+        $existingResult.TenantName = $TenantName
+        $existingResult.Action     = $Action
+        return
+    }
+
+    $result = [pscustomobject]@{
+        TenantId   = $TenantId
+        TenantName = $TenantName
+        Domain     = $Domain
+        Action     = $Action
+    }
+
+    $script:FederationResults.Add($result) > $null
+    $script:FederationResultIndex.Add($key, $result)
+}
+
+function Add-FederationFailure {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$TenantId,
+        [Parameter(Mandatory = $true)][string]$TenantName,
+        [Parameter(Mandatory = $true)][string]$Domain,
+        [Parameter(Mandatory = $true)][string]$Message
+    )
+
+    Add-FederationResult -TenantId $TenantId -TenantName $TenantName -Domain $Domain -Action 'failed'
+
+    $targetDescription = "{0} {1} - {2}" -f $TenantId, $TenantName, $Domain
+
+    Write-Error -Message ("{0}: {1}" -f $targetDescription, $Message) -Category OperationStopped -TargetObject $targetDescription -ErrorAction Continue
+}
+
+function Write-FederationResultSummary {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $false)]
+        [switch]$ListSkipped
+    )
+
+    $allResults     = $script:FederationResults
+    $displayResults = $allResults
+
+    if (-not $ListSkipped) {
+        $displayResults = @(
+            $allResults | Where-Object { $_.Action -ne 'skipped' }
+        )
+    }
+
+    Write-Information "Federation processing results:"
+
+    if ($allResults.Count -eq 0) {
+        Write-Information "No federation domains were processed."
+        return
+    }
+
+    if ($displayResults.Count -eq 0) {
+        Write-Information "Only skipped domains were processed. Use -ListSkipped to list them."
+    }
+    else {
+        $tenantIdWidth   = 8
+        $tenantNameWidth = 6
+        $domainWidth     = 6
+
+        foreach ($result in $displayResults) {
+            $tenantIdWidth   = [Math]::Max($tenantIdWidth, ([string]$result.TenantId).Length)
+            $tenantNameWidth = [Math]::Max($tenantNameWidth, ([string]$result.TenantName).Length)
+            $domainWidth     = [Math]::Max($domainWidth, ([string]$result.Domain).Length)
+        }
+
+        $lineFormat = "{0} {1,-$tenantIdWidth} {2,-$tenantNameWidth} - {3,-$domainWidth} -> {4}"
+
+        for ($index = 0; $index -lt $displayResults.Count; $index++) {
+            $result          = $displayResults[$index]
+            $currentTenantId = [string]$result.TenantId
+            $sameAsPrevious  = $false
+            $sameAsNext      = $false
+
+            if ($index -gt 0) {
+                $previousTenantId = [string]$displayResults[$index - 1].TenantId
+                $sameAsPrevious   = [string]::Equals(
+                    $currentTenantId,
+                    $previousTenantId,
+                    [System.StringComparison]::OrdinalIgnoreCase
+                )
+            }
+
+            if ($index -lt ($displayResults.Count - 1)) {
+                $nextTenantId = [string]$displayResults[$index + 1].TenantId
+                $sameAsNext   = [string]::Equals(
+                    $currentTenantId,
+                    $nextTenantId,
+                    [System.StringComparison]::OrdinalIgnoreCase
+                )
+            }
+
+            $tenantMarker = if (-not $sameAsPrevious -and $sameAsNext) {
+                '/'
+            }
+            elseif ($sameAsPrevious -and $sameAsNext) {
+                '|'
+            }
+            elseif ($sameAsPrevious -and -not $sameAsNext) {
+                '\'
+            }
+            else {
+                '-'
+            }
+
+            $statusLine = $lineFormat -f (
+                $tenantMarker,
+                $result.TenantId,
+                $result.TenantName,
+                $result.Domain,
+                $result.Action
+            )
+
+            switch ($result.Action) {
+                'failed' {
+                    Write-Warning $statusLine
+                }
+                default {
+                    Write-Information $statusLine
+                }
+            }
+        }
+    }
+
+    Write-Information ""
+
+    $countSummary = $allResults |
+        Group-Object Action |
+        Sort-Object Name |
+        ForEach-Object { "{0}={1}" -f $_.Name, $_.Count }
+
+    Write-Information ("Summary: {0}" -f ($countSummary -join ', '))
+}
+
+#endregion result functions
+
+#region helpers: domain and input
+
+function Get-NormalizedDomainName {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][string]$DomainName
+    )
+
+    $normalizedDomainName = $DomainName.Trim().ToLowerInvariant()
+
+    if ([string]::IsNullOrWhiteSpace($normalizedDomainName)) {
+        throw "Domain name is empty after normalization."
+    }
+
+    if ($normalizedDomainName.Length -gt 253) {
+        throw ("Domain name is too long: '{0}'" -f $normalizedDomainName)
+    }
+
+    if ([System.Uri]::CheckHostName($normalizedDomainName) -ne [System.UriHostNameType]::Dns) {
+        throw ("Domain name is not a valid DNS host name: '{0}'" -f $normalizedDomainName)
+    }
+
+    if ($normalizedDomainName -notmatch '^(?=.{1,253}$)(?:(?!-)[a-z0-9-]{1,63}(?<!-)\.)+(?:[a-z]{2,63})$') {
+        throw ("Domain name format is invalid: '{0}'" -f $normalizedDomainName)
+    }
+
+    return $normalizedDomainName
+}
+
+function Get-NormalizedFederationTarget {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][string]$Target
+    )
+
+    $normalizedTarget = $Target.Trim().ToLowerInvariant()
+
+    if ([System.Uri]::CheckHostName($normalizedTarget) -ne [System.UriHostNameType]::Dns) {
+        throw ("FederationTarget must be a DNS hostname without protocol, path or query string: '{0}'." -f $Target)
+    }
+
+    return $normalizedTarget
+}
+
+function Get-DomainFilter {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $false)][string]$InputValue
+    )
+
+    if ([string]::IsNullOrWhiteSpace($InputValue)) {
+        return $null
+    }
+
+    $pattern = $InputValue.Trim()
+
+    $options = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor
+               [System.Text.RegularExpressions.RegexOptions]::CultureInvariant -bor
+               [System.Text.RegularExpressions.RegexOptions]::Compiled
+
+    try {
+        $regex = [regex]::new(("\A(?:{0})\z" -f $pattern), $options, [timespan]::FromSeconds(2))
+    }
+    catch {
+        throw ("FederationDomain regular expression is invalid: {0}" -f $_.Exception.Message)
+    }
+
+    return [pscustomobject]@{
+        OriginalValue = $pattern
+        Regex         = $regex
+    }
+}
+
+function Test-DomainFilterMatch {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$Domain,
+        [Parameter(Mandatory = $false)][object]$DomainFilter
+    )
+
+    if ($null -eq $DomainFilter) {
+        return $true
+    }
+
+    return $DomainFilter.Regex.IsMatch($Domain)
+}
+
+function ConvertFrom-TenantInput {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$TenantListRaw
+    )
+
+    $inputValue = $TenantListRaw.Trim()
+
+    if ($inputValue -eq '*') {
+        return [pscustomobject]@{
+            AllTenants = $true
+            Tenants    = @()
+        }
+    }
+
+    $items = [System.Collections.Generic.List[string]]::new()
+
+    foreach ($part in ($TenantListRaw -split ',')) {
+        $candidate = ([string]$part).Trim()
+
+        if ([string]::IsNullOrWhiteSpace($candidate)) {
+            continue
+        }
+
+        $guidValue = [guid]::Empty
+        $isGuid    = [guid]::TryParse($candidate, [ref]$guidValue)
+
+        $isTenantNameOrDomain = $candidate -match (
+            '^(?=.{1,253}$)' +
+            '[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?' +
+            '(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$'
+        )
+
+        if (-not ($isGuid -or $isTenantNameOrDomain)) {
+            Write-Warning ("Tenant entry '{0}' is not a valid GUID, tenant name or domain and will be skipped." -f $candidate)
+            continue
+        }
+
+        $items.Add($candidate) > $null
+    }
+
+    return [pscustomobject]@{
+        AllTenants = $false
+        Tenants    = @($items | Select-Object -Unique)
+    }
+}
+
+#endregion helpers: domain and input
+
+#region helpers: catalog and tenants
+
+function Get-CatalogTenantId {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][object]$CatalogEntry
+    )
+
+    if ($null -eq $CatalogEntry.TenantId) {
+        return $null
+    }
+
+    if ($CatalogEntry.TenantId.PSObject.Properties.Name -contains 'Guid') {
+        return [string]$CatalogEntry.TenantId.Guid
+    }
+
+    return [string]$CatalogEntry.TenantId
+}
+
+function Get-TenantCatalogEntry {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][object]$Engine,
+        [Parameter(Mandatory = $true)][string]$TenantAppName
+    )
+
+    return @(Get-AzureApiServicePrincipal -Engine $Engine -DisplayName $TenantAppName)
+}
+
+function New-TenantCatalogIndex {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$CatalogEntries
+    )
+
+    $index = [System.Collections.Generic.Dictionary[string,object]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($entry in $CatalogEntries) {
+        $tenantId = Get-CatalogTenantId -CatalogEntry $entry
+        $aliases  = [System.Collections.Generic.List[string]]::new()
+
+        if (-not [string]::IsNullOrWhiteSpace($tenantId)) {
+            $aliases.Add($tenantId) > $null
+        }
+
+        foreach ($propertyName in @('TenantDefaultDomain','TenantInitialDomain')) {
+            $value = [string]$entry.$propertyName
+            if ([string]::IsNullOrWhiteSpace($value)) {
+                continue
+            }
+
+            $aliases.Add($value) > $null
+
+            if ($value -match '^[^.]+') {
+                $aliases.Add($Matches[0]) > $null
+            }
+        }
+
+        foreach ($alias in $aliases) {
+            if (-not $index.ContainsKey($alias)) {
+                $index.Add($alias, $entry)
+            }
+        }
+    }
+
+    Write-Output -NoEnumerate $index
+}
+
+function Register-TargetTenant {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][object]$Engine,
+        [Parameter(Mandatory = $true)][string]$TenantInput,
+        [Parameter(Mandatory = $true)][string]$TenantAppName,
+        [Parameter(Mandatory = $false)][object]$CatalogIndex,
+        [Parameter(Mandatory = $false)][switch]$CatalogPreloaded
+    )
+
+    $catalogEntry     = $null
+    $resolvedTenantId = $null
+
+    if ($CatalogPreloaded) {
+        if ($null -ne $CatalogIndex) {
+            $CatalogIndex.TryGetValue($TenantInput, [ref]$catalogEntry) > $null
+        }
+    }
+    else {
+        try {
+            $catalogEntry = @(Get-AzureApiServicePrincipal -Engine $Engine -DisplayName $TenantAppName -TenantDomain $TenantInput) | Select-Object -First 1
+        }
+        catch {
+            Write-Verbose ("Catalog lookup failed for tenant '{0}': {1}" -f $TenantInput, $_.Exception.Message)
+        }
+    }
+
+    if ($catalogEntry) {
+        $resolvedTenantId = Get-CatalogTenantId -CatalogEntry $catalogEntry
+    }
+    else {
+        try {
+            $resolvedTenantId = Resolve-AzureTenantId -Engine $Engine -Tenant $TenantInput
+        }
+        catch {
+            Write-Verbose ("Resolve-AzureTenantId failed for tenant '{0}': {1}" -f $TenantInput, $_.Exception.Message)
+        }
+
+        if ($resolvedTenantId -and $CatalogPreloaded -and $null -ne $CatalogIndex) {
+            $CatalogIndex.TryGetValue([string]$resolvedTenantId, [ref]$catalogEntry) > $null
+        }
+        elseif ($resolvedTenantId -and -not $CatalogPreloaded) {
+            try {
+                $catalogEntry = @(Get-AzureApiServicePrincipal -Engine $Engine -DisplayName $TenantAppName -TenantIdFilter ([guid]$resolvedTenantId)) | Select-Object -First 1
+            }
+            catch {
+                Write-Verbose ("Catalog lookup by tenant ID failed for tenant '{0}': {1}" -f $TenantInput, $_.Exception.Message)
+            }
+        }
+
+        if ($catalogEntry) {
+            $resolvedTenantId = Get-CatalogTenantId -CatalogEntry $catalogEntry
+        }
+    }
+
+    $tenantName = $TenantInput
+
+    if ($catalogEntry -and -not [string]::IsNullOrWhiteSpace([string]$catalogEntry.TenantInitialDomain)) {
+        $initialDomain = [string]$catalogEntry.TenantInitialDomain
+        if ($initialDomain -match '^[^.]+') {
+            $tenantName = $Matches[0]
+        }
+    }
+
+    $registrationTenant = if ($resolvedTenantId) { [string]$resolvedTenantId } else { $TenantInput }
+
+    try {
+        $registration    = Register-AzureApiTenant -Engine $Engine -TenantId $registrationTenant -ServicePrincipalDisplayName $TenantAppName -ApiResourceScopeName 'Graph'
+        $effectiveTenant = if ($registration.EffectiveTenant) { [string]$registration.EffectiveTenant } else { $registrationTenant }
+
+        return [pscustomobject]@{
+            TenantName = $tenantName
+            TenantId   = $effectiveTenant
+        }
+    }
+    catch {
+        Add-FederationFailure -TenantId $registrationTenant -TenantName $tenantName -Domain '<tenant>' -Message ("Tenant registration failed: {0}" -f $_.Exception.Message)
+        return $null
+    }
+}
+
+function Resolve-TargetTenant {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][object]$Engine,
+        [Parameter(Mandatory = $true)][string[]]$TenantList,
+        [Parameter(Mandatory = $true)][string]$TenantAppName
+    )
+
+    $tenantInfos      = [System.Collections.Generic.List[object]]::new()
+    $catalogIndex     = $null
+    $catalogPreloaded = $TenantList.Count -gt 1
+
+    if ($catalogPreloaded) {
+        try {
+            $catalogEntries = @(Get-TenantCatalogEntry -Engine $Engine -TenantAppName $TenantAppName)
+            $catalogIndex   = New-TenantCatalogIndex -CatalogEntries $catalogEntries
+        }
+        catch {
+            Write-Warning ("Preloading the tenant catalog failed; tenant resolution will use direct resolution: {0}" -f $_.Exception.Message)
+            $catalogIndex = [System.Collections.Generic.Dictionary[string,object]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        }
+    }
+
+    foreach ($tenantInput in $TenantList) {
+        $parameters = @{
+            Engine        = $Engine
+            TenantInput   = $tenantInput
+            TenantAppName = $TenantAppName
+        }
+
+        if ($catalogPreloaded) {
+            $parameters.CatalogIndex     = $catalogIndex
+            $parameters.CatalogPreloaded = $true
+        }
+
+        $tenantInfo = Register-TargetTenant @parameters
+        if ($tenantInfo) {
+            $tenantInfos.Add($tenantInfo) > $null
+        }
+    }
+
+    $uniqueTenants = [System.Collections.Generic.Dictionary[string,object]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($tenantInfo in $tenantInfos) {
+        $tenantId = [string]$tenantInfo.TenantId
+        if (-not $uniqueTenants.ContainsKey($tenantId)) {
+            $uniqueTenants.Add($tenantId, $tenantInfo)
+        }
+    }
+
+    return @($uniqueTenants.Values)
+}
+
+function Get-CatalogTargetTenant {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][object]$Engine,
+        [Parameter(Mandatory = $true)][string]$TenantAppName
+    )
+
+    Write-Verbose ("Loading all tenants for app '{0}' from ServicePrincipalCatalog." -f $TenantAppName)
+
+    try {
+        $catalogEntries = @(Get-TenantCatalogEntry -Engine $Engine -TenantAppName $TenantAppName)
+    }
+    catch {
+        Add-FederationFailure -TenantId '<catalog>' -TenantName '<catalog>' -Domain '<tenant>' -Message ("Loading ServicePrincipalCatalog failed: {0}" -f $_.Exception.Message)
+        return @()
+    }
+
+    if ($catalogEntries.Count -eq 0) {
+        Add-FederationFailure -TenantId '<catalog>' -TenantName '<catalog>' -Domain '<tenant>' -Message ("No ServicePrincipalCatalog entries found for app '{0}'." -f $TenantAppName)
+        return @()
+    }
+
+    $uniqueEntries = [System.Collections.Generic.Dictionary[string,object]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($entry in $catalogEntries) {
+        $tenantId = Get-CatalogTenantId -CatalogEntry $entry
+        if (-not [string]::IsNullOrWhiteSpace($tenantId) -and -not $uniqueEntries.ContainsKey($tenantId)) {
+            $uniqueEntries.Add($tenantId, $entry)
+        }
+    }
+
+    $tenantInfos = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($pair in $uniqueEntries.GetEnumerator()) {
+        $tenantId   = $pair.Key
+        $entry      = $pair.Value
+        $tenantName = [string]$entry.TenantInitialDomain
+
+        if ($tenantName -match '^[^.]+') {
+            $tenantName = $Matches[0]
+        }
+
+        if ([string]::IsNullOrWhiteSpace($tenantName)) {
+            $tenantName = $tenantId
+        }
+
+        try {
+            $registration    = Register-AzureApiTenant -Engine $Engine -TenantId $tenantId -ServicePrincipalDisplayName $TenantAppName -ApiResourceScopeName 'Graph'
+            $effectiveTenant = if ($registration.EffectiveTenant) { [string]$registration.EffectiveTenant } else { $tenantId }
+
+            $tenantInfos.Add([pscustomobject]@{
+                TenantName = $tenantName
+                TenantId   = $effectiveTenant
+            }) > $null
+        }
+        catch {
+            Add-FederationFailure -TenantId $tenantId -TenantName $tenantName -Domain '<tenant>' -Message ("Tenant registration failed: {0}" -f $_.Exception.Message)
+        }
+    }
+
+    return @($tenantInfos)
+}
+
+#endregion helpers: catalog and tenants
+
+#region helpers: API results and graph domains
+
+function Get-AzureApiResultError {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Results,
+        [Parameter(Mandatory = $true)][string]$Operation
+    )
+
+    if ($Results.Count -eq 0) {
+        return ("{0} returned no API result." -f $Operation)
+    }
+
+    $errors = [System.Collections.Generic.List[string]]::new()
+
+    foreach ($result in $Results) {
+        if ($null -eq $result) {
+            $errors.Add('Empty API result') > $null
+            continue
+        }
+
+        if (-not $result.Success) {
+            $errors.Add(("Status={0}, Error={1}" -f $result.StatusCode, $result.Error)) > $null
+        }
+    }
+
+    if ($errors.Count -eq 0) {
+        return $null
+    }
+
+    return ("{0} failed: {1}" -f $Operation, ($errors -join '; '))
+}
+
+function Get-GraphDomain {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][object]$Engine,
+        [Parameter(Mandatory = $true)][string]$TenantIdentifier
+    )
+
+    $results  = @(Invoke-AzureApiRequest -Engine $Engine -TenantId $TenantIdentifier -Url 'https://graph.microsoft.com/v1.0/domains' -Method 'GET' -TimeoutSeconds 60)
+    $apiError = Get-AzureApiResultError -Results $results -Operation 'Getting domains'
+
+    if ($apiError) {
+        throw $apiError
+    }
+
+    $domains = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($result in $results) {
+        if ($null -eq $result.Body) {
+            continue
+        }
+
+        if ($result.Body -is [System.Array]) {
+            foreach ($domain in $result.Body) {
+                $domains.Add($domain) > $null
+            }
+        }
+        else {
+            $domains.Add($result.Body) > $null
+        }
+    }
+
+    return @($domains)
+}
+
+#endregion helpers: API results and graph domains
+
+#region federation metadata and configuration
+
+function Get-LeftLabelOfDomain {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$Domain
+    )
+
+    return $Domain.Split('.')[0]
+}
+
+function Get-FederationMetadata {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$FederationTarget,
+        [Parameter(Mandatory = $true)][string]$IssuerDomain,
+        [Parameter(Mandatory = $true)][ValidateSet("wsFed","saml")][string]$FederationType
+    )
+
+    if ($FederationType -eq 'wsFed') {
+        $metadataUri = "https://$FederationTarget/federationmetadata/2007-06/federationmetadata.xml"
+    }
+    else {
+        $realm         = Get-LeftLabelOfDomain -Domain $FederationTarget
+        $accessId      = Get-LeftLabelOfDomain -Domain $IssuerDomain
+        $realmValue    = [uri]::EscapeDataString("/$realm")
+        $entityIdValue = [uri]::EscapeDataString("https://$FederationTarget/access/$accessId")
+        $metadataUri   = "https://$FederationTarget/access/saml2/jsp/exportmetadata.jsp?realm=$realmValue&entityid=$entityIdValue"
+    }
+
+    $cachedMetadata = $null
+
+    if ($script:FederationMetadataCache.TryGetValue($metadataUri, [ref]$cachedMetadata)) {
+        Write-Information ("|-> Using cached federation metadata from '{0}'." -f $metadataUri)
+        return $cachedMetadata
+    }
+
+    Write-Information ("|-> Downloading federation metadata from '{0}'" -f $metadataUri)
+
+    try {
+        $metadata = [xml](Invoke-RestMethod -Uri $metadataUri -TimeoutSec 60 -ErrorAction Stop)
+    }
+    catch {
+        throw ("Federation metadata could not be downloaded from '{0}': {1}" -f $metadataUri, $_.Exception.Message)
+    }
+
+    if ($null -eq $metadata.DocumentElement) {
+        throw ("Federation metadata from '{0}' does not contain an XML document element." -f $metadataUri)
+    }
+
+    $script:FederationMetadataCache.Add($metadataUri, $metadata)
+    return $metadata
+}
+
+function Get-FederationDisplayName {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][xml]$Metadata,
+        [Parameter(Mandatory = $true)][System.Xml.XmlNamespaceManager]$NamespaceManager,
+        [Parameter(Mandatory = $true)][ValidateSet("wsFed","saml")][string]$FederationType,
+        [Parameter(Mandatory = $true)][string]$FederationTarget
+    )
+
+    if ($FederationType -eq "wsFed") {
+        $stsNode = $Metadata.SelectSingleNode("/xmlnamespace:EntityDescriptor/xmlnamespace:RoleDescriptor[@xmlxsi:type='fed:SecurityTokenServiceType']", $NamespaceManager)
+        if ($stsNode -and $stsNode.ServiceDisplayName) {
+            return [string]$stsNode.ServiceDisplayName
+        }
+    }
+    else {
+        $orgDisplayNameNode = $Metadata.SelectSingleNode("/xmlnamespace:EntityDescriptor/md:Organization/md:OrganizationDisplayName", $NamespaceManager)
+        if ($orgDisplayNameNode) {
+            return $orgDisplayNameNode.InnerText
+        }
+    }
+
+    return $FederationTarget
+}
+
+function Get-FederationIssuerUri {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$EntityId,
+        [Parameter(Mandatory = $true)][string]$IssuerDomain,
+        [Parameter(Mandatory = $true)][ValidateSet("wsFed","saml")][string]$FederationType
+    )
+
+    if ([string]::IsNullOrWhiteSpace($EntityId)) {
+        throw "EntityId not found in federation metadata."
+    }
+
+    if ($FederationType -eq "wsFed") {
+        try {
+            $uriObject          = [uri]$EntityId
+            $uriBuilder         = [System.UriBuilder]::new($uriObject)
+            $uriBuilder.Host    = $IssuerDomain
+            return $uriBuilder.Uri.AbsoluteUri
+        }
+        catch {
+            return ($EntityId -replace "://[^/]+", "://$IssuerDomain")
+        }
+    }
+
+    return $EntityId
+}
+
+function Get-FederationBaseConfiguration {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$DisplayName,
+        [Parameter(Mandatory = $true)][string]$IssuerUri,
+        [Parameter(Mandatory = $true)][ValidateSet("wsFed","saml")][string]$FederationType
+    )
+
+    if ($FederationType -eq "wsFed") {
+        return @{
+            DisplayName                           = $DisplayName
+            IssuerUri                             = $IssuerUri
+            PreferredAuthenticationProtocol       = $FederationType
+            PromptLoginBehavior                   = "disabled"
+            IsSignedAuthenticationRequestRequired = $true
+            FederatedIdpMfaBehavior               = "rejectMfaByFederatedIdp"
+        }
+    }
+
+    return @{
+        DisplayName                           = $DisplayName
+        IssuerUri                             = $IssuerUri
+        PreferredAuthenticationProtocol       = $FederationType
+        PromptLoginBehavior                   = "nativeSupport"
+        IsSignedAuthenticationRequestRequired = $true
+        FederatedIdpMfaBehavior               = "enforceMfaByFederatedIdp"
+    }
+}
+
+function Add-WsFederationEndpoint {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][hashtable]$FederationConfiguration,
+        [Parameter(Mandatory = $true)][xml]$Metadata,
+        [Parameter(Mandatory = $true)][System.Xml.XmlNamespaceManager]$NamespaceManager
+    )
+
+    $idpSsoDescriptor = $Metadata.SelectSingleNode("/xmlnamespace:EntityDescriptor/md:IDPSSODescriptor", $NamespaceManager)
+
+    if ($idpSsoDescriptor) {
+        $ssoNode = $idpSsoDescriptor.SelectSingleNode("md:SingleSignOnService[@Binding='urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect']", $NamespaceManager)
+        if (-not $ssoNode) {
+            $ssoNode = $idpSsoDescriptor.SelectSingleNode("md:SingleSignOnService", $NamespaceManager)
+        }
+        if ($ssoNode -and $ssoNode.Location) {
+            $FederationConfiguration["PassiveSignInUri"] = [string]$ssoNode.Location
+        }
+    }
+
+    $mexEndpoint = $Metadata.SelectSingleNode("//wsdl:service/wsdl:port/wsa:EndpointReference/wsa:Address[contains(.,'/mex')]", $NamespaceManager)
+    if ($mexEndpoint -and $mexEndpoint.InnerText) {
+        $FederationConfiguration["MetadataExchangeUri"] = $mexEndpoint.InnerText
+    }
+
+    $activeEndpoint = $Metadata.SelectSingleNode("//wsa:EndpointReference/wsa:Address[contains(.,'usernamemixed')]", $NamespaceManager)
+    if ($activeEndpoint -and $activeEndpoint.InnerText) {
+        $FederationConfiguration["ActiveSignInUri"] = $activeEndpoint.InnerText
+    }
+
+    $logoutNode = $Metadata.SelectSingleNode("//md:SingleLogoutService[@Binding='urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect']", $NamespaceManager)
+    if ($logoutNode -and $logoutNode.Location) {
+        $FederationConfiguration["SignOutUri"] = [string]$logoutNode.Location
+    }
+    elseif ($FederationConfiguration["PassiveSignInUri"]) {
+        $FederationConfiguration["SignOutUri"] = $FederationConfiguration["PassiveSignInUri"]
+    }
+}
+
+function Add-SamlFederationEndpoint {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][hashtable]$FederationConfiguration,
+        [Parameter(Mandatory = $true)][xml]$Metadata,
+        [Parameter(Mandatory = $true)][System.Xml.XmlNamespaceManager]$NamespaceManager
+    )
+
+    $idpSsoDescriptor = $Metadata.SelectSingleNode("/xmlnamespace:EntityDescriptor/md:IDPSSODescriptor", $NamespaceManager)
+    if (-not $idpSsoDescriptor) {
+        return
+    }
+
+    $ssoNode = $idpSsoDescriptor.SelectSingleNode("md:SingleSignOnService[@Binding='urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST']", $NamespaceManager)
+    if (-not $ssoNode) {
+        $ssoNode = $idpSsoDescriptor.SelectSingleNode("md:SingleSignOnService[@Binding='urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect']", $NamespaceManager)
+    }
+
+    if ($ssoNode -and $ssoNode.Location) {
+        $FederationConfiguration["PassiveSignInUri"] = [string]$ssoNode.Location
+    }
+
+    $logoutNode = $idpSsoDescriptor.SelectSingleNode("md:SingleLogoutService[@Binding='urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST']", $NamespaceManager)
+    if (-not $logoutNode) {
+        $logoutNode = $idpSsoDescriptor.SelectSingleNode("md:SingleLogoutService[@Binding='urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect']", $NamespaceManager)
+    }
+
+    if ($logoutNode -and $logoutNode.Location) {
+        $FederationConfiguration["SignOutUri"] = [string]$logoutNode.Location
+    }
+}
+
+function Add-FederationSigningCertificate {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][hashtable]$FederationConfiguration,
+        [Parameter(Mandatory = $true)][xml]$Metadata,
+        [Parameter(Mandatory = $true)][System.Xml.XmlNamespaceManager]$NamespaceManager,
+        [Parameter(Mandatory = $true)][ValidateSet("wsFed","saml")][string]$FederationType
+    )
+
+    if ($FederationType -eq "wsFed") {
+        $signingKeys = $Metadata.SelectNodes("/xmlnamespace:EntityDescriptor/xmlnamespace:RoleDescriptor[@xmlxsi:type='fed:SecurityTokenServiceType']/xmlnamespace:KeyDescriptor[@use='signing']", $NamespaceManager)
+    }
+    else {
+        $signingKeys = $Metadata.SelectNodes("/xmlnamespace:EntityDescriptor/md:IDPSSODescriptor/md:KeyDescriptor[@use='signing']", $NamespaceManager)
+    }
+
+    if ($null -eq $signingKeys -or $signingKeys.Count -eq 0) {
+        throw "Token signing certificate not found in federation metadata."
+    }
+
+    $FederationConfiguration["SigningCertificate"] = ([string]$signingKeys[0].KeyInfo.X509Data.X509Certificate -replace '\s+','')
+
+    if ([string]::IsNullOrWhiteSpace($FederationConfiguration["SigningCertificate"])) {
+        throw "Token signing certificate in federation metadata is empty."
+    }
+
+    if ($signingKeys.Count -gt 1) {
+        $FederationConfiguration["NextSigningCertificate"] = ([string]$signingKeys[1].KeyInfo.X509Data.X509Certificate -replace '\s+','')
+    }
+
+    Write-Verbose "|-> Evaluating token signing certificate expiration"
+
+    try {
+        $tokenSigningCertificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($FederationConfiguration["SigningCertificate"]))
+    }
+    catch {
+        throw ("Primary token signing certificate could not be parsed: {0}" -f $_.Exception.Message)
+    }
+
+    Write-Information ("|-> primary token signing certificate: {0} - expires in {1} days ({2})" -f $tokenSigningCertificate.Thumbprint, ([datetime]$tokenSigningCertificate.NotAfter - (Get-Date)).Days, $tokenSigningCertificate.NotAfter)
+
+    if ($FederationConfiguration["NextSigningCertificate"]) {
+        try {
+            $tokenSigningCertificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($FederationConfiguration["NextSigningCertificate"]))
+        }
+        catch {
+            throw ("Next token signing certificate could not be parsed: {0}" -f $_.Exception.Message)
+        }
+
+        Write-Information ("|-> next token signing certificate: {0} - expires in {1} days ({2})" -f $tokenSigningCertificate.Thumbprint, ([datetime]$tokenSigningCertificate.NotAfter - (Get-Date)).Days, $tokenSigningCertificate.NotAfter)
+    }
+    else {
+        Write-Verbose "|-> No next signing certificate found."
+    }
+}
+
+function Get-FederationConfiguration {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$FederationTarget,
+        [Parameter(Mandatory = $true)][string]$IssuerDomain,
+        [Parameter(Mandatory = $true)][ValidateSet("wsFed","saml")][string]$FederationType,
+        [Parameter(Mandatory = $false)][string]$FederationDisplayName
+    )
+
+    Write-Information ("|-> Building federation configuration for target '{0}', protocol '{1}'" -f $FederationTarget, $FederationType)
+
+    $metadata         = Get-FederationMetadata -FederationTarget $FederationTarget -IssuerDomain $IssuerDomain -FederationType $FederationType
+    $namespaceManager = [System.Xml.XmlNamespaceManager]::new($metadata.NameTable)
+    $defaultNamespace = [string]$metadata.EntityDescriptor.xmlns
+    if ([string]::IsNullOrWhiteSpace($defaultNamespace)) {
+        $defaultNamespace = "urn:oasis:names:tc:SAML:2.0:metadata"
+    }
+
+    $namespaceManager.AddNamespace("xmlnamespace",$defaultNamespace)
+    $namespaceManager.AddNamespace("xmlds","http://www.w3.org/2000/09/xmldsig#")
+    $namespaceManager.AddNamespace("md","urn:oasis:names:tc:SAML:2.0:metadata")
+    $namespaceManager.AddNamespace("wsa","http://www.w3.org/2005/08/addressing")
+    $namespaceManager.AddNamespace("wsdl","http://schemas.xmlsoap.org/wsdl/")
+    $namespaceManager.AddNamespace("wsp","http://schemas.xmlsoap.org/ws/2004/09/policy")
+    $namespaceManager.AddNamespace("sp","http://docs.oasis-open.org/ws-sx/ws-securitypolicy/200702")
+
+    if ($FederationType -eq "wsFed") {
+        $namespaceManager.AddNamespace("fed","http://docs.oasis-open.org/wsfed/federation/200706")
+        $namespaceManager.AddNamespace("xmlxsi","http://www.w3.org/2001/XMLSchema-instance")
+    }
+
+    $entityDescriptor = $metadata.SelectSingleNode("/xmlnamespace:EntityDescriptor", $namespaceManager)
+    if (-not $entityDescriptor) {
+        throw "No EntityDescriptor found in federation metadata."
+    }
+
+    $displayName = if ([string]::IsNullOrWhiteSpace($FederationDisplayName)) {
+        Get-FederationDisplayName -Metadata $metadata -NamespaceManager $namespaceManager -FederationType $FederationType -FederationTarget $FederationTarget
+    }
+    else {
+        $FederationDisplayName
+    }
+
+    $issuerUri     = Get-FederationIssuerUri -EntityId ([string]$entityDescriptor.entityID) -IssuerDomain $IssuerDomain -FederationType $FederationType
+    $configuration = Get-FederationBaseConfiguration -DisplayName $displayName -IssuerUri $issuerUri -FederationType $FederationType
+
+    switch ($FederationType) {
+        "wsFed" {
+            Add-WsFederationEndpoint -FederationConfiguration $configuration -Metadata $metadata -NamespaceManager $namespaceManager
+        }
+        "saml" {
+            Add-SamlFederationEndpoint -FederationConfiguration $configuration -Metadata $metadata -NamespaceManager $namespaceManager
+        }
+    }
+
+    Add-FederationSigningCertificate -FederationConfiguration $configuration -Metadata $metadata -NamespaceManager $namespaceManager -FederationType $FederationType
+
+    return $configuration
+}
+
+#endregion federation metadata and configuration
+
+#region domain-level federation helpers
+
+function Get-CurrentFederationConfiguration {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][object]$Engine,
+        [Parameter(Mandatory = $true)][string]$TenantIdentifier,
+        [Parameter(Mandatory = $true)][string]$Domain
+    )
+
+    $encodedDomain = [uri]::EscapeDataString($Domain)
+    $url           = "https://graph.microsoft.com/v1.0/domains/$encodedDomain/federationConfiguration"
+    $results       = @(Invoke-AzureApiRequest -Engine $Engine -TenantId $TenantIdentifier -Url $url -Method 'GET' -TimeoutSeconds 60)
+    $apiError      = Get-AzureApiResultError -Results $results -Operation "Getting federation configuration for domain '$Domain'"
+
+    if ($apiError) {
+        throw $apiError
+    }
+
+    $configurations = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($result in $results) {
+        if ($null -eq $result.Body) {
+            continue
+        }
+
+        if ($result.Body -is [System.Array]) {
+            foreach ($configuration in $result.Body) {
+                $configurations.Add($configuration) > $null
+            }
+        }
+        else {
+            $configurations.Add($result.Body) > $null
+        }
+    }
+
+    if ($configurations.Count -eq 0) {
+        throw "Federation configuration not found."
+    }
+
+    if ($configurations.Count -gt 1) {
+        throw ("More than one federation configuration was returned for domain '{0}'." -f $Domain)
+    }
+
+    return $configurations[0]
+}
+
+function Get-FederationHostFromConfiguration {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][object]$Configuration
+    )
+
+    $candidateUris = @(
+        [string]$Configuration.ActiveSignInUri,
+        [string]$Configuration.PassiveSignInUri
+    )
+
+    foreach ($candidateUri in $candidateUris) {
+        if ([string]::IsNullOrWhiteSpace($candidateUri)) {
+            continue
+        }
+
+        $parsedUri = $null
+        if ([uri]::TryCreate($candidateUri, [System.UriKind]::Absolute, [ref]$parsedUri) -and -not [string]::IsNullOrWhiteSpace($parsedUri.DnsSafeHost)) {
+            return $parsedUri.DnsSafeHost
+        }
+    }
+
+    throw "No federation host found in current configuration URIs."
+}
+
+function New-DomainFederationConfiguration {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$Domain,
+        [Parameter(Mandatory = $true)][string]$FederationTarget,
+        [Parameter(Mandatory = $true)][ValidateSet("wsFed","saml")][string]$FederationType,
+        [Parameter(Mandatory = $false)][string]$FederationDisplayName
+    )
+
+    return Get-FederationConfiguration -FederationTarget $FederationTarget -IssuerDomain $Domain -FederationType $FederationType -FederationDisplayName $FederationDisplayName
+}
+
+function Write-DomainInformation {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][object]$GraphDomain,
+        [Parameter(Mandatory = $true)][ValidateRange(1,253)][int]$DomainColumnWidth,
+        [Parameter(Mandatory = $true)][bool]$IsMatch
+    )
+
+    $lineFormat = "|- {0,-$DomainColumnWidth} | Match: {1,-5} | Initial: {2,-5} | Verified: {3,-5} | Root: {4,-5} | Default: {5,-5} | Auth: {6}"
+
+    Write-Information (
+        $lineFormat -f
+        ([string]$GraphDomain.Id),
+        ([string]$IsMatch),
+        ([string]$GraphDomain.IsInitial),
+        ([string]$GraphDomain.IsVerified),
+        ([string]$GraphDomain.IsRoot),
+        ([string]$GraphDomain.IsDefault),
+        ([string]$GraphDomain.AuthenticationType)
+    )
+}
+
+function Invoke-ManagedDomainFederation {
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Low')]
+    param(
+        [Parameter(Mandatory = $true)][object]$Engine,
+        [Parameter(Mandatory = $true)][string]$TenantIdentifier,
+        [Parameter(Mandatory = $true)][string]$TenantName,
+        [Parameter(Mandatory = $true)][string]$Domain,
+        [Parameter(Mandatory = $true)][string]$FederationTarget,
+        [Parameter(Mandatory = $true)][ValidateSet("wsFed","saml")][string]$FederationType,
+        [Parameter(Mandatory = $false)][string]$FederationDisplayName
+    )
+
+    Write-Information "|-> Domain not federated, creating configuration."
+
+    $configuration                = New-DomainFederationConfiguration -Domain $Domain -FederationTarget $FederationTarget -FederationType $FederationType -FederationDisplayName $FederationDisplayName
+    $configuration["@odata.type"] = "#microsoft.graph.internalDomainFederation"
+
+    Write-Information "|-> Pushing new federation configuration:"
+
+    $entries = @($configuration.GetEnumerator() | Sort-Object Key)
+    $width = 3
+
+    foreach ($entry in $entries) {
+        $width = [Math]::Max($width, "$($entry.Key)".Length)
+    }
+
+    $lineFormat = "|->  {0,-$width} {1}"
+
+    Write-Information ($lineFormat -f "Name", "Value")
+    Write-Information ($lineFormat -f '----' , '-----')
+
+    foreach ($entry in $entries) {
+        Write-Information ($lineFormat -f $entry.Key, $entry.Value)
+    }
+
+    $targetDescription = "{0} {1} - {2}" -f $TenantIdentifier, $TenantName, $Domain
+
+    if (-not $PSCmdlet.ShouldProcess($targetDescription, "set federation configuration")) {
+        Add-FederationResult -TenantId $TenantIdentifier -TenantName $TenantName -Domain $Domain -Action 'would-add'
+        return
+    }
+
+    $encodedDomain = [uri]::EscapeDataString($Domain)
+    $newUrl        = "https://graph.microsoft.com/v1.0/domains/$encodedDomain/federationConfiguration"
+    $results       = @(Invoke-AzureApiRequest -Engine $Engine -TenantId $TenantIdentifier -Url $newUrl -Method 'POST' -Body $configuration -TimeoutSeconds 60)
+    $apiError      = Get-AzureApiResultError -Results $results -Operation "Pushing new federation configuration for domain '$Domain'"
+
+    if ($apiError) {
+        throw $apiError
+    }
+
+    Write-Information "|-> Pushing new federation configuration successful."
+    Add-FederationResult -TenantId $TenantIdentifier -TenantName $TenantName -Domain $Domain -Action 'added'
+}
+
+function Update-DomainFederation {
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Low')]
+    param(
+        [Parameter(Mandatory = $true)][object]$Engine,
+        [Parameter(Mandatory = $true)][string]$TenantIdentifier,
+        [Parameter(Mandatory = $true)][string]$TenantName,
+        [Parameter(Mandatory = $true)][string]$Domain,
+        [Parameter(Mandatory = $true)][object]$CurrentConfiguration,
+        [Parameter(Mandatory = $false)][string]$FederationTarget,
+        [Parameter(Mandatory = $true)][ValidateSet("wsFed","saml")][string]$FederationType,
+        [Parameter(Mandatory = $false)][string]$FederationDisplayName
+    )
+
+    $deriveFromCurrentConfiguration = [string]::IsNullOrWhiteSpace($FederationTarget)
+
+    if ($deriveFromCurrentConfiguration) {
+        $effectiveFederationTarget = Get-FederationHostFromConfiguration -Configuration $CurrentConfiguration
+        $effectiveFederationType   = [string]$CurrentConfiguration.PreferredAuthenticationProtocol
+
+        if ($effectiveFederationType -notin @('wsFed','saml')) {
+            throw ("Current federation configuration contains unsupported authentication protocol '{0}'." -f $effectiveFederationType)
+        }
+    }
+    else {
+        $effectiveFederationTarget = $FederationTarget
+        $effectiveFederationType   = $FederationType
+    }
+
+    $effectiveDisplayName = if (-not [string]::IsNullOrWhiteSpace($FederationDisplayName)) {
+        $FederationDisplayName
+    }
+    else {
+        [string]$CurrentConfiguration.DisplayName
+    }
+
+    $newConfiguration = New-DomainFederationConfiguration -Domain $Domain -FederationTarget $effectiveFederationTarget -FederationType $effectiveFederationType -FederationDisplayName $effectiveDisplayName
+
+    Write-Verbose "|-> Comparing current configuration."
+
+    $updateConfiguration = @{}
+
+    foreach ($propertyName in $newConfiguration.Keys) {
+        $currentProperty = $CurrentConfiguration.PSObject.Properties[$propertyName]
+        $currentValue    = if ($null -eq $currentProperty) { $null } else { $currentProperty.Value }
+
+        if ($newConfiguration[$propertyName] -ne $currentValue) {
+            $updateConfiguration[$propertyName] = $newConfiguration[$propertyName]
+
+            Write-Information ("|-> old value for '{0}': {1}" -f $propertyName, $currentValue)
+            Write-Information ("|-> new value for '{0}': {1}" -f $propertyName, $newConfiguration[$propertyName])
+        }
+    }
+
+    if ($updateConfiguration.Count -eq 0) {
+        Write-Information "|-> No changes detected, skipping update."
+        Add-FederationResult -TenantId $TenantIdentifier -TenantName $TenantName -Domain $Domain -Action 'unchanged'
+        return
+    }
+
+    $targetDescription = "{0} {1} - {2}" -f $TenantIdentifier, $TenantName, $Domain
+
+    if (-not $PSCmdlet.ShouldProcess($targetDescription, "update federation configuration")) {
+        Add-FederationResult -TenantId $TenantIdentifier -TenantName $TenantName -Domain $Domain -Action 'would-update'
+        return
+    }
+
+    if ([string]::IsNullOrWhiteSpace([string]$CurrentConfiguration.Id)) {
+        throw "Current federation configuration has no ID."
+    }
+
+    $encodedDomain          = [uri]::EscapeDataString($Domain)
+    $encodedConfigurationId = [uri]::EscapeDataString([string]$CurrentConfiguration.Id)
+    $updateUrl              = "https://graph.microsoft.com/v1.0/domains/$encodedDomain/federationConfiguration/$encodedConfigurationId"
+    $results                = @(Invoke-AzureApiRequest -Engine $Engine -TenantId $TenantIdentifier -Url $updateUrl -Method 'PATCH' -Body $updateConfiguration -TimeoutSeconds 60)
+    $apiError               = Get-AzureApiResultError -Results $results -Operation "Updating federation configuration for domain '$Domain'"
+
+    if ($apiError) {
+        throw $apiError
+    }
+
+    Write-Information "|-> Updating federation configuration successful."
+    Add-FederationResult -TenantId $TenantIdentifier -TenantName $TenantName -Domain $Domain -Action 'updated'
+}
+
+function Invoke-DomainFederationProcessing {
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Low')]
+    param(
+        [Parameter(Mandatory = $true)][object]$Engine,
+        [Parameter(Mandatory = $true)][string]$TenantIdentifier,
+        [Parameter(Mandatory = $true)][string]$TenantName,
+        [Parameter(Mandatory = $true)][object]$GraphDomain,
+        [Parameter(Mandatory = $true)][bool]$FailOnInvalidDomainState,
+        [Parameter(Mandatory = $true)][bool]$FailOnInitialDomain,
+        [Parameter(Mandatory = $false)][string]$FederationTarget,
+        [Parameter(Mandatory = $false)][string]$FederationDisplayName,
+        [Parameter(Mandatory = $true)][ValidateSet("wsFed","saml")][string]$FederationType
+    )
+
+    $domain = [string]$GraphDomain.Id
+
+    if ([bool]$GraphDomain.IsInitial) {
+        if ($FailOnInitialDomain) {
+            throw ("Domain '{0}' is the initial tenant domain and cannot be configured as a federated domain." -f $domain)
+        }
+
+        Write-Verbose ("|-> Skipping initial tenant domain '{0}' because initial tenant domains cannot be federated." -f $domain)
+        Add-FederationResult -TenantId $TenantIdentifier -TenantName $TenantName -Domain $domain -Action 'skipped'
+        return
+    }
+
+    if (-not [bool]$GraphDomain.IsVerified -or -not [bool]$GraphDomain.IsRoot) {
+        if ($FailOnInvalidDomainState) {
+            throw ("Domain is not a verified root domain (Verified={0}, Root={1})." -f $GraphDomain.IsVerified, $GraphDomain.IsRoot)
+        }
+
+        Write-Verbose ("|-> Skipping domain '{0}' because it is not a verified root domain." -f $domain)
+        Add-FederationResult -TenantId $TenantIdentifier -TenantName $TenantName -Domain $domain -Action 'skipped'
+        return
+    }
+
+    switch ([string]$GraphDomain.AuthenticationType) {
+        "Managed" {
+            if ([string]::IsNullOrWhiteSpace($FederationTarget)) {
+                Write-Verbose ("|-> Skipping managed domain '{0}' because no FederationTarget was specified." -f $domain)
+                Add-FederationResult -TenantId $TenantIdentifier -TenantName $TenantName -Domain $domain -Action 'skipped'
+                return
+            }
+
+            Invoke-ManagedDomainFederation -Engine $Engine -TenantIdentifier $TenantIdentifier -TenantName $TenantName -Domain $domain -FederationTarget $FederationTarget -FederationType $FederationType -FederationDisplayName $FederationDisplayName -WhatIf:$WhatIfPreference
+            return
+        }
+
+        "Federated" {
+            Write-Information "|-> Getting current federation configuration."
+
+            $currentConfiguration = Get-CurrentFederationConfiguration -Engine $Engine -TenantIdentifier $TenantIdentifier -Domain $domain
+
+            Update-DomainFederation -Engine $Engine -TenantIdentifier $TenantIdentifier -TenantName $TenantName -Domain $domain -CurrentConfiguration $currentConfiguration -FederationTarget $FederationTarget -FederationType $FederationType -FederationDisplayName $FederationDisplayName -WhatIf:$WhatIfPreference
+            return
+        }
+
+        default {
+            if ($FailOnInvalidDomainState) {
+                throw ("Unsupported domain authentication type '{0}'." -f $GraphDomain.AuthenticationType)
+            }
+
+            Write-Verbose ("|-> Skipping domain '{0}' with unsupported authentication type '{1}'." -f $domain, $GraphDomain.AuthenticationType)
+            Add-FederationResult -TenantId $TenantIdentifier -TenantName $TenantName -Domain $domain -Action 'skipped'
+        }
+    }
+}
+
+function Invoke-TenantFederationProcessing {
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Low')]
+    param(
+        [Parameter(Mandatory = $true)][object]$Engine,
+        [Parameter(Mandatory = $true)][string]$TenantIdentifier,
+        [Parameter(Mandatory = $true)][string]$TenantName,
+        [Parameter(Mandatory = $true)][bool]$IsBulkTenantRun,
+        [Parameter(Mandatory = $false)][object]$DomainFilter,
+        [Parameter(Mandatory = $false)][string]$FederationTarget,
+        [Parameter(Mandatory = $false)][string]$FederationDisplayName,
+        [Parameter(Mandatory = $true)][ValidateSet("wsFed","saml")][string]$FederationType
+    )
+
+    Write-Information ("Tenant: {0} ({1})" -f $TenantName, $TenantIdentifier)
+
+    try {
+        $graphDomains = @(Get-GraphDomain -Engine $Engine -TenantIdentifier $TenantIdentifier)
+    }
+    catch {
+        Add-FederationFailure -TenantId $TenantIdentifier -TenantName $TenantName -Domain '<tenant>' -Message $_.Exception.Message
+        return
+    }
+
+    if ($graphDomains.Count -eq 0) {
+        Add-FederationFailure -TenantId $TenantIdentifier -TenantName $TenantName -Domain '<tenant>' -Message "Microsoft Graph returned no domains for the tenant. A tenant is expected to contain at least its initial domain."
+        return
+    }
+
+    $domainEvaluations = [System.Collections.Generic.List[object]]::new()
+    $domainColumnWidth = 6
+
+    foreach ($graphDomain in $graphDomains) {
+        $domainName = [string]$graphDomain.Id
+
+        if ($domainName.Length -gt $domainColumnWidth) {
+            $domainColumnWidth = $domainName.Length
+        }
+
+        try {
+            $isMatch = Test-DomainFilterMatch -Domain $domainName -DomainFilter $DomainFilter
+        }
+        catch [System.Text.RegularExpressions.RegexMatchTimeoutException] {
+            Add-FederationFailure -TenantId $TenantIdentifier -TenantName $TenantName -Domain '<filter>' -Message "FederationDomain regular expression timed out."
+            return
+        }
+        catch {
+            Add-FederationFailure -TenantId $TenantIdentifier -TenantName $TenantName -Domain $domainName -Message $_.Exception.Message
+            return
+        }
+
+        $domainEvaluations.Add([pscustomobject]@{
+            GraphDomain = $graphDomain
+            Domain      = $domainName
+            IsMatch     = [bool]$isMatch
+        }) > $null
+    }
+
+    $sortedDomainEvaluations = @(
+        $domainEvaluations |
+            Sort-Object @{ Expression = { if ([bool]$_.GraphDomain.IsInitial) { 0 } else { 1 } }; Ascending = $true },
+                        @{ Expression = { [string]$_.Domain }; Ascending = $true }
+    )
+
+    Write-Information "Available domains:"
+
+    foreach ($evaluation in $sortedDomainEvaluations) {
+        Write-DomainInformation -GraphDomain $evaluation.GraphDomain -DomainColumnWidth $domainColumnWidth -IsMatch $evaluation.IsMatch
+    }
+
+    $matchingDomains = @(
+        $sortedDomainEvaluations | 
+            Where-Object { $_.IsMatch } |
+            ForEach-Object { $_.GraphDomain }
+    )
+
+    if ($matchingDomains.Count -eq 0) {
+        if ($null -ne $DomainFilter) {
+            Add-FederationFailure -TenantId $TenantIdentifier -TenantName $TenantName -Domain '<filter>' -Message ("No domain matched the FederationDomain regular expression '{0}'." -f $DomainFilter.OriginalValue)
+        }
+        else {
+            Write-Information ("No domains were found for processing in tenant '{0}' ({1})." -f $TenantName, $TenantIdentifier)
+        }
+
+        return
+    }
+
+    Write-Information ("Processing {0} matched domain(s):" -f $matchingDomains.Count)
+
+    $failOnInvalidDomainState = $false
+    $failOnInitialDomain      = $false
+
+    foreach ($graphDomain in $matchingDomains) {
+        $domainName = [string]$graphDomain.Id
+
+        Write-Information ("|- Processing domain '{0}'." -f $domainName)
+
+        try {
+            Invoke-DomainFederationProcessing -Engine $Engine -TenantIdentifier $TenantIdentifier -TenantName $TenantName -GraphDomain $graphDomain -FailOnInvalidDomainState $failOnInvalidDomainState -FailOnInitialDomain $failOnInitialDomain -FederationTarget $FederationTarget -FederationDisplayName $FederationDisplayName -FederationType $FederationType -WhatIf:$WhatIfPreference
+        }
+        catch {
+            Add-FederationFailure -TenantId $TenantIdentifier -TenantName $TenantName -Domain $domainName -Message $_.Exception.Message
+        }
+    }
+}
+
+#endregion domain-level federation helpers
+
+#region module initialization
+$originalVerbosePreference = $global:VerbosePreference
+$writeVerbose              = $originalVerbosePreference -notin 'SilentlyContinue', 'Ignore'
+
+try {
+    $global:VerbosePreference = 'SilentlyContinue'
+    foreach ($requiredModule in $RequiredModules) {
+        Write-Verbose "Importing module '$requiredModule'" -Verbose:$writeVerbose
+        Import-Module $requiredModule -ErrorAction Stop -Force
+    }
+}
+finally {
+    $global:VerbosePreference = $originalVerbosePreference
+}
+#endregion module initialization
+
+#region execution
+
+$resolvedStorageTableConfig = Get-StorageTableConfig -InputString $StorageTableConfig
+if ($null -eq $resolvedStorageTableConfig) {
+    throw "StorageTableConfig could not be resolved."
+}
+
+$tenantInput = ConvertFrom-TenantInput -TenantListRaw $TenantIdentifier
+if (-not $tenantInput.AllTenants -and $tenantInput.Tenants.Count -eq 0) {
+    throw "No valid tenant identifiers were supplied."
+}
+
+$isBulkTenantRun = ($tenantInput.AllTenants -or $tenantInput.Tenants.Count -gt 1)
+$domainFilter    = Get-DomainFilter -InputValue $FederationDomain
+
+$effectiveFederationTarget = $null
+if (-not [string]::IsNullOrWhiteSpace($FederationTarget)) {
+    $effectiveFederationTarget = Get-NormalizedFederationTarget -Target $FederationTarget
+}
+
+if ($isBulkTenantRun -and $effectiveFederationTarget -and $null -eq $domainFilter) {
+    throw "FederationDomain is required when FederationTarget is specified for a bulk tenant run. Supply a regular expression, or use '.*' to explicitly select all domains."
+}
+
+if ($isBulkTenantRun) {
+    if ([string]::IsNullOrWhiteSpace($effectiveFederationTarget)) {
+        Write-Information "Multiple tenants or all catalog tenants selected. Existing federations will be refreshed from their current configuration."
+    }
+    else {
+        Write-Information ("Multiple tenants or all catalog tenants selected. Matching managed domains will be federated and matching existing federations will be updated to target '{0}'." -f $effectiveFederationTarget)
+    }
+}
+elseif ([string]::IsNullOrWhiteSpace($effectiveFederationTarget)) {
+    Write-Information "FederationTarget is not set. Existing federation configurations will be refreshed from their current configuration."
+}
+
+$engine        = $null
+$engineStarted = $false
+
+try {
+    $engine = New-AzureApiEngine -StorageTableConfig $resolvedStorageTableConfig -DefaultServicePrincipalName $TenantAppName -Concurrency 2 -ValueFlattening Flatten
+    Start-AzureApiEngine -Engine $engine
+    $engineStarted = $true
+
+    if ($tenantInput.AllTenants) {
+        $targetTenants = @(Get-CatalogTargetTenant -Engine $engine -TenantAppName $TenantAppName)
+    }
+    else {
+        $targetTenants = @(Resolve-TargetTenant -Engine $engine -TenantList $tenantInput.Tenants -TenantAppName $TenantAppName)
+    }
+
+    if ($targetTenants.Count -eq 0) {
+        if (-not ($script:FederationResults | Where-Object { $_.Action -eq 'failed' })) {
+            Add-FederationFailure -TenantId '<input>' -TenantName '<input>' -Domain '<tenant>' -Message "No tenants could be registered for processing."
+        }
+    }
+    else {
+        $tenantSeparator = '-' * 60
+
+        foreach ($targetTenant in $targetTenants) {
+            $effectiveTenantId   = [string]$targetTenant.TenantId
+            $effectiveTenantName = [string]$targetTenant.TenantName
+
+            try {
+                if ([string]::IsNullOrWhiteSpace($effectiveTenantName)) {
+                    $effectiveTenantName = $effectiveTenantId
+                }
+
+                if ([string]::IsNullOrWhiteSpace($effectiveTenantId)) {
+                    Add-FederationFailure -TenantId '<unknown>' -TenantName $effectiveTenantName -Domain '<tenant>' -Message "Tenant has no effective tenant ID."
+                    continue
+                }
+
+                Invoke-TenantFederationProcessing -Engine $engine -TenantIdentifier $effectiveTenantId -TenantName $effectiveTenantName -IsBulkTenantRun $isBulkTenantRun -DomainFilter $domainFilter -FederationTarget $effectiveFederationTarget -FederationDisplayName $FederationDisplayName -FederationType $FederationType
+            }
+            catch {
+                Add-FederationFailure -TenantId $effectiveTenantId -TenantName $effectiveTenantName -Domain '<tenant>' -Message ("Unexpected tenant processing error: {0}" -f $_.Exception.Message)
+            }
+            finally {
+                Write-Information $tenantSeparator
+            }
+        }
+    }
+}
+catch {
+    Add-FederationFailure -TenantId '<script>' -TenantName '<script>' -Domain '<execution>' -Message ("Unexpected script execution error: {0}" -f $_.Exception.Message)
+}
+finally {
+    if ($engineStarted) {
+        try {
+            Stop-AzureApiEngine -Engine $engine -TimeoutSeconds 30
+        }
+        catch {
+            Add-FederationFailure -TenantId '<engine>' -TenantName '<engine>' -Domain '<cleanup>' -Message ("Stopping Azure API Engine failed: {0}" -f $_.Exception.Message)
+        }
+    }
+
+    if ($null -ne $engine) {
+        try {
+            Remove-AzureApiEngine -Engine $engine
+        }
+        catch {
+            Add-FederationFailure -TenantId '<engine>' -TenantName '<engine>' -Domain '<cleanup>' -Message ("Removing Azure API Engine failed: {0}" -f $_.Exception.Message)
+        }
+    }
+}
+
+Write-FederationResultSummary -ListSkipped:$ListSkipped
+
+$failedResults = @($script:FederationResults | Where-Object { $_.Action -eq 'failed' })
+
+if ($failedResults.Count -gt 0) {
+    throw ("Script ended with errors in {0} tenant/domain federation(s)." -f $failedResults.Count)
+}
+
+Write-Information "All selected federation domains were processed without errors."
+
+#endregion execution

@@ -1,0 +1,430 @@
+=== MEETING ATTENDEES ===
+Total Attendees: 3
+Meeting Start: 18.11.2026, 16:16:34
+
+Attendee List:
+- Nikita Pavliuc
+- Gabriel Enea
+- Lennart Brauns
+
+=== TRANSCRIPT ===
+[16:17:59] Nikita Pavliuc: Was bist du für ein Schlingel?
+[16:18:05] Nikita Pavliuc: Schau Bruder.
+[16:18:08] Nikita Pavliuc: Bist du da?
+[16:18:17] Nikita Pavliuc: Ich hör dich nicht interessant.
+[16:18:19] Nikita Pavliuc: Ah OK, jetzt hör ich dich.
+[16:18:22] Gabriel Enea: Ja.
+[16:18:27] Gabriel Enea: So.
+[16:18:33] Nikita Pavliuc: Ja, ich schwöre, ich hab so ein Burnout, ich hab keinen Bock mehr.
+[16:18:34] Gabriel Enea: Was passiert?
+[16:18:49] Nikita Pavliuc: Heute ganzen Tag Probleme gelöst? Mit ich kann die Tickets nicht buchen und versucht nach Chicago angerufen Bruder sie sagen mir diese Nummer diese Nummer tausendmal angerufen das Problem kann ich nicht lösen. Ich kann die Tickets nicht buchen.
+[16:19:01] Nikita Pavliuc: Dann mit diesem Workshop alle schreiben mir das nicht, passt das nicht passt, und wir müssen für nach Graz die Tickets buchen hab die Tickets jetzt gebucht keine Ahnung wie.
+[16:19:02] Nikita Pavliuc: Oh.
+[16:19:16] Nikita Pavliuc: Und wir waren nicht zufrieden dann Tausende Termine habe ich und ich bin bei atuvia 100% und ich hab keine Zeit dafür, weil ich andere Scheiße machen muss stell dir vor.
+[16:19:42] Nikita Pavliuc: Und und ich verstehe nicht, was das also und und ist für mich noch diese Themen sehr schwer, die ich noch verstehen muss und ich hab keine Zeit dafür Bruder macht mich wahnsinnig so stressig heute ich hab keine Sekunde Pause gemacht. Ich sitze an diesem Tisch ganzen Tag keine Sekunde Pause, alle rufen mich an alle wollen irgendwas, wenn nicht Support dann Chefin sagt sie ist mit Slides nicht zufrieden.
+[16:19:46] Nikita Pavliuc: Bruder meine Chefin.
+[16:19:49] Gabriel Enea: Wer ja aber welche Leistung?
+[16:19:51] Nikita Pavliuc: Oder Workshop.
+[16:19:52] Gabriel Enea: Welch?
+[16:19:55] Gabriel Enea: Doch.
+[16:20:00] Gabriel Enea: Kümmere dich um die Workshops.
+[16:20:10] Nikita Pavliuc: Nein, das ist ja Scheiße, ich ich. Es muss so bei Kunden alles gut sein, weißt du aber jetzt hab ich weißt du, du hast ja gehört, was ich gesagt habe, was ich geredet habe über aber bei uns.
+[16:20:11] Gabriel Enea: Mhm, Mhm.
+[16:20:20] Nikita Pavliuc: Basteln also, ich hab mich vorbereitet für solche Sachen bereite ich mich vor, damit die Leute wissen OK, wir machen was und so weiter weißt du aber.
+[16:20:29] Nikita Pavliuc: Aber mehr als reden mehr als bla bla kann ich nichts, deswegen muss ich heute vielleicht nachts wieder mich hinsetzen und mir anschauen.
+[16:20:32] Gabriel Enea: Nein, bist du verrückt nein.
+[16:20:37] Gabriel Enea: Nein, junge nein, nein, nein, nein, nein, nein.
+[16:20:43] Nikita Pavliuc: Kannst du ganz kurz sagen, was du als Lernabfragen willst nicht viel reden, einfach gucken und kurz?
+[16:20:55] Gabriel Enea: Also er, er möchte die Rolle via powershell zu aktivieren, dynamisch zu aktivieren, OK, aber das ist nicht möglich weil.
+[16:20:59] Gabriel Enea: Eine eine powershell Sitzung.
+[16:21:07] Gabriel Enea: Die, die die API Promisions braucht um und die ja um die API promision.
+[16:21:13] Gabriel Enea: Und um die Chance zu erlauben.
+[16:21:16] Gabriel Enea: Also zu genehmigen.
+[16:21:31] Gabriel Enea: Brauchte man eine eine dedizierte Rolle? Entweder ja entweder Application Administrator oder global Admin bla bla bla aber.
+[16:21:37] Gabriel Enea: Man braucht ja die, die die Kraft.
+[16:21:40] Gabriel Enea: Sorry die powershell.
+[16:21:48] Gabriel Enea: Command Line Interface bla bla Bla braucht die Genehmigung der Permissions zunächst.
+[16:21:51] Nikita Pavliuc: OK, das heißt, dass ein sozusagen.
+[16:22:04] Gabriel Enea: Nein, nein du, du authentifizierst dich.
+[16:22:30] Gabriel Enea: Da zu pauschal, also zu aber powershell brauchte? Pauschal nutzt eine Graph Application eine App Registrierung OK, die in die schon mal integriert ist, schon mal erstellt ist eine native Applikation aber ja genau aber.
+[16:22:40] Gabriel Enea: Wir müssen diese Berichtigungen diese API Berichtigungen genehmigen, genehmigen.
+[16:22:41] Nikita Pavliuc: Und Sie müssen immer manuell genehmigt werden.
+[16:22:46] Gabriel Enea: Genau aber nur genau nur.
+[16:22:47] Gabriel Enea: Das erste Mal.
+[16:23:06] Nikita Pavliuc: Ah, nur das erste Mal also das erste Mal muss 100% immer manuell gemacht werden, also wenn wir diesen Handshake Skript, wenn wir diesen handshake Skript laufen lassen wollen mit in unserem powershell, also wenn der Admin das machen will, dann braucht er zuerst eine Berechtigung.
+[16:23:09] Gabriel Enea: Ja.
+[16:23:18] Nikita Pavliuc: OK also es geht jetzt gerade um diesen handscheck Skript, also um um Handscheckscrip ist ja diese governance relationship.
+[16:23:22] Gabriel Enea: Mhm.
+[16:23:26] Nikita Pavliuc: OK also das das ist das was wo Lennart gesagt hat ich brauche das dringend.
+[16:23:32] Gabriel Enea: Ja, und ich hab Lena gesagt also.
+[16:23:35] Nikita Pavliuc: Oh Scheiße, die sind die sind raus.
+[16:23:40] Gabriel Enea: Also.
+[16:23:42] Nikita Pavliuc: Ach scheißegal auf die.
+[16:23:45] Nikita Pavliuc: Ja.
+[16:23:53] Gabriel Enea: Ich habe Lennart gesagt Broski.
+[16:24:01] Gabriel Enea: Wir können die Rolle in powershell nicht aktivieren.
+[16:24:06] Gabriel Enea: OK, weil weil.
+[16:24:18] Gabriel Enea: Pauschal brauchte diese API Permissions, um in etwas in machen kann zu können.
+[16:24:25] Gabriel Enea: Also aber um diese API Missions zu genehmigen.
+[16:24:30] Gabriel Enea: Genehmigen brauchte man.
+[16:24:32] Gabriel Enea: Vorherige.
+[16:24:33] Nikita Pavliuc: Das stimmt.
+[16:24:36] Gabriel Enea: Genau permissions.
+[16:24:40] Nikita Pavliuc: OKOK interessant.
+[16:24:44] Gabriel Enea: Also es ist einen es es ist ein.
+[16:24:53] Gabriel Enea: Du brauchst die API Permission aber um die API Permissions zu erteilen, braucht man die permissions.
+[16:24:58] Nikita Pavliuc: Mhm, du willst eine du willst eine Firma von?
+[16:25:04] Gabriel Enea: Also ich sag ich, ich hab Lennart einfach gesagt Broski man muss die Rolle zuerst über.
+[16:25:10] Gabriel Enea: Die aktiviert werden und dann fühlst du das Skript aus.
+[16:25:12] Nikita Pavliuc: OKOK.
+[16:25:15] Gabriel Enea: OK also noch einmal.
+[16:25:22] Gabriel Enea: Es ist es ist möglich, ja, aber.
+[16:25:32] Gabriel Enea: Erstmal muss diese Anwendung also diese API promisions erteilt oder genehmigt werden.
+[16:25:43] Gabriel Enea: Das erste Mal aber wenn du wenn du, wenn du zuerst, wenn du keine global Admin oder?
+[16:25:51] Gabriel Enea: Application Administrator Rolle hast kannst du diese Genehmigung nicht.
+[16:25:56] Gabriel Enea: So sagen kannst du diese Rolle nicht erteilen.
+[16:25:57] Nikita Pavliuc: OK ja, macht Sinn.
+[16:26:06] Gabriel Enea: Ja, also sein Loopholz deswegen sage ich aktiviere einfach die die Rolle via Power via also.
+[16:26:15] Gabriel Enea: Ten and governance, Administrator und application Administrator via gui. Und dann wirst du das Skript.
+[16:26:21] Gabriel Enea: Aus er fragte für das Skript fragt für die.
+[16:26:24] Nikita Pavliuc: Also bei mir steht hier ja.
+[16:26:24] Gabriel Enea: Das fragt Ja.
+[16:26:36] Nikita Pavliuc: Bei mir steht hier, dass du fragst Lennart im Wesentlichen. Wer genehmigt die Anwendung im Kundenternand, also Atrovia oder ein Administrator des jeweiligen Kunden?
+[16:26:37] Gabriel Enea: Ja, genau.
+[16:26:42] Nikita Pavliuc: Und wollen Kunden die PIN Berechtigung überhaupt genehmigen?
+[16:26:52] Nikita Pavliuc: Also wollen Kunden die PIN berechnen, überhaupt gegebenenfalls nein wird die automatische Rollenaktivierung weggelassen und rollen werden immer manuell im Portal aktiviert.
+[16:26:56] Gabriel Enea: Ich dachte, ich hatte diese.
+[16:26:59] Gabriel Enea: Diesen Teil gelöscht.
+[16:27:06] Gabriel Enea: Was hast du gemacht? Nikita Ah.
+[16:27:11] Gabriel Enea: Junge junge Mann, Mann, Mann.
+[16:27:12] Nikita Pavliuc: Ich hab nichts gemacht.
+[16:27:15] Gabriel Enea: Man man man man man man.
+[16:27:23] Nikita Pavliuc: Oder was meinst du also bei bei mir steht das, ich hab deinen Text genommen und hier steht ja also wollen Kunden die pin berechnen?
+[16:27:24] Gabriel Enea: Wo liest du?
+[16:27:28] Nikita Pavliuc: Bruder, du hast heute.
+[16:27:31] Nikita Pavliuc: An Lennart so einen Text.
+[16:27:31] Gabriel Enea: Kannst du deinen Bildschirm?
+[16:27:38] Nikita Pavliuc: An das Nein, das lese ich bei.
+[16:27:45] Gabriel Enea: Oh nicht Havana nicht haben an der Nein, ich habe eine eine.
+[16:27:51] Nikita Pavliuc: So OK schau, schau schau, schau Bruder ach so du.
+[16:27:53] Gabriel Enea: Nein, nein ganz ganz unten ja und nach denk ich.
+[16:27:56] Nikita Pavliuc: Ja, aber ja aber davor hattest du eine andere Nachricht.
+[16:27:58] Gabriel Enea: Ja, eine andere.
+[16:28:07] Gabriel Enea: Die Version bearbeitet ja siehst du, diese siehst du, du musst die IPA permissions.
+[16:28:09] Gabriel Enea: Genehmigen.
+[16:28:12] Nikita Pavliuc: Stimmt ja und das wenn du.
+[16:28:22] Gabriel Enea: Und dafür brauchst du ja, dafür brauchst du zumindest applicate Application Administrator Cloud Administrator.
+[16:28:28] Nikita Pavliuc: OK und Governance, Handshake und Scheiße.
+[16:28:28] Nikita Pavliuc: Governance, handshake.
+[16:28:31] Nikita Pavliuc: Ist dasselbe wie.
+[16:28:34] Nikita Pavliuc: Wie governance relationship?
+[16:28:37] Nikita Pavliuc: Nein.
+[16:28:39] Gabriel Enea: Darf man zu handshake?
+[16:28:42] Nikita Pavliuc: Weil bei dir dein Skript heißt Governance.
+[16:28:48] Nikita Pavliuc: OKOK.
+[16:28:50] Gabriel Enea: Wo?
+[16:28:52] Nikita Pavliuc: Ja, Bro.
+[16:28:57] Nikita Pavliuc: Da da wie dein neues Skript, den du erstellt hast heißt.
+[16:29:01] Nikita Pavliuc: Governance, Governance, handshake, Punkt PS 1?
+[16:29:11] Gabriel Enea: In voke Governance Handshake PS 1 ja.
+[16:29:21] Nikita Pavliuc: Ja, das ist ja dann also dein neuer Skript, das Du erstellt hast OK und Governance Shake ist ein Prozess, der die Relationships.
+[16:29:23] Nikita Pavliuc: Die Relationship erstellt.
+[16:29:33] Nikita Pavliuc: OK relationship mit dem Tenund OK also handscheck du lässt schon mit dem Tennen und diese relationship.
+[16:29:37] Nikita Pavliuc: Ist die gespeicherte Verbindung zwischen Talent?
+[16:29:40] Nikita Pavliuc: Und Governance handshake?
+[16:29:43] Nikita Pavliuc: Und governance Template?
+[16:29:48] Gabriel Enea: Ja, ja, ja.
+[16:30:00] Nikita Pavliuc: Also wie kannst du mir, wie kann ich mir governance relationship, bildlich vorstellen also OK governance relationship ist, wenn wir?
+[16:30:05] Nikita Pavliuc: Wenn die wenn Template.
+[16:30:12] Nikita Pavliuc: Ah, jetzt hat sie gespeicherte Internet und Tabletten, wenn Template mit einem Tannen verbunden ist.
+[16:30:17] Nikita Pavliuc: Ist das die Relationship?
+[16:30:19] Nikita Pavliuc: Wenn Template.
+[16:30:24] Gabriel Enea: Wir haben wir, wir haben darüber schon mal gesprochen am Anfang.
+[16:30:30] Nikita Pavliuc: Ich weiß aber, das ist so schwer, ich weiß, ich weiß, aber das ist so schwer, ich schwöre also so viel durcheinander.
+[16:30:44] Gabriel Enea: Äh, die die die die die Relationship, also die Governance relationship, ist eine Beziehung zwischen Master und Member und diese und diese Relationship nutzt ein Governance Template und.
+[16:30:51] Gabriel Enea: Um Roller und Rollen und Abregistrierung von Master.
+[16:30:53] Gabriel Enea: Nach Tennessee.
+[16:30:59] Gabriel Enea: Sorry von Master nach member zu übermitteln.
+[16:31:10] Nikita Pavliuc: Also die Relationship zum Beispiel wir haben eine Relationship zwischen Master Talent und keine Ahnung und einer Gruppe der anderen Talents zum Beispiel. Wir haben eine Relationship, ja.
+[16:31:22] Gabriel Enea: Braski Braski braski broski du hast eine Relationship mit Avanat, das ist eine relationship und deinen deinen Arbeitsvertrag ist das Governance Template?
+[16:31:25] Nikita Pavliuc: OK, mein Arbeitsvertrag ist.
+[16:31:30] Gabriel Enea: Das Governance, das Governance Template also deinen deinen?
+[16:31:43] Gabriel Enea: Deiner Avanna deiner Arbeitsvertrag sagt wieviel Geld sollte Arbeit dir bezahlen, wieviel Geld wieviel welche Benefits?
+[16:31:56] Gabriel Enea: Es solltest du bekommen und so weiter, also welche Applikationen, welche Rolle, welche Scheiße sollte Member von Master bekommen?
+[16:32:00] Gabriel Enea: K ja und?
+[16:32:04] Nikita Pavliuc: Welche Rollen aber in einem Template sind auch die die Applikationen also App Registration?
+[16:32:05] Gabriel Enea: Ja.
+[16:32:08] Nikita Pavliuc: App App Registration ist im Template.
+[16:32:16] Gabriel Enea: Können ein Template könnte.
+[16:32:19] Gabriel Enea: Applicate Appared I Station enthalten.
+[16:32:20] Nikita Pavliuc: Echt.
+[16:32:22] Gabriel Enea: Ja.
+[16:32:26] Gabriel Enea: Warum bist du so überrascht?
+[16:32:31] Nikita Pavliuc: Aber weil OK, aber App Registration kann auch separat sein ohne Template.
+[16:32:33] Nikita Pavliuc: In unserem Fall.
+[16:32:41] Gabriel Enea: Nein, nein nein, du bekommst du bekommst keine Benefits von Avana Dono einen Vertrag.
+[16:32:53] Nikita Pavliuc: OK also Template kann ich mir den Vertrag vorstellen OK und in diesem Vertrag haben wir verschiedene Sachen wie OKOK.
+[16:32:56] Gabriel Enea: Nee, nicht verschiedene sage 2 Sachen.
+[16:32:59] Gabriel Enea: Rollen und ja, genau.
+[16:33:06] Nikita Pavliuc: OKOK und ich kümmere mich jetzt darum, damit wir diese App Registration.
+[16:33:09] Nikita Pavliuc: Im im Template.
+[16:33:12] Nikita Pavliuc: Ja richtig ausführen können.
+[16:33:19] Nikita Pavliuc: Dass wir diese App Registration in den Templates verwalten können, sozusagen.
+[16:33:34] Gabriel Enea: Nicht wer Wahl ja verwalten lassen sagen ja verwalten ja OK, aber generell insgesamt verwalten ja.
+[16:33:43] Gabriel Enea: Steuern bla bla bla also das ganze live zeigt Live Zyklus Lebenszyklus.
+[16:33:48] Gabriel Enea: Ja ja genau.
+[16:33:54] Gabriel Enea: Bleiben wir online bis 5 sonst egal?
+[16:34:02] Nikita Pavliuc: Ja.
+[16:34:12] Nikita Pavliuc: Nein, ja. Apple registration approdistration approducation weil ich sag ich bin jetzt mit deiner Idee ja also ich ja.
+[16:34:21] Nikita Pavliuc: Das was du gesagt hast über apparistation ich nehme das als Basis, weil so wie ich das erklärt bekommen habe jetzt also du du willst.
+[16:34:27] Nikita Pavliuc: Du willst einführen, einige Dateien dafür bank?
+[16:34:34] Nikita Pavliuc: Applications Jason und die zweite Datei ist, glaub ich bankablage nein zweite Datei.
+[16:34:48] Nikita Pavliuc: Corranta Plications Jason.
+[16:35:02] Nikita Pavliuc: Du willst du willst diese einführen und du schlägst sozusagen eine neue Pipeline für App registrations OK, also komplett neu neue Pipeline willst du machen anstatt einer Funktion?
+[16:35:06] Gabriel Enea: Keine Ahnung, ja, dann ist es kompliziert.
+[16:35:09] Nikita Pavliuc: Na und?
+[16:35:14] Gabriel Enea: Ah aber mache dir keine Sorge.
+[16:35:22] Gabriel Enea: Nikita kümmere dich um die Tickets.
+[16:35:24] Gabriel Enea: Und?
+[16:35:30] Gabriel Enea: Workshops und so weiter ich ich, ich brauche ich.
+[16:35:37] Gabriel Enea: Brauche dich nicht unkonzentriert entweder du konzentriert bist.
+[16:35:40] Gabriel Enea: Oder nichts OK.
+[16:35:45] Nikita Pavliuc: Aber warum glaubst du, ich bin nicht konzentriert?
+[16:36:00] Gabriel Enea: Du hast du selbst hat so gesagt. Wegen Workshops und so und so und so bei mir ist es kein Problem das bei mir ist es kein Problem ein ein Tag mehr 2 Tagen.
+[16:36:06] Gabriel Enea: Tage mehr bei mir ist egal OK.
+[16:36:14] Nikita Pavliuc: Ja, ich bin einfach nur gefickt die ganze Zeit jetzt, aber ich hoffe.
+[16:36:19] Gabriel Enea: Kein Stress, no Stress, just chill, just sure.
+[16:36:31] Nikita Pavliuc: Weil ich mach das nie wieder nie wieder mach ich so, dass ich auf einem Projekt bin und ich zusage für irgendeine Scheiße ich bereue so sehr, dass ich zugesagt habe und gesagt ja, ja, fahr mal nach andere Stadt, Bruder, während mein Projekt und.
+[16:36:36] Nikita Pavliuc: Wir machen Workshop machen, bleibt Vortrag alles Mögliche?
+[16:36:40] Nikita Pavliuc: Oh.
+[16:36:44] Gabriel Enea: Yes, schön.
+[16:36:48] Gabriel Enea: Ja, schön.
+[16:37:10] Nikita Pavliuc: Nein, nein, nein, egal Bing mich bitte ich geh ich hab heute ich schwöre nicht mal 15 Minuten Pause gemacht, nicht mal 10 Bruder. Ich gehe ein bisschen liegen oder so und pink mich an, falls Lennart Lennart da ist. Er meinte ab 17:00 Uhr ja vielleicht in 20 Minuten. Ich komme dazu und?
+[16:37:10] Nikita Pavliuc: Und?
+[16:37:12] Nikita Pavliuc: Rainer kauft mehr.
+[16:37:14] Gabriel Enea: OK, bis dann dann.
+[16:37:16] Nikita Pavliuc: Bis dahin ciao ciao.
+[16:37:17] Gabriel Enea: Tschüss, meine Liebe ja.
+[16:40:55] Lennart Brauns: Hi.
+[16:40:59] Lennart Brauns: Sorry, ich hab nicht gesehen, dass du beigetreten bist.
+[16:41:08] Gabriel Enea: Hallo, Hallo Lennart also danke für deine Verfügbarkeit. Ich weiß, du bist sehr beschäftigt also.
+[16:41:10] Gabriel Enea: Ich ich bin.
+[16:41:11] Lennart Brauns: Sorry, heute ist Chaos.
+[16:41:14] Gabriel Enea: Ich ich bin kurz, hast du meine Nachricht gelesen?
+[16:41:19] Lennart Brauns: Habe es ja OK konsent ist richtig.
+[16:41:22] Lennart Brauns: Den werden wir.
+[16:41:27] Lennart Brauns: Vorab geben um den Konsent müsst ihr euch nicht kümmern.
+[16:41:30] Gabriel Enea: OK, das heißt.
+[16:41:31] Lennart Brauns: Denn.
+[16:41:37] Gabriel Enea: Das Skripte, also den Benutzer hat.
+[16:41:39] Gabriel Enea: Bereits die Rolle.
+[16:41:42] Gabriel Enea: Vor der Ausführung des Skripts.
+[16:41:52] Lennart Brauns: Ja, ja, die Rolle ist ihm schon zugewiesen. Die also Entrarolle hat. Er muss aktiviert werden.
+[16:41:55] Gabriel Enea: Aber diese Rolle?
+[16:41:55] Lennart Brauns: Der Konsent.
+[16:41:58] Gabriel Enea: Die, die die Rolle.
+[16:42:03] Gabriel Enea: Bitte mache, mache mache weiter.
+[16:42:09] Lennart Brauns: Der der Konsent für die Graph Permissions, die dafür notwendig sind.
+[16:42:12] Lennart Brauns: Den werden wir vorprovisionieren.
+[16:42:24] Gabriel Enea: Oh sehr schön, OK perfekt also ja, mein Problem war ja der Konsent der Applikation Applikationen.
+[16:42:46] Lennart Brauns: Es könnte sein, dass ich euch das sogar als Task für dieses fürs Development gebe. Es könnte sein, eigentlich möchte ich es selber machen, aber vielleicht gebe ich euch das mit. Das wird aber ein bisschen anders, weil dafür haben wir ein paar Branche Modul noch, um Massenjobs gegen alle Tendenz zu starten.
+[16:42:50] Gabriel Enea: Mhm ich wir, wir können diese.
+[16:43:03] Gabriel Enea: Ja, diese Aufgabe Manuel machen in jedem Internet, das ist kein kein Problem für uns wichtig ist.
+[16:43:08] Gabriel Enea: Dass die Applikation hat.
+[16:43:14] Gabriel Enea: Das die Applikation die Grande Permission hat.
+[16:43:20] Lennart Brauns: Ja ja, also das ist ja.no of Scope, der hinzugefügt werden muss und.
+[16:43:31] Lennart Brauns: Den werden wir, den können wir zentral hinzufügen, wir haben ein Service principle in jedem Tenant, das den o of scope hinzufügen kann.
+[16:43:35] Gabriel Enea: Sehr schön OK dann.
+[16:43:42] Gabriel Enea: Also in Governance Handshake nutzt?
+[16:43:49] Gabriel Enea: Governing tenant FQDN governing tenant Login hint einfach.
+[16:43:54] Gabriel Enea: User Art explodieren.
+[16:43:59] Gabriel Enea: Governtertainment Accu dn und e Government Login Hand.
+[16:44:01] Gabriel Enea: OK.
+[16:44:08] Lennart Brauns: Ja.
+[16:44:24] Gabriel Enea: OK also also wir authentifizieren uns nur einmal an und dann öffnen wir ein paralleles Terminal für den.
+[16:44:29] Gabriel Enea: Government Talent OK und.
+[16:44:38] Gabriel Enea: Im goethen Talent schicken wir eine Invitation also es gibt 2 parallele Terminale.
+[16:44:43] Gabriel Enea: Ja.
+[16:44:50] Gabriel Enea: Das Prozess muss ich noch fest.
+[16:44:56] Gabriel Enea: Legen ich habe Probleme mit den 2.
+[16:44:58] Gabriel Enea: Gleichzeitigen.
+[16:45:01] Gabriel Enea: Tokens.
+[16:45:05] Gabriel Enea: Aber.
+[16:45:09] Gabriel Enea: Ich sage dir morgen Bescheid.
+[16:45:11] Lennart Brauns: Mhm, Mhm.
+[16:45:13] Gabriel Enea: Ja OK.
+[16:45:22] Lennart Brauns: OK, wenn eventuell warte mal eventuell hilft euch das schon OK.
+[16:45:33] Lennart Brauns: Ich zeig dir mal was.
+[16:45:38] Lennart Brauns: Wir haben da was, das hab ich euch bisher noch nicht gezeigt, weil ich dachte, das machen wir selber.
+[16:45:45] Lennart Brauns: Es gibt wo ist denn das?
+[16:45:50] Lennart Brauns: Das solltet ihr auch sehen Bit Bucket Es gibt die Azure APING.
+[16:46:00] Lennart Brauns: Das ist ein Rapper.
+[16:46:01] Lennart Brauns: Für.
+[16:46:09] Lennart Brauns: Im Prinzip für die Grapha API.
+[16:46:16] Lennart Brauns: Was du damit machen kannst, ist parallele Jobs starten.
+[16:46:20] Lennart Brauns: Und?
+[16:46:21] Gabriel Enea: Oh sehr cool, OK.
+[16:46:28] Lennart Brauns: Haben uns damit ein Inter auch interaktiven Logins machen und Requests abschicken?
+[16:46:34] Gabriel Enea: Kannst du bitte das Link mir das Link schicken Dank?
+[16:46:35] Lennart Brauns: Ja.
+[16:46:38] Lennart Brauns: Selbstverständlich.
+[16:46:56] Lennart Brauns: Selbstverständlich hast du den Link.
+[16:47:10] Lennart Brauns: Das könnte dir das Problem lösen, weil damit kannst du unterschiedliche Connections aufbauen.
+[16:47:17] Lennart Brauns: Es sollte auch hier gibt es auch Samples.
+[16:47:19] Lennart Brauns: Was man damit tun kann?
+[16:47:23] Lennart Brauns: Zum Beispiel ein Basic Graph User.
+[16:47:28] Lennart Brauns: Sample.
+[16:47:33] Lennart Brauns: Dann startest du im Prinzip eine Engine.
+[16:47:45] Lennart Brauns: Ah, ein richestyle Service Principle braucht man dann nicht und dann kannst du unterschiedliche Worker starten damit.
+[16:47:47] Gabriel Enea: Kay.
+[16:47:50] Lennart Brauns: Das geht auch interaktiv.
+[16:48:00] Gabriel Enea: Aber dieses Skript läuft in Asia läuft dieser Scripting Asial, oder?
+[16:48:11] Lennart Brauns: Nein, nein, nein, nein, nein, nein, nein, das läuft bei uns auf dem ipad Server. Das ist einfach ein powershell Modul von uns. Das ist eigentlich ist das ist das ein Rapper um connect MG Graph.
+[16:48:12] Gabriel Enea: OK.
+[16:48:17] Lennart Brauns: Genau.
+[16:48:19] Gabriel Enea: Okay.
+[16:48:22] Lennart Brauns: Dass.
+[16:48:27] Lennart Brauns: Genau du kannst es dir mal angucken.
+[16:48:33] Lennart Brauns: Das dürfte dir sogar deine Pro das Problem lösen.
+[16:48:43] Lennart Brauns: Das macht auch alle das kümmert sich auch um alle Sachen wie Paging.
+[16:48:49] Lennart Brauns: Eventual, Konsistency und so weiter ist alles schon mit drinne.
+[16:48:56] Gabriel Enea: Die Glocke OK?
+[16:49:04] Lennart Brauns: Und damit kannst du auch an Interactive Log on starten.
+[16:49:12] Lennart Brauns: Dann musst du nicht mit den, dann musst du auch nicht 2 Terminals aufbauen.
+[16:49:14] Gabriel Enea: OK.
+[16:49:23] Lennart Brauns: Sondern dann hast du eine Engine für den Governance Tenant und für jeden governing Tenant.
+[16:49:33] Lennart Brauns: Eine weitere beziehungsweise eine Engine für alle Governing Tendenz kannst du damit machen damit.
+[16:49:35] Gabriel Enea: OK ja.
+[16:49:39] Lennart Brauns: Kannst du dann auch asynchron asynchrone Requests?
+[16:49:42] Gabriel Enea: Global.
+[16:49:42] Lennart Brauns: Erstellen.
+[16:49:46] Gabriel Enea: Ja sehr hilfreich.
+[16:49:54] Lennart Brauns: Das ja, das sollte, das sollte viele Sachen.
+[16:49:57] Lennart Brauns: Erleichtern eventuell an der Stelle.
+[16:50:08] Gabriel Enea: Müsste ich das Engineering oder einfach die das Modul abrufen? Ja?
+[16:50:13] Lennart Brauns: Das ist es ist, es ist einfach ein ein ein C Sharp Modul.
+[16:50:21] Lennart Brauns: Unter Docs hast du auch noch mal ne weitere Erklärung wie die Architektur aussieht.
+[16:50:32] Lennart Brauns: Und wie das mit den Workern funktioniert, das ist so gebaut, das ist in in C geschrieben.
+[16:50:46] Lennart Brauns: Weil wir das auch in unserem Azure Functions nutzen und wir, die in C Sharp schreiben, aber es ist ein powershell Modul Du kannst das einfach in powershell benutzen.
+[16:50:50] Gabriel Enea: Mhm, OK.
+[16:50:56] Lennart Brauns: Wenn du Bock hast, kannst du es auch in C Sharp schreiben I don't care.
+[16:50:58] Lennart Brauns: Ich glaube.
+[16:51:07] Lennart Brauns: Also genau wenn du sagst ey, ich bin C aber der Vollprofi und powershell find ich gar nicht so geil dann go for see Sharp.
+[16:51:11] Lennart Brauns: Aber powershell ist total gut erstmal.
+[16:51:14] Gabriel Enea: Ja, ja, ja, ja, ja.
+[16:51:16] Gabriel Enea: Ich möchte.
+[16:51:27] Gabriel Enea: Zunächst sehen, was dieses Modul mir machen kann und ja.
+[16:51:29] Gabriel Enea: OK danke.
+[16:51:34] Lennart Brauns: Es gibt ja, es gibt ja auch n Cheats dafür noch mal.
+[16:51:39] Lennart Brauns: Das ist auch hilfreich für den Anfang.
+[16:51:44] Lennart Brauns: Das das dürfte ja das sollte helfen.
+[16:51:55] Lennart Brauns: Und du brauchst ja nur also diese ganzen ne Engine mit Storage Table und sowas, das brauchst du alles nicht.
+[16:51:57] Lennart Brauns: Du.
+[16:52:00] Lennart Brauns: Brauchst nur den Interactive.
+[16:52:11] Gabriel Enea: Ich habe jetzt eine andere Frage warum arbeiten wir in Lokal und nicht direkt?
+[16:52:14] Gabriel Enea: In Asia.
+[16:52:21] Gabriel Enea: Weil die Umgebung in Asien nicht fertig ist, nicht bereits ist, oder?
+[16:52:26] Lennart Brauns: Was meinst du nicht direkt in du meinst als function?
+[16:52:28] Gabriel Enea: Ja, genau functions.
+[16:52:31] Lennart Brauns: Ja, ja, ja, ja.
+[16:52:32] Gabriel Enea: Noch nicht fertig.
+[16:52:42] Lennart Brauns: Es es es ist noch nicht da, wir haben gerade das erste Projekt, das uns die ersten Functions aufbaut. Das Problem für uns.
+[16:52:45] Lennart Brauns: Ist.
+[16:52:50] Lennart Brauns: Wir sind die ersten im ganzen Konzern, die Azure Functions verwenden.
+[16:53:08] Lennart Brauns: Und wir mussten diese ganze Sache mit Deployment in eine Subscription über Terra Formen Bild von Code und Deployment von Code und sowas, das muss bei uns alles nach sehr streng definierten Regeln laufen.
+[16:53:10] Lennart Brauns: Und?
+[16:53:14] Lennart Brauns: Das bauen wir jetzt gerade für ein Thema auf.
+[16:53:24] Lennart Brauns: Und müssen dort alles Mögliche klären? Firewall, freischaltungen?
+[16:53:34] Lennart Brauns: Logmanagement und es ist es ist viel, was wir hier intern machen müssen für ja und.
+[16:53:42] Lennart Brauns: Deswegen habe ich euch den Auftrag gegeben. Macht es als lokale powershell skripte.
+[16:53:53] Lennart Brauns: Weil damit kann ich erstmal manuell arbeiten und dann habe ich eine Basis, um es später zu übersetzen.
+[16:54:01] Lennart Brauns: Dann kann ich aus dem powershell skripten, kann ich dann später Functions bauen und so weiter wie wir das brauchen?
+[16:54:10] Lennart Brauns: Plus naja ten and ten Shake geht nur interaktiv, das müssen wir lokal laufen lassen, das geht nicht anders das.
+[16:54:12] Lennart Brauns: An der Stelle.
+[16:54:16] Gabriel Enea: Ja, ja, ja, ja, OKOK.
+[16:54:20] Gabriel Enea: Bei mir ja bei mir ist OK.
+[16:54:22] Lennart Brauns: OK für.
+[16:54:28] Lennart Brauns: Dieses Modul also hier ist Doku in dem Repository, das hat es ganz gut dokumentiert.
+[16:54:34] Lennart Brauns: Wenn du.
+[16:54:37] Lennart Brauns: Beispiele möchtest?
+[16:54:46] Lennart Brauns: Tja.
+[16:54:57] Lennart Brauns: Es gibt ein Skript, das uns das die Domain Federation setzt dort.
+[16:55:02] Lennart Brauns: Könntest du dir angucken, wie es benutzt wird?
+[16:55:07] Lennart Brauns: Das sollte hier eigentlich.
+[16:55:13] Lennart Brauns: Sollte hier eigentlich genutzt werden?
+[16:55:20] Lennart Brauns: Das hat.
+[16:55:29] Lennart Brauns: Also das wird hier genau das wird hier.
+[16:55:31] Lennart Brauns: An unterschiedlichen Stellen genutzt.
+[16:55:48] Lennart Brauns: Ja, da da hättest du ein Skript, das funktioniert das ist produktiv, wenn es dir hilft, wenn das jetzt schon zu viel Information ist, dann sag Bescheid ist auch OK.
+[16:55:49] Lennart Brauns: Du hast FII?
+[16:55:57] Lennart Brauns: Ja.
+[16:56:02] Lennart Brauns: OK.
+[16:56:13] Lennart Brauns: So jetzt noch mal zu deiner Nachricht war da noch was?
+[16:56:21] Gabriel Enea: Ich denke, meine Nachricht geht nicht mehr.
+[16:56:24] Lennart Brauns: Genau konsent.
+[16:56:26] Gabriel Enea: Approval require ist.
+[16:56:29] Lennart Brauns: Mhm ja.
+[16:56:31] Gabriel Enea: Echt ein kein Problem mehr.
+[16:56:35] Lennart Brauns: Ja, PIM Rose und Activation.
+[16:56:46] Lennart Brauns: Geht das? Ich bin gerade am überlegen, weil ihr müsst ja wissen, welche Rolle zu aktivieren ist, da wir nicht wissen, wer das.
+[16:56:56] Gabriel Enea: Tena sorry Tendenz governance, Administrator und oder Application Administrator eventuell aber an.
+[16:56:57] Lennart Brauns: Ja ja.
+[16:57:02] Gabriel Enea: Wichtigste die Rolle.
+[16:57:08] Lennart Brauns: Kannst du das vorsehen? Dass?
+[16:57:17] Lennart Brauns: Wir erst least privilege versuchen also ten and Governance Administrator und wenn der nicht zugewiesen ist.
+[16:57:23] Lennart Brauns: Dann einen Fallback auf den Global Administrator machen.
+[16:57:34] Lennart Brauns: Weil wenn ich das ausführe ich bin kein Tenant governance Administrator, ich hab die Rolle nicht, weil ich bin global Administrator. Ich brauch die Rolle nicht.
+[16:57:36] Gabriel Enea: Ja, ja, ja, ja.
+[16:57:39] Lennart Brauns: Aber wenn wir das?
+[16:58:05] Lennart Brauns: Die, die die Überlegung ist ich werde das wahrscheinlich nicht selber ausführen, sondern wir haben einen Dienstleister die Acesa, das ist ein near, shoring Dienstleister, die sind keine global administrators, die wären dann ten and Governance Administrator und das sollte möglich sein, dass dass die das auch ausführen können, das können wir aber auch einfach machen.
+[16:58:23] Lennart Brauns: Macht da gar keine Logik, macht ein Argument und in dem Argument geben wir vor, welche Rolle aktiviert wird und das ist entweder der Ten and Governance Administrator oder der Global Administrator, dann gar keine Logik, nimm es per Argument, das ist am einfachsten.
+[16:58:30] Gabriel Enea: OK, aber bei dir ist die Rolle Global Admin auch.
+[16:58:34] Lennart Brauns: Ja, die ist überall in der Gruppe.
+[16:58:35] Gabriel Enea: Ah OK.
+[16:58:38] Gabriel Enea: Perfekt dann.
+[16:58:38] Lennart Brauns: Ja.
+[16:58:41] Lennart Brauns: Super.
+[16:58:50] Gabriel Enea: Ja also das Skript aktiviert bereits eine eine Rolle in diesem in in diesem Fall.
+[16:59:02] Gabriel Enea: Janet Governance Administrator muss man natürlich die Justification eingeben und aber.
+[16:59:07] Gabriel Enea: Ein ein ein Nachteil ist.
+[16:59:11] Gabriel Enea: Man braucht man.
+[16:59:29] Gabriel Enea: Muss sich zweimal authentifizieren, also einmal zweimal Mfh, einmal für die Graph Authentifizierung und das zweite Mal für die Mfh nicht nein für die Rolle Aktivierung.
+[16:59:58] Lennart Brauns: Geben wir beim Connect nicht schon MFA an? Wir machen beim Connection MFA, Wir haben aktuell kein Conditional Access. Das MFA für die Rolle erfordert, wenn wir ein Connect bereits MFA gemacht haben, dann haben wir bereits ein MFA Claim im Token, dann sollte keine Rollenaktivierungen notwendig sein, dann sollte keine Mfh notwendig sein bei der Rollenaktivierung.
+[17:00:00] Gabriel Enea: Oh, oh OK das.
+[17:00:01] Gabriel Enea: OK.
+[17:00:03] Gabriel Enea: Schwester.
+[17:00:12] Lennart Brauns: Sollte sollte ich bin mir nicht nicht hundertprozentig sicher vom Verhalten jetzt wo du es sagst weil du hast es wahrscheinlich ausprobiert aber.
+[17:00:15] Lennart Brauns: Eigentlich würdest du das über Condition access steuern.
+[17:00:24] Gabriel Enea: Ja, in meinem ja genau in meinem Tenant. Ich habe ich MFA.
+[17:00:28] Gabriel Enea: Für die Rolle Aktivierung gesetzt?
+[17:00:37] Lennart Brauns: Ja, und bei uns sitzt auch Azure MFA. Aber in dem Moment, wo du bei connect NG Graph bereits MFA machst.
+[17:00:54] Lennart Brauns: Hast du den MFA Klemm im Token und dann erfüllst du die Anforderungen Azure MFA oder habt ihr bei der Rollenaktivierung N Authentication context gesetzt und dafür eine conditional Access Position?
+[17:01:05] Gabriel Enea: Ich, ich glaube vielleicht, mein Skript ist falsch, aber ich bekomme zweimal die die.
+[17:01:09] Gabriel Enea: Bestätigung aber ich, ich checke noch einmal noch.
+[17:01:13] Lennart Brauns: Mhm, Mhm, OK alles klar?
+[17:01:13] Gabriel Enea: Auf jeden Fall ja.
+[17:01:18] Gabriel Enea: OKOK.
+[17:01:21] Gabriel Enea: Genau.
+[17:01:29] Gabriel Enea: Also einmal authentisch wie einmal.
+[17:01:38] Gabriel Enea: Authentifizierung für covering Tenants einmal für Governance?
+[17:01:39] Lennart Brauns: Ja ja.
+[17:01:53] Gabriel Enea: Ja okay und die Setzungen sollten also bleiben, also nicht für die Government, die sollte die Sitzung bestehen.
+[17:01:58] Gabriel Enea: Und ja.
+[17:02:03] Gabriel Enea: Für einen neuen Governy Government ok.
+[17:02:10] Gabriel Enea: Ok dann wir lassen.
+[17:02:13] Gabriel Enea: Wir lassen dich frei, Lenas.
+[17:02:23] Lennart Brauns: Ich bin ich bin, ich bin auch für euch da, das ist auch wichtig, das ist mir eigentlich wichtiger als die anderen Dinge, die ich so mache gerade.
+[17:02:32] Gabriel Enea: Danke, danke, danke OK dann lass uns morgen aktualisieren.
+[17:02:46] Lennart Brauns: Mhm OKFY ich teste gleich nein, ich teste morgen, ich hab Grad auf die Uhr geguckt ich teste morgen das Update von ich hab eine neue Rolle hinzugefügt und teste das Update.
+[17:02:50] Lennart Brauns: Von den Governance Templates mit einer neuen Rolle?
+[17:02:53] Gabriel Enea: Ja OK.
+[17:02:53] Lennart Brauns: FII.
+[17:02:55] Gabriel Enea: Vielleicht ja ja.
+[17:03:04] Gabriel Enea: Wahrscheinlich solltest du auch die Entfernung der Rolle probieren und und so weiter.
+[17:03:08] Lennart Brauns: Das ja, das steht auch noch auf meiner Liste.
+[17:03:08] Gabriel Enea: Du ja.
+[17:03:11] Lennart Brauns: Aber babysteps.
+[17:03:24] Gabriel Enea: Ja, ja, ich habe versucht, alle dieses Szenarios zu testen, aber sag mir Bescheide eventuell etwas nicht funktioniert, wenn, wie du willst.
+[17:03:33] Gabriel Enea: Oder via tru? Wir braucht, es braucht OK, wunderbar danke.
+[17:03:34] Gabriel Enea: BBA sorry bis morgen.
+[17:03:37] Lennart Brauns: Bis morgen bye
