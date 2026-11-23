@@ -302,7 +302,7 @@ $params = @{
 
 ### Initial Handshake
 
-The initial handshake has three steps: the Member (governed tenant) sends a governance invitation to the Master (governing tenant), the Master answers with a governance request that carries a template, and the Member accepts it. `governanceRelationships\Invoke-GovernanceHandshake.ps1` automates the first step (phase 1: sign in to the Master once, verify the PIM role `Tenant Governance Administrator`, open one Member terminal per Member, verify the role there, send the invitation, and confirm it in the Master). Activate the role in the Entra admin center before starting: a role the script activates itself is missing from the already issued token, and the Windows broker returns that cached token again. The script then stops with instructions, or, with `-UseDeviceCode`, signs in once more by device code (a new token, bypassing the broker; not possible where Conditional Access blocks the device-code flow). See the Governance Relationships README. The request and the acceptance (phase 2) are not implemented yet.
+The initial handshake has three steps: the Member (governed tenant) sends a governance invitation to the Master (governing tenant), the Master answers with a governance request that carries a template, and the Member accepts it. `governanceRelationships\Invoke-GovernanceHandshake.ps1` automates the first step (phase 1) in one script, one terminal and one engine: it signs in to the Master and then to each Member in the browser, uses or activates the PIM role `Tenant Governance Administrator` (fallback: `Global Administrator`), lets the Member send the invitation (or reuses a valid one) and confirms it in the Master. Start it in `pwsh` (PowerShell 7.6), not in `powershell.exe`, and put the built `AzureApiEngine` module (provided by Lennart, not part of this repository) next to the script. The request and the acceptance (phase 2) are not implemented yet.
 
 ```powershell
 $params = @{
@@ -310,9 +310,14 @@ $params = @{
     ConfigurationPath   = ".\governanceRelationships\bankenit00003681e06.onmicrosoft.com\governanceRelationships.json"
 }
 
+# Preview: sign-ins and read-only calls only
 .\governanceRelationships\Invoke-GovernanceHandshake.ps1 @params -WhatIf
+
+# Run, then show the failed Members (if any)
+$results = .\governanceRelationships\Invoke-GovernanceHandshake.ps1 @params
+$results | Where-Object Status -eq 'Failed' | Format-List Member, Message
 ```
 
-Siehe auch: [Governance Relationships README.md](.\governanceRelationships\README.md)
+Siehe auch: [Governance Relationships README.md](.\governanceRelationships\README.md#anleitung-handshake-starten) (Anleitung mit Befehlen, Fällen, Ergebnissen und Meldungen)
 
 ### Handshake after update of Governance Templates

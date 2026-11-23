@@ -1,0 +1,24 @@
+{
+  "@context": "https://graph.microsoft.com/beta/$metadata#directory/tenantGovernance/governancePolicyTemplates/$entity",
+  "id": "0fb49fde-7acb-4fe8-b300-fc5e57bdbde1",
+  "displayName": "Bnk-Tier1-01",
+  "description": "",
+  "createdDateTime": "2026-11-20T12:50:17.8875294Z",
+  "lastModifiedDateTime": "2026-11-20T12:50:17.88753Z",
+  "version": "1",
+  "multiTenantApplicationsToProvision": [],
+  "delegatedAdministrationRoleAssignments": [
+    {
+      "groupDisplayName": "GDAP-Bnk-PIE-PowerPlatformAdministrator",
+      "roleTemplates": [
+        {
+          "id": "11648597-926c-4cf3-9c36-bcebb0ba8dcc",
+          "name": "Power Platform Administrator"
+        }
+      ],
+      "group": {
+        "id": "4e8fc3fa-b050-4008-a8f1-38e82c9a4aab"
+      }
+    }
+  ]
+}

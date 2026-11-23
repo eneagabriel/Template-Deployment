@@ -10,7 +10,149 @@ Das Skript `Invoke-GovernanceHandshake.ps1` automatisiert den ersten Schritt des
 3. Member              Request annehmen, Beziehung besteht     (Phase 2, nicht umgesetzt)
 ```
 
-**Stand:** Phase 1 ist implementiert und offline geprüft. Eine Live-Validierung steht noch aus. Phase 1 endet vor dem Erzeugen des Governance Requests; Request, Annahme, Abgleich der Beziehungen und Terminierung fehlen. Die Konfiguration `governanceRelationships\<Master>\governanceRelationships.json` wird nur gelesen (Liste der Member). Beziehungs-IDs werden nicht dauerhaft gespeichert, sondern bei Bedarf aus Microsoft Graph ermittelt; ob sie sich bei einer Aktualisierung ändern, ist noch nicht live verifiziert. Der Zustand liegt in Microsoft Graph.
+**Stand:** Phase 1 ist implementiert und offline geprüft. Live ausgeführt wurde sie mit einem Master und einem Member: Onboarding mit PIM-Aktivierung und zweiter Anmeldung je Tenant, danach ein Lauf mit bereits aktiven Rollen und wiederverwendeter Einladung sowie ein Lauf in einem frischen `pwsh`-Prozess (Exitcode 0). Nicht Teil dieser Läufe waren der Modus `reconciliation`, mehrere Member, `-ConfigurationPath`, `-WhatIf` und der Rückfall auf Global Administrator. Phase 1 endet vor dem Erzeugen des Governance Requests; Request, Annahme, Abgleich der Beziehungen und Terminierung fehlen. Die Konfiguration `governanceRelationships\<Master>\governanceRelationships.json` wird nur gelesen (Liste der Member). Beziehungs-IDs werden nicht dauerhaft gespeichert, sondern bei Bedarf aus Microsoft Graph ermittelt; ob sie sich bei einer Aktualisierung ändern, ist noch nicht live verifiziert. Der Zustand liegt in Microsoft Graph.
+
+### Anleitung: Handshake starten
+
+Diese Anleitung zeigt, welche Befehle eine Kollegin oder ein Kollege wo, in welcher Reihenfolge und in welchen Fällen ausführt. Das Skript ist der einzige Einstieg: ein Skript, ein Terminal, eine Engine. Es gibt kein zweites Fenster und keine Statusdateien; Tokens bleiben im Arbeitsspeicher. Die Cmdlets der AzureApiEngine (`Connect-AzureApiEngine`, `Invoke-AzureApiRequest` und weitere) ruft das Skript selbst auf; sie werden nicht von Hand ausgeführt.
+
+> **Hinweis zum Stand dieser README:** Dieser Abschnitt beschreibt den aktuellen Ablauf. Große Teile der Abschnitte ab [Voraussetzungen](#voraussetzungen) stammen noch vom früheren Ablauf mit `Connect-MgGraph` und einem zweiten Fenster je Member (u. a. PowerShell 7.2, `Microsoft.Graph.Authentication`, `-UseDeviceCode`, `-Diagnostic`, Member-Terminal, JSON-Laufzustand, `FreshTokenRequired`) und werden überarbeitet. Bei Abweichungen gelten dieser Abschnitt und `Get-Help .\governanceRelationships\Invoke-GovernanceHandshake.ps1 -Full`.
+
+#### Wo und womit
+
+| Anforderung | Warum |
+| --- | --- |
+| `pwsh` (PowerShell 7.6 oder neuer), **nicht** `powershell.exe`. Im Windows Terminal das Profil „PowerShell“ wählen, nicht „Windows PowerShell“. | Die AzureApiEngine ist für .NET 10 gebaut. Windows PowerShell 5.1 ist unter Windows die Standard-Shell; sie lehnt das Skript sofort mit `ScriptRequiresUnmatchedPSVersion` ab (`#requires`-Anweisung für PowerShell 7.6) und führt nichts aus. Version prüfen: `$PSVersionTable.PSVersion`. |
+| Ein Arbeitsplatz mit Browser | Jede Anmeldung öffnet den Systembrowser des Rechners, auf dem das Skript läuft. Eine unbeaufsichtigte Ausführung gibt es nicht. |
+| Der Repository-Root als aktueller Ordner | Die Beispiele verwenden `.\governanceRelationships\...`. Relative Pfade für `-ConfigurationPath` und `-LogPath` gelten ab dem aktuellen Ordner, der Standardordner des Moduls ab dem Skript. |
+| Je Tenant (Master und jeder Member) ein Konto mit **Tenant Governance Administrator** oder **Global Administrator**, aktiv oder in PIM berechtigt (`eligible`) | Das Skript wählt die Rolle in fester Reihenfolge selbst (zuerst Tenant Governance Administrator, aktiv vor berechtigt; dann Global Administrator, ebenfalls aktiv vor berechtigt) und aktiviert sie bei Bedarf über PIM. Global Administrator ist nur der Rückfall und wird mit einer Warnung protokolliert. |
+
+#### Einmal vorbereiten
+
+1. **Modul bereitstellen.** Das gebaute Modul der AzureApiEngine stellt Lennart bereit; das Skript baut und lädt nichts herunter. Der Ordner muss `AzureApiEngine.psd1`, `AzureApiEngine.dll`, `Microsoft.Identity.Client.dll` und `Microsoft.IdentityModel.Abstractions.dll` enthalten. Er liegt standardmäßig als `governanceRelationships\AzureApiEngine` neben dem Skript (anderer Ort: `-EngineModulePath`) und gehört **nicht** ins Repository.
+2. **Dateien freigeben.** Heruntergeladene Dateien vorher von der Internetmarkierung befreien:
+
+   ```powershell
+   Get-ChildItem .\governanceRelationships\AzureApiEngine -Recurse -File | Unblock-File
+   ```
+
+3. **Tenants prüfen.** Das Skript ändert davon nichts. Die Administratoreinwilligung hat Atruvia je Tenant vorab erteilt; fehlt ein Scope, stoppt das Skript mit Tenant, Konto und Scope. Im Master müssen Einladungen aktiviert sein (`canReceiveInvitations = true`, Standard: aus; nötig für Member im Modus `onboarding`).
+
+#### Befehle eines Laufs
+
+1. **Terminal öffnen, Version prüfen, in den Repository-Root wechseln.** Immer; in `pwsh`, nicht in `powershell.exe`.
+
+   ```powershell
+   $PSVersionTable.PSVersion        # 7.6 oder neuer
+   Set-Location '<Pfad zum Repository>'
+   ```
+
+2. **Hilfe lesen.** Beim ersten Mal. Die Hilfe ist die maßgebliche Beschreibung von Parametern, Rollenreihenfolge, Anmeldungen und Grenzen.
+
+   ```powershell
+   Get-Help .\governanceRelationships\Invoke-GovernanceHandshake.ps1 -Full
+   ```
+
+3. **Parameter festlegen.** Ein Satz Parameter für Vorschau und Lauf, damit der Lauf mit genau den Werten der Vorschau startet. Tenants als FQDN oder Tenant-GUID.
+
+   ```powershell
+   $params = @{
+       GoverningTenantFqdn = 'master001.onmicrosoft.com'
+       GovernedTenantFqdn  = 'member001.onmicrosoft.com'
+   }
+   ```
+
+4. **Vorschau.** Empfohlen vor dem ersten Lauf und vor jedem größeren Stapel. Es erfolgen nur Anmeldungen und lesende Aufrufe: keine Rollenaktivierung, keine Einladung. `Planned` heißt: Hier würde das Skript schreiben. Eine nur berechtigte (`eligible`) Rolle bleibt unaktiviert; ist das die Master-Rolle, sind alle Member `Planned`, ohne Aussage zum Modus, und kein Member wird angemeldet. Für eine aussagekräftige Vorschau die Rolle vorher im Entra Admin Center aktivieren.
+
+   ```powershell
+   .\governanceRelationships\Invoke-GovernanceHandshake.ps1 @params -WhatIf
+   ```
+
+5. **Lauf.** Das Skript meldet zuerst am Master an, danach nacheinander an jedem Member (siehe [Anmeldungen im Lauf](#anmeldungen-im-lauf)). `$results` behält die Ergebnisobjekte; die Fortschrittsmeldungen erscheinen trotzdem in der Konsole.
+
+   ```powershell
+   $results = .\governanceRelationships\Invoke-GovernanceHandshake.ps1 @params
+   ```
+
+6. **Ergebnis prüfen.** Die Standardansicht zeigt nur Member, Status, InvitationId und Duration; die Meldung eines fehlgeschlagenen Members steht in `Message`.
+
+   ```powershell
+   $results | Format-Table Member, Status, Mode, RoleUsed, RoleActivated, InvitationId, Duration
+   $results | Where-Object Status -eq 'Failed' | Format-List Member, Message
+   ```
+
+**Alternative zu 5 und 6: frischer Prozess mit Exitcode.** Wenn der Exitcode gebraucht wird und nach einem Austausch des Moduls (.NET gibt eine geladene `AzureApiEngine.dll` erst mit dem Prozess frei):
+
+```powershell
+pwsh -NoProfile -File .\governanceRelationships\Invoke-GovernanceHandshake.ps1 -GoverningTenantFqdn 'master001.onmicrosoft.com' -GovernedTenantFqdn 'member001.onmicrosoft.com'
+$LASTEXITCODE                      # 0: kein Member Failed; 1: mindestens ein Member Failed oder Fehler im Master
+```
+
+In einer laufenden Sitzung ist `$LASTEXITCODE` nach einem normalen Ende nicht verlässlich (es behält den Wert eines früheren Befehls); dort entscheidet `Status` in `$results`.
+
+#### Fälle und Varianten
+
+Jede Zeile ergänzt oder ersetzt Einträge in `$params` (Schritt 3):
+
+| Fall | Ergänzung | Warum |
+| --- | --- | --- |
+| Mehrere Member | `GovernedTenantFqdn = 'member001.onmicrosoft.com', 'member002.onmicrosoft.com'` | Master-Anmeldung und Master-Rolle gelten für den ganzen Lauf; je Member folgt eine eigene Anmeldung. Höchstens 20 Member je Lauf; mehr auf mehrere Läufe aufteilen. |
+| Alle Member der Konfiguration | `ConfigurationPath = '.\governanceRelationships\<Master>\governanceRelationships.json'` statt `GovernedTenantFqdn` | Die Member sind alle `tenantPrimaryDomain`-Einträge der Gruppen `tenantGroup*` (ohne Doppelte). `governanceTenantPrimaryDomain` in der Datei muss zu `GoverningTenantFqdn` passen. Zuerst mit `-WhatIf`. |
+| Einzelne Member der Konfiguration | `ConfigurationPath` zusammen mit `GovernedTenantFqdn` | `GovernedTenantFqdn` wählt dann aus der Konfiguration aus; die Member müssen dort stehen. Praktisch, um nur fehlgeschlagene Member zu wiederholen. |
+| Protokolldatei | `LogPath = "$env:USERPROFILE\Documents\handshake.log"` | Nachweis und Fehlersuche. Das Verzeichnis muss existieren; die Datei wird fortgeschrieben (UTC) und enthält Tenant-FQDNs, Tenant-IDs, Einladungs-IDs, Konten und gegebenenfalls Ticketangaben, nie Tokens. Auch unter `-WhatIf` wird geschrieben. |
+| PIM verlangt Angaben | `RoleActivationJustification`, `RoleActivationTicketNumber`, `RoleActivationTicketSystem` | Nur nötig, wenn die PIM-Richtlinie eines Tenants Begründung oder Ticket verlangt; die Fehlermeldung nennt die Regel. Wirkt nur, wenn das Skript eine Rolle aktiviert. |
+| Rolle länger aktiv | `RoleActivationDurationMinutes = 120` (30 bis 1440, Standard 60) | Bei vielen Membern, damit Rolle und Token den ganzen Lauf überdauern. Die Dauer muss die `ExpirationRule` des Tenants erlauben. Je Tenant müssen nach Anmeldung und Rolle mindestens 15 Minuten bleiben. |
+| Modul an anderer Stelle | `EngineModulePath = 'C:\Tools\AzureApiEngine'` (Ordner oder `.psd1`) | Wenn der Modulordner nicht neben dem Skript liegt. |
+| Längere Wartezeit | `TimeoutMinutes = 20` (1 bis 240, Standard 10) | Wartezeit je Wartevorgang, etwa bis die Einladung im Master sichtbar ist. Der Wert verlängert keine Token und wird nicht durch deren Restlaufzeit begrenzt. |
+
+#### Anmeldungen im Lauf
+
+Das Skript gibt kein Konto vor. Im Browser das Konto des jeweils genannten Tenants wählen und die Anmeldung vollständig abschließen (MFA); das Fenster kann hinter anderen Fenstern liegen. Danach zeigt die Konsole `Signed in as <Konto> in <Tenant-ID>`. Ein falscher Tenant stoppt diesen Tenant vor dem ersten Graph-Aufruf (Master: Abbruch des Laufs, Member: `Failed`).
+
+Die Reihenfolge ist: Master, dann Member 1, Member 2 und so weiter. Je Tenant gilt:
+
+| Ausgangslage | Anmeldungen | Ablauf |
+| --- | --- | --- |
+| Die Rolle ist schon aktiv und im Token | 1 | Anmelden, die Rolle wird verwendet. |
+| Die Rolle ist nur berechtigt (`eligible`) | 2 | Anmelden, das Skript aktiviert die Rolle über PIM, danach **noch einmal mit demselben Konto** anmelden, weil das Token die Rolle erst dann im Claim `wids` enthält. |
+
+Beispiel: Ein Master und ein Member, beide nur berechtigt: 4 Anmeldungen. Wer die Rolle vorher im Entra Admin Center aktiviert, braucht in der Regel je Tenant nur eine. Ein anderes Konto, ein anderer Tenant oder eine auch danach fehlende Rolle stoppt den Tenant (`Failed`).
+
+#### Ergebnis lesen
+
+| Status | Bedeutung | Nächster Schritt |
+| --- | --- | --- |
+| `Invited` | Die Einladung des Members ist im Master bestätigt. `InvitationReused` zeigt, ob eine vorhandene gültige Einladung wiederverwendet wurde. | Phase 2 (Request des Masters, Annahme durch den Member) ist nicht umgesetzt; der Handshake ist damit noch nicht abgeschlossen. |
+| `Ready` | Modus `reconciliation`: Zwischen Master und Member besteht schon eine aktive Beziehung. Anmeldung und Rolle sind bestätigt, eine Einladung ist nicht nötig. | Keiner. |
+| `Planned` | Nur mit `-WhatIf`: Hier würde das Skript schreiben (Rolle aktivieren oder Einladung senden). | Lauf ohne `-WhatIf`. |
+| `Failed` | Fehler bei genau diesem Member; die übrigen Member laufen weiter. Die Meldung steht in der Konsole (`Fehlgeschlagen: …`) und in `Message`. | Ursache beheben und den Member erneut starten. |
+
+Der Modus (`Mode`) ergibt sich aus dem Master: Besteht mindestens eine aktive Beziehung zum Member, ist es `reconciliation`, sonst `onboarding`. Ein Fehler beim Master (Tenant-ID, Anmeldung, Rolle, Einladungseinstellung) beendet den Lauf mit einer Fehlermeldung, bevor ein Member bearbeitet wird.
+
+#### Erneut starten
+
+Ein erneuter Lauf ist gefahrlos, auch nach einem Abbruch (Strg+C, geschlossenes Browserfenster): Es bleibt kein lokaler Zustand zurück. Eine gültige Einladung wird wiederverwendet, eine aktive Rolle verwendet, ein Member mit aktiver Beziehung ist `Ready`. Fehlgeschlagene Member lassen sich allein wiederholen, indem `GovernedTenantFqdn` nur diese Member nennt.
+
+#### Häufige Meldungen
+
+| Meldung (Auszug) | Ursache | Maßnahme |
+| --- | --- | --- |
+| `ScriptRequiresUnmatchedPSVersion`, „… #requires-Anweisung für Windows PowerShell 7.6 …“ | In `powershell.exe` (Windows PowerShell 5.1) gestartet. | `pwsh` starten. |
+| „Der Pfad … des Engine-Moduls existiert nicht“ oder Hinweis auf eine fehlende Datei | Der Modulordner fehlt oder ist unvollständig. | Modulordner von Lennart nach `governanceRelationships\AzureApiEngine` legen oder `-EngineModulePath` angeben; `Unblock-File` ausführen. Die Meldung nennt die benötigten Dateien. |
+| „Das Konto … besitzt … weder eine aktive noch eine in PIM aktivierbare Zuweisung …“ | Das im Browser gewählte Konto hat in diesem Tenant keine der beiden Rollen. | Im Browser das richtige Konto wählen oder die Rolle zuweisen lassen. |
+| „Das gehaltene Token … enthält die Rolle … nicht (Claim wids). Zweite Anmeldung …“ | Erwartet nach einer Aktivierung durch das Skript. | Im Browser mit **demselben** Konto erneut anmelden. Endet der Tenant danach als `Failed`, den Lauf wiederholen: Die Rolle ist dann schon aktiv. |
+| PIM-Aktivierung abgelehnt (`ExpirationRule`, `MfaRule`, `TicketingRule`, `JustificationRule`) oder „… erfordert eine Genehmigung …“ | Die PIM-Richtlinie des Tenants stellt Bedingungen. | `ExpirationRule`: `-RoleActivationDurationMinutes` verringern. `TicketingRule` und `JustificationRule`: Ticket beziehungsweise Begründung per Parameter angeben (siehe Fälle). `MfaRule` oder Authentifizierungskontext: im Browser mit MFA anmelden oder die Rolle vorher im Entra Admin Center aktivieren. Genehmigungspflicht: die Freigabe abwarten. Danach erneut starten. |
+| „Im Master sind Einladungen deaktiviert (canReceiveInvitations = false) …“ | Die Einstellung im Master ist aus (Standard). | Im Master aktivieren; das Skript ändert sie nicht. Dann erneut starten. |
+| „Die Restlaufzeit für den Master/Member … beträgt nur N Minuten …“ | Token oder Rolle laufen in weniger als 15 Minuten ab; Tokens werden nicht erneuert. | Neuen Lauf starten, bei Bedarf mit längerer `-RoleActivationDurationMinutes`. Betrifft es das Master-Token, sind alle noch offenen Member betroffen. |
+| „Der Schutzschalter (Circuit Breaker) der AzureApiEngine … geöffnet …“ | Mehrere HTTP-Fehler hintereinander in diesem Tenant. | Ursache der vorangegangenen Fehler beheben (meist Rolle oder Berechtigung) und den Member neu starten. Es gibt keine automatische Wiederholung. |
+
+#### Grenzen im Betrieb
+
+- Phase 2 (Request, Annahme, Abgleich, Terminierung) ist nicht umgesetzt; `Invited` ist daher nicht das Ende des Handshakes.
+- Höchstens 20 Member je Lauf; mehr stoppt vor jeder Anmeldung mit der Aufforderung, auf mehrere Läufe aufzuteilen.
+- Wiederholt werden nur HTTP 429, „Group … does not exist“, HTTP 404 beim Lesen von Einladungen und Requests (Propagation) und einmalig HTTP 403 nach einer Rollenaktivierung (Wartezeit 4, 8, 16, danach 30 Sekunden; höchstens 7 Versuche). **HTTP 502, 503 und 504 werden nicht wiederholt**, `Retry-After` wird nicht ausgewertet. Der betroffene Member ist `Failed` und wird in einem neuen Lauf wiederholt.
+- Eine aktivierte Rolle wird am Ende nicht deaktiviert; sie läuft nach der gewählten Dauer von selbst ab.
+- Es wird nichts auf die Festplatte geschrieben, außer der optionalen Logdatei (`-LogPath`).
 
 ### Voraussetzungen
 
