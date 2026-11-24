@@ -1,16 +1,16 @@
 # Governance Relationships
 
-## Automatisierter Governance-Handshake (Phase 1)
+## Automatisierter Governance-Handshake (Phase 1 und 2)
 
-Das Skript `Invoke-GovernanceHandshake.ps1` automatisiert den ersten Schritt des Handshakes zwischen dem **Master** (Governing Tenant) und einem **Member** (Governed Tenant). Alle Begriffe und Aufrufe stehen in der Hilfe des Skripts (`Get-Help .\governanceRelationships\Invoke-GovernanceHandshake.ps1 -Full`).
+Das Skript `Invoke-GovernanceHandshake.ps1` automatisiert den Handshake zwischen dem **Master** (Governing Tenant) und einem **Member** (Governed Tenant). Alle Begriffe und Aufrufe stehen in der Hilfe des Skripts (`Get-Help .\governanceRelationships\Invoke-GovernanceHandshake.ps1 -Full`).
 
 ```text
 1. Member  -> Master   Governance-Einladung senden            (Phase 1, implementiert und offline geprüft)
-2. Master  -> Member   Governance Request mit Template senden  (Phase 2, nicht umgesetzt)
-3. Member              Request annehmen, Beziehung besteht     (Phase 2, nicht umgesetzt)
+2. Master  -> Member   Governance Request mit Template senden  (Phase 2, mit -ConfigurationPath, offline geprüft)
+3. Member              Request annehmen, Beziehung besteht     (Phase 2, mit -ConfigurationPath, offline geprüft)
 ```
 
-**Stand:** Phase 1 ist implementiert und offline geprüft. Live ausgeführt wurde sie mit einem Master und einem Member: Onboarding mit PIM-Aktivierung und zweiter Anmeldung je Tenant, danach ein Lauf mit bereits aktiven Rollen und wiederverwendeter Einladung sowie ein Lauf in einem frischen `pwsh`-Prozess (Exitcode 0). Nicht Teil dieser Läufe waren der Modus `reconciliation`, mehrere Member, `-ConfigurationPath`, `-WhatIf` und der Rückfall auf Global Administrator. Phase 1 endet vor dem Erzeugen des Governance Requests; Request, Annahme, Abgleich der Beziehungen und Terminierung fehlen. Die Konfiguration `governanceRelationships\<Master>\governanceRelationships.json` wird nur gelesen (Liste der Member). Beziehungs-IDs werden nicht dauerhaft gespeichert, sondern bei Bedarf aus Microsoft Graph ermittelt; ob sie sich bei einer Aktualisierung ändern, ist noch nicht live verifiziert. Der Zustand liegt in Microsoft Graph.
+**Stand:** Phase 1 ist implementiert und offline geprüft. Live ausgeführt wurde sie mit einem Master und einem Member: Onboarding mit PIM-Aktivierung und zweiter Anmeldung je Tenant, danach ein Lauf mit bereits aktiven Rollen und wiederverwendeter Einladung sowie ein Lauf in einem frischen `pwsh`-Prozess (Exitcode 0). Nicht Teil dieser Läufe waren der Modus `reconciliation`, mehrere Member, `-ConfigurationPath`, `-WhatIf` und der Rückfall auf Global Administrator. **Phase 2 ist implementiert und nur offline mit Stubs geprüft, noch nicht live:** Mit `-ConfigurationPath` ermittelt das Skript die Templates der Tenant-Gruppe jedes Members, gleicht sie mit den aktiven Beziehungen und offenen Requests ab, legt im Master für fehlende und veraltete Templates je einen Request an, nimmt ihn im Member an und prüft, dass die Beziehung aktiv ist (siehe [Abgleich, Request und Annahme](#abgleich-request-und-annahme-phase-2)). Verwaiste und leere Beziehungen werden nur gemeldet; **Terminierung ist nicht umgesetzt.** Die Konfiguration `governanceRelationships\<Master>\governanceRelationships.json` wird nur gelesen (Liste der Member und die Tenant-Gruppe je Member). Beziehungs-IDs werden nicht dauerhaft gespeichert, sondern bei Bedarf aus Microsoft Graph ermittelt; ob sie sich bei einer Aktualisierung ändern, ist noch nicht live verifiziert. Der Zustand liegt in Microsoft Graph.
 
 ### Anleitung: Handshake starten
 
@@ -62,22 +62,24 @@ Diese Anleitung zeigt, welche Befehle eine Kollegin oder ein Kollege wo, in welc
    }
    ```
 
-4. **Vorschau.** Empfohlen vor dem ersten Lauf und vor jedem größeren Stapel. Es erfolgen nur Anmeldungen und lesende Aufrufe: keine Rollenaktivierung, keine Einladung. `Planned` heißt: Hier würde das Skript schreiben. Eine nur berechtigte (`eligible`) Rolle bleibt unaktiviert; ist das die Master-Rolle, sind alle Member `Planned`, ohne Aussage zum Modus, und kein Member wird angemeldet. Für eine aussagekräftige Vorschau die Rolle vorher im Entra Admin Center aktivieren.
+4. **Vorschau.** Empfohlen vor dem ersten Lauf und vor jedem größeren Stapel. Es erfolgen nur Anmeldungen und lesende Aufrufe: keine Rollenaktivierung, keine Einladung, keine Requests. `Planned` heißt: Hier würde das Skript schreiben. Mit `ConfigurationPath` nennt das Log je Member, welche Requests gesendet würden. Eine nur berechtigte (`eligible`) Rolle bleibt unaktiviert; ist das die Master-Rolle, sind alle Member `Planned`, ohne Aussage zum Modus, und kein Member wird angemeldet. Für eine aussagekräftige Vorschau die Rolle vorher im Entra Admin Center aktivieren.
 
    ```powershell
    .\governanceRelationships\Invoke-GovernanceHandshake.ps1 @params -WhatIf
    ```
 
-5. **Lauf.** Das Skript meldet zuerst am Master an, danach nacheinander an jedem Member (siehe [Anmeldungen im Lauf](#anmeldungen-im-lauf)). `$results` behält die Ergebnisobjekte; die Fortschrittsmeldungen erscheinen trotzdem in der Konsole.
+5. **Lauf.** Das Skript meldet zuerst am Master an, danach nacheinander an jedem Member (siehe [Anmeldungen im Lauf](#anmeldungen-im-lauf)). `$results` behält die Ergebnisobjekte; die Fortschrittsmeldungen erscheinen trotzdem in der Konsole. Mit `ConfigurationPath` (Phase 2) fragt das Skript vor **jeder Annahme eines Requests** nach; `-Confirm:$false` unterdrückt diese Rückfrage.
 
    ```powershell
    $results = .\governanceRelationships\Invoke-GovernanceHandshake.ps1 @params
+   $results = .\governanceRelationships\Invoke-GovernanceHandshake.ps1 @params -Confirm:$false   # ohne Rückfrage je Request
    ```
 
-6. **Ergebnis prüfen.** Die Standardansicht zeigt nur Member, Status, InvitationId und Duration; die Meldung eines fehlgeschlagenen Members steht in `Message`.
+6. **Ergebnis prüfen.** Die Standardansicht zeigt nur Member, Status, InvitationId und Duration; die Meldung eines fehlgeschlagenen Members steht in `Message`, die Zählwerte von Phase 2 stehen in `Created`, `Renewed`, `Current`, `Pending`, `Orphans` und `Empty`.
 
    ```powershell
    $results | Format-Table Member, Status, Mode, RoleUsed, RoleActivated, InvitationId, Duration
+   $results | Format-Table Member, Status, Created, Renewed, Current, Pending, Orphans, Empty
    $results | Where-Object Status -eq 'Failed' | Format-List Member, Message
    ```
 
@@ -97,13 +99,14 @@ Jede Zeile ergänzt oder ersetzt Einträge in `$params` (Schritt 3):
 | Fall | Ergänzung | Warum |
 | --- | --- | --- |
 | Mehrere Member | `GovernedTenantFqdn = 'member001.onmicrosoft.com', 'member002.onmicrosoft.com'` | Master-Anmeldung und Master-Rolle gelten für den ganzen Lauf; je Member folgt eine eigene Anmeldung. Höchstens 20 Member je Lauf; mehr auf mehrere Läufe aufteilen. |
-| Alle Member der Konfiguration | `ConfigurationPath = '.\governanceRelationships\<Master>\governanceRelationships.json'` statt `GovernedTenantFqdn` | Die Member sind alle `tenantPrimaryDomain`-Einträge der Gruppen `tenantGroup*` (ohne Doppelte). `governanceTenantPrimaryDomain` in der Datei muss zu `GoverningTenantFqdn` passen. Zuerst mit `-WhatIf`. |
-| Einzelne Member der Konfiguration | `ConfigurationPath` zusammen mit `GovernedTenantFqdn` | `GovernedTenantFqdn` wählt dann aus der Konfiguration aus; die Member müssen dort stehen. Praktisch, um nur fehlgeschlagene Member zu wiederholen. |
+| Alle Member der Konfiguration | `ConfigurationPath = '.\governanceRelationships\<Master>\governanceRelationships.json'` statt `GovernedTenantFqdn` | Die Member sind alle `tenantPrimaryDomain`-Einträge der Gruppen `tenantGroup*` (ohne Doppelte). `governanceTenantPrimaryDomain` in der Datei muss zu `GoverningTenantFqdn` passen. Mit `ConfigurationPath` läuft außerdem Phase 2: [Template-Ermittlung](#template-ermittlung-phase-2-nur-lesend) und [Abgleich, Request und Annahme](#abgleich-request-und-annahme-phase-2). Zuerst mit `-WhatIf`. |
+| Einzelne Member der Konfiguration | `ConfigurationPath` zusammen mit `GovernedTenantFqdn` | `GovernedTenantFqdn` wählt dann aus der Konfiguration aus; die Member müssen dort stehen. Praktisch, um nur fehlgeschlagene Member zu wiederholen. Ohne `ConfigurationPath` entfällt Phase 2 (das Log nennt den Grund). |
+| Ohne Rückfrage je Request | `-Confirm:$false` beim Aufruf (kein Eintrag in `$params`) | Jede Annahme eines Requests fragt nach (`ConfirmImpact High`); mit `-Confirm:$false` entfällt die Rückfrage, zum Beispiel für den Lauf nach einer geprüften Vorschau. |
 | Protokolldatei | `LogPath = "$env:USERPROFILE\Documents\handshake.log"` | Nachweis und Fehlersuche. Das Verzeichnis muss existieren; die Datei wird fortgeschrieben (UTC) und enthält Tenant-FQDNs, Tenant-IDs, Einladungs-IDs, Konten und gegebenenfalls Ticketangaben, nie Tokens. Auch unter `-WhatIf` wird geschrieben. |
 | PIM verlangt Angaben | `RoleActivationJustification`, `RoleActivationTicketNumber`, `RoleActivationTicketSystem` | Nur nötig, wenn die PIM-Richtlinie eines Tenants Begründung oder Ticket verlangt; die Fehlermeldung nennt die Regel. Wirkt nur, wenn das Skript eine Rolle aktiviert. |
 | Rolle länger aktiv | `RoleActivationDurationMinutes = 120` (30 bis 1440, Standard 60) | Bei vielen Membern, damit Rolle und Token den ganzen Lauf überdauern. Die Dauer muss die `ExpirationRule` des Tenants erlauben. Je Tenant müssen nach Anmeldung und Rolle mindestens 15 Minuten bleiben. |
 | Modul an anderer Stelle | `EngineModulePath = 'C:\Tools\AzureApiEngine'` (Ordner oder `.psd1`) | Wenn der Modulordner nicht neben dem Skript liegt. |
-| Längere Wartezeit | `TimeoutMinutes = 20` (1 bis 240, Standard 10) | Wartezeit je Wartevorgang, etwa bis die Einladung im Master sichtbar ist. Der Wert verlängert keine Token und wird nicht durch deren Restlaufzeit begrenzt. |
+| Längere Wartezeit | `TimeoutMinutes = 20` (1 bis 240, Standard 10) | Wartezeit je Wartevorgang, etwa bis die Einladung im Master sichtbar ist, in Phase 2 bis die angelegten Requests im Member sichtbar und die Beziehungen im Master aktiv sind. Der Wert verlängert keine Token und wird nicht durch deren Restlaufzeit begrenzt. |
 
 #### Anmeldungen im Lauf
 
@@ -122,16 +125,89 @@ Beispiel: Ein Master und ein Member, beide nur berechtigt: 4 Anmeldungen. Wer di
 
 | Status | Bedeutung | Nächster Schritt |
 | --- | --- | --- |
-| `Invited` | Die Einladung des Members ist im Master bestätigt. `InvitationReused` zeigt, ob eine vorhandene gültige Einladung wiederverwendet wurde. | Phase 2 (Request des Masters, Annahme durch den Member) ist nicht umgesetzt; der Handshake ist damit noch nicht abgeschlossen. |
-| `Ready` | Modus `reconciliation`: Zwischen Master und Member besteht schon eine aktive Beziehung. Anmeldung und Rolle sind bestätigt, eine Einladung ist nicht nötig. | Keiner. |
-| `Planned` | Nur mit `-WhatIf`: Hier würde das Skript schreiben (Rolle aktivieren oder Einladung senden). | Lauf ohne `-WhatIf`. |
-| `Failed` | Fehler bei genau diesem Member; die übrigen Member laufen weiter. Die Meldung steht in der Konsole (`Fehlgeschlagen: …`) und in `Message`. | Ursache beheben und den Member erneut starten. |
+| `Invited` | Die Einladung des Members ist im Master bestätigt, Phase 2 lief nicht (kein `ConfigurationPath`). `InvitationReused` zeigt, ob eine vorhandene gültige Einladung wiederverwendet wurde. | Lauf mit `ConfigurationPath`: Erst Phase 2 (Request des Masters, Annahme durch den Member) schließt den Handshake ab. |
+| `Ready` | Mit `ConfigurationPath`: Alle verwalteten Templates des Members sind hergestellt und im Master geprüft (aktive Beziehung mit der erwarteten Version); oder es gab nichts zu senden. Ohne `ConfigurationPath` (Modus `reconciliation`): Zwischen Master und Member besteht schon eine aktive Beziehung, Anmeldung und Rolle sind bestätigt. | Keiner. |
+| `Planned` | Nur mit `-WhatIf`: Hier würde das Skript schreiben (Rolle aktivieren, Einladung oder Requests senden). | Lauf ohne `-WhatIf`. |
+| `Failed` | Fehler bei genau diesem Member; die übrigen Member laufen weiter. Die Meldung steht in der Konsole (`Fehlgeschlagen: …`) und in `Message`. Bei Phase 2 heißt `Failed` auch: Mindestens ein Template ist nicht hergestellt (offener Request, abgelehnte Rückfrage, Zeitüberschreitung). | Ursache beheben und den Member erneut starten. |
 
-Der Modus (`Mode`) ergibt sich aus dem Master: Besteht mindestens eine aktive Beziehung zum Member, ist es `reconciliation`, sonst `onboarding`. Ein Fehler beim Master (Tenant-ID, Anmeldung, Rolle, Einladungseinstellung) beendet den Lauf mit einer Fehlermeldung, bevor ein Member bearbeitet wird.
+Der Modus (`Mode`) ergibt sich aus dem Master: Besteht mindestens eine aktive Beziehung zum Member, ist es `reconciliation`, sonst `onboarding`. Ein Fehler beim Master (Tenant-ID, Anmeldung, Rolle, Einladungseinstellung) beendet den Lauf mit einer Fehlermeldung, bevor ein Member bearbeitet wird. Mit `ConfigurationPath` enthält jedes Ergebnis außerdem `Templates` und `TemplateCount` (siehe [Template-Ermittlung](#template-ermittlung-phase-2-nur-lesend)) und die Zählwerte von Phase 2:
+
+| Eigenschaft | Bedeutung |
+| --- | --- |
+| `Created` | Neu angelegte Beziehungen (Template war `Missing`), erst gezählt, wenn die Beziehung im Master aktiv ist. |
+| `Renewed` | Erneuerte Beziehungen (Template war `Stale`), ebenfalls erst nach der Prüfung. |
+| `Current` | Aktuelle Beziehungen sowie Templates, für die Microsoft Graph den Request ablehnt, weil schon eine aktive Beziehung besteht. |
+| `Pending` | Offene Requests: ein Request, der schon vor dem Lauf bestand, oder ein angelegter Request, der nicht angenommen wurde. |
+| `Orphans` | Gemeldete Beziehungen ohne Template im Master. |
+| `Empty` | Gemeldete Beziehungen, deren Template weder Rollenzuweisungen noch Anwendungen hat. |
+
+Ohne Phase 2 sind alle sechs Werte 0.
+
+#### Template-Ermittlung (Phase 2, nur lesend)
+
+Mit `ConfigurationPath` findet und meldet das Skript vor der ersten Member-Anmeldung die Templates der Tenant-Gruppe jedes Members. Es sendet dabei nichts: keine Requests, keine Annahme, keine Terminierung. Ohne `ConfigurationPath` ist die Gruppe eines Members nicht bestimmbar; der Schritt entfällt dann, das Log nennt den Grund, und die Member laufen wie bisher (`Templates` leer, `TemplateCount` 0).
+
+| Gruppe in der Konfiguration | Template-Präfix |
+| --- | --- |
+| `tenantGroupBank` | `Bnk` |
+| `tenantGroupInhouse` | `Atr` |
+| `tenantGroupResource` | `Rss` |
+
+- **Gruppe je Member:** Ein Member gehört genau einer Gruppe an (Atruvia stellt das sicher). Er wird über `tenantPrimaryDomain` (ohne Beachtung der Groß-/Kleinschreibung) oder, wenn der Eintrag eine `tenantId` trägt, über die Tenant-ID gefunden. Steht er in mehreren oder in keiner Gruppe, ist er `Failed`; die Gruppe wird nie geraten. Passt `governanceTenantPrimaryDomain` nicht zu `GoverningTenantFqdn`, endet der Lauf vor jeder Anmeldung.
+- **Templates:** Sie kommen immer aus Microsoft Graph (`GET /directory/tenantGovernance/governancePolicyTemplates`, v1.0, alle Seiten), nie aus dem Ordner `governanceTemplates`. Verwaltet sind Templates mit dem Namen `<Präfix>-Tier<n>-<nn>` (ohne Beachtung der Groß-/Kleinschreibung), z. B. `Bnk-Tier0-01`. Das Template `default` wird nie verwaltet. Ein Name, der mit dem Präfix beginnt, aber nicht zum Muster passt (z. B. `Bnk-Tier-Test` oder der Altname `Bnk-Tier0-Global`), wird mit der Warnung `Nicht verwaltet` protokolliert und übergangen. Templates anderer Gruppen werden nur gezählt.
+- **Ausgabe je Member:** eine Tabelle (`Member`, `Group`, `Prefix`, `Template`, `Version`, `Tier`, `Assignments`, `Applications`), nach Tier und danach nach Teil sortiert, und die Zählung (verwaltet, ignoriert aus anderen Gruppen, nicht verwaltet mit Präfix, `default` übersprungen). `Assignments` und `Applications` zählen die Einträge von `delegatedAdministrationRoleAssignments` (Rollenzuweisungen) und `multiTenantApplicationsToProvision`. Dieselben Zeilen stehen in der Logdatei.
+- **Ergebnis:** `Templates` (je Template `Id`, `DisplayName`, `Version` als ganze Zahl, `Tier`, `Part`, `RoleCount`, `ApplicationCount`) und `TemplateCount` am Ergebnisobjekt des Members.
+- **Reihenfolge und Umfang:** nach der Master-Phase und der Modusbestimmung, vor der Anmeldung des ersten Members; für `onboarding` und `reconciliation` gleich; mit `-WhatIf` genauso, weil der Schritt nur liest. Ist unter `-WhatIf` die Master-Rolle nur berechtigt, sind die Templates nicht lesbar; geprüft wird dann nur die Gruppe je Member. Ein Lesefehler im Master beendet den Lauf wie jeder andere Master-Fehler vor dem ersten Member. Ein Member mit Fehler wird nie angemeldet.
+
+| Meldung (`Message`, Status `Failed`) | Ursache | Maßnahme |
+| --- | --- | --- |
+| „Der Member … steht in mehreren Tenant-Gruppen (…)“ | Der Member steht in mehr als einer Gruppe der Konfiguration. | Konfiguration korrigieren; ein Member gehört genau einer Gruppe an. |
+| „Der Member … steht in keiner Tenant-Gruppe (…)“ | Der Member fehlt in `tenantGroupBank`, `tenantGroupInhouse` und `tenantGroupResource`. | Eintrag in der Konfiguration ergänzen. |
+| „Für die Tenant-Gruppe … (Präfix …) wurden keine Templates gefunden. Zuerst New-GovernancePolicyTemplate.ps1 ausführen.“ | Im Master gibt es kein Template `<Präfix>-Tier<n>-<nn>`. Die Zählung im Log zeigt, ob es nur Altnamen oder Templates anderer Gruppen gibt. | `New-GovernancePolicyTemplate.ps1` mit `-TenantGroup <Präfix>` ausführen (siehe [governanceTemplates](../governanceTemplates/README.md)). |
+
+#### Abgleich, Request und Annahme (Phase 2)
+
+Mit `ConfigurationPath` durchläuft jeder Member nach Phase 1 in seiner **offenen Sitzung**, ohne zweite Anmeldung, in beiden Modi (bei `onboarding` nach der bestätigten Einladung) diese Schritte. Grundlage sind die [ermittelten Templates](#template-ermittlung-phase-2-nur-lesend) seiner Tenant-Gruppe.
+
+1. **Lesen (Master).** Die aktiven Beziehungen des Members (`status = active`; das Template `default` und Beziehungen mit `createdType = addOnTenant` zählen nie) und seine offenen Requests (`status = pending`, nicht abgelaufen).
+2. **Abgleich.** Je verwaltetem Template (`policySnapshot.policyId` gleich Template-ID):
+
+   | Klasse | Bedeutung | Aktion |
+   | --- | --- | --- |
+   | `Missing` | Es gibt keine aktive Beziehung zum Template. | Request anlegen. |
+   | `Stale` | Es besteht eine aktive Beziehung, aber keine mit der Version des Templates. Die Versionen werden als Zahlen verglichen (`10` ist neuer als `9`); ist eine nicht lesbar, gilt die Beziehung als `Stale`. | Neuen Request anlegen. |
+   | `Current` | Eine aktive Beziehung mit der Version des Templates besteht. | Keine. |
+   | `PendingRequest` | Für ein Template, das sonst `Missing` oder `Stale` wäre, liegt schon ein offener Request vor. | Keinen weiteren anlegen und den offenen nicht annehmen; der Member ist `Failed`. |
+
+   Nur gemeldet, nie bearbeitet:
+
+   | Klasse | Bedeutung | Ausgabe |
+   | --- | --- | --- |
+   | `Orphan` | Eine Beziehung, deren `policyId` zu keinem Template im Master passt. | `WARNING` auf der Konsole und in der Logdatei; nichts wird terminiert. |
+   | `Empty` | Eine Beziehung, deren verwaltetes Template jetzt weder Rollenzuweisungen noch Anwendungen hat. Sie wird weder erneuert noch als `Current` oder `Stale` gezählt. | `WARNING` wie bei `Orphan`. |
+   | `OtherGroup` | Eine Beziehung zu einem Template, das existiert, aber nicht zu den verwalteten Templates dieser Tenant-Gruppe gehört (andere Gruppe oder nicht verwalteter Name wie `Bnk-Legacy`). | Hinweis ohne Warnung. |
+
+   Ein leeres Template ohne Beziehung wird nicht angefordert (es würde nur eine leere Beziehung anlegen); das Log sagt das.
+3. **`-WhatIf` endet hier.** Das Log nennt je Request, was gesendet würde (`POST …/governanceRequests` mit `governedTenantId` und `tenantGovernancePolicyTemplate@odata.bind`), und dass danach angenommen und geprüft würde. Der Member ist `Planned`, wenn Requests anstehen.
+4. **Requests anlegen (Master).** Je `Missing` oder `Stale` Template ein `POST /directory/tenantGovernance/governanceRequests` (v1.0) mit `governedTenantId` und `tenantGovernancePolicyTemplate@odata.bind` (vollständige Template-URL), nacheinander. Scheitert v1.0, folgt **einmal** beta mit `governancePolicyTemplate@odata.bind` und der beta-URL; das Log nennt den Rückfall als `WARN`. Kein Rückfall bei HTTP 401, 403, 429 und bei Fehlern ohne HTTP-Antwort; nach einem Serverfehler (5xx) sieht das Skript erst nach, ob der Request doch entstanden ist, und sendet dann keinen zweiten. Lehnt Microsoft Graph ab, weil für das Template schon eine aktive Beziehung besteht, ist das **kein Fehler**: Das Skript prüft mit einer frischen Leseabfrage, dass die Beziehung besteht, und zählt das Template als `Current` (bei einer veralteten Beziehung mit Warnung, denn sie lässt sich auf diesem Weg nicht erneuern). Der erste echte Fehler beendet das Anlegen; die übrigen Templates bleiben unbearbeitet und stehen in der Meldung.
+5. **Annehmen (Member).** Das Skript listet die offenen Requests des Members (mit Backoff 2, 4, 8, 16, danach 30 Sekunden, bis alle angelegten sichtbar sind), ordnet jeden angelegten Request über die **Request-ID aus der Antwort auf das Anlegen** und über die `policyId` dem Template zu und gibt eine Zusammenfassung des Snapshots aus (Templatename, Rollenzuweisungen mit Rollen und Gruppe, Anwendungen). Danach sendet es `PATCH …/governanceRequests/{id}` mit `status = accepted`, **je Request mit Rückfrage** (`ConfirmImpact High`); mit `-Confirm:$false` entfällt sie. Angenommen werden nur Requests, die dieser Lauf angelegt hat. Eine verneinte Rückfrage lässt nur diesen Request offen (`Pending`); ein Fehler beim Annehmen beendet das Annehmen.
+6. **Prüfen (Master).** Das Skript liest die Beziehungen mit Backoff (Zeitlimit `-TimeoutMinutes`), bis zu jedem angenommenen Request eine Beziehung mit `status = active`, der erwarteten `policyId` und der erwarteten Version besteht. Erst dann zählt sie als `Created` (war `Missing`) oder `Renewed` (war `Stale`).
+
+Der Member ist `Ready`, wenn alles gelang, sonst `Failed`. Vor dem ersten Schreibzugriff müssen beide Tokens noch mindestens 5 Minuten gelten; sonst wird nichts angelegt. Das Skript terminiert nichts und sendet nur `GET`, `POST` (Einladung, PIM-Aktivierung, Request) und `PATCH` (Annahme).
+
+| Meldung (`Message`, Status `Failed`) | Ursache | Maßnahme |
+| --- | --- | --- |
+| „… liegt bereits ein offener Request vor: '…' (Request …) …“ | Für das Template besteht schon ein offener Request, zum Beispiel aus einem abgebrochenen Lauf oder einer verneinten Rückfrage. Das Skript legt keinen zweiten an und nimmt Requests, die es nicht selbst angelegt hat, nicht an. | Den Request im Member annehmen oder ablehnen oder ablaufen lassen und den Member erneut starten. |
+| „Der Request für das Template '…' konnte nicht angelegt werden: … weder mit v1.0 noch mit beta …“ | Microsoft Graph lehnt das Anlegen mit beiden API-Versionen ab. | Die genannten Fehlertexte prüfen (Berechtigung, Template-ID). Bereits angelegte Requests werden noch angenommen und geprüft. |
+| „… wurde abgelehnt (…), aber es besteht keine aktive Beziehung zu diesem Template.“ | Graph lehnt den Request ab, als bestünde eine aktive Beziehung, die Abfrage findet sie aber nicht. | Beziehungen des Members im Master prüfen; die Meldung von Graph steht im Text. |
+| „Die Annahme des Requests für '…' wurde nicht bestätigt (Rückfrage verneint)“ | Die Rückfrage vor der Annahme wurde verneint. Der Request bleibt offen. | Im Member annehmen oder ablehnen; mit `-Confirm:$false` entfällt die Rückfrage. |
+| „Der Request … ist im Member nach … Sekunden nicht sichtbar (Propagation-Timeout) …“ | Der angelegte Request erscheint im Member nicht rechtzeitig. Er wurde nicht angenommen und bleibt offen. | `-TimeoutMinutes` erhöhen; den offenen Request im Member prüfen. |
+| „Die Beziehung zum Template '…' ist nach … Sekunden nicht aktiv mit der Version … sichtbar (Propagation-Timeout); der Request wurde angenommen.“ | Die Beziehung erscheint im Master nicht rechtzeitig mit der erwarteten Version. | Später erneut starten: Der Abgleich zeigt dann `Current` oder `Stale`. `-TimeoutMinutes` erhöhen. |
+| „… Es wurde kein Request angelegt.“ nach „Die Restlaufzeit …“ | Token oder Rolle laufen in weniger als 5 Minuten ab. | Neuen Lauf starten, bei Bedarf mit längerer `-RoleActivationDurationMinutes`. |
 
 #### Erneut starten
 
-Ein erneuter Lauf ist gefahrlos, auch nach einem Abbruch (Strg+C, geschlossenes Browserfenster): Es bleibt kein lokaler Zustand zurück. Eine gültige Einladung wird wiederverwendet, eine aktive Rolle verwendet, ein Member mit aktiver Beziehung ist `Ready`. Fehlgeschlagene Member lassen sich allein wiederholen, indem `GovernedTenantFqdn` nur diese Member nennt.
+Ein erneuter Lauf ist gefahrlos, auch nach einem Abbruch (Strg+C, geschlossenes Browserfenster): Es bleibt kein lokaler Zustand zurück. Eine gültige Einladung wird wiederverwendet, eine aktive Rolle verwendet, ein Member mit aktiver Beziehung ist `Ready`. Mit `ConfigurationPath` sind bereits hergestellte Templates `Current` und werden nicht noch einmal angefordert; ein offener Request aus einem abgebrochenen Lauf blockiert sein Template (`PendingRequest`), bis er im Member bearbeitet wurde oder abläuft. Fehlgeschlagene Member lassen sich allein wiederholen, indem `GovernedTenantFqdn` nur diese Member nennt.
 
 #### Häufige Meldungen
 
@@ -148,7 +224,9 @@ Ein erneuter Lauf ist gefahrlos, auch nach einem Abbruch (Strg+C, geschlossenes 
 
 #### Grenzen im Betrieb
 
-- Phase 2 (Request, Annahme, Abgleich, Terminierung) ist nicht umgesetzt; `Invited` ist daher nicht das Ende des Handshakes.
+- Phase 2 (nur mit `ConfigurationPath`) legt Requests an, nimmt sie an und prüft die Beziehungen. **Terminierung ist nicht umgesetzt:** Verwaiste (`Orphan`) und leere (`Empty`) Beziehungen werden nur gemeldet, und eine veraltete Beziehung wird nur über einen neuen Request erneuert. Ohne `ConfigurationPath` ist `Invited` nicht das Ende des Handshakes.
+- Angenommen werden nur Requests, die der Lauf selbst angelegt hat. Ein schon vorhandener offener Request (`PendingRequest`) wird weder ersetzt noch angenommen; sein Member ist `Failed`, bis der Request im Member bearbeitet wurde oder abgelaufen ist. Ob das Skript solche Requests künftig annehmen soll (etwa bei gleicher Version), ist offen.
+- Das Anlegen bricht beim ersten Fehler ab. Bereits angelegte Requests werden noch angenommen und geprüft; die übrigen Templates des Members bleiben unbearbeitet.
 - Höchstens 20 Member je Lauf; mehr stoppt vor jeder Anmeldung mit der Aufforderung, auf mehrere Läufe aufzuteilen.
 - Wiederholt werden nur HTTP 429, „Group … does not exist“, HTTP 404 beim Lesen von Einladungen und Requests (Propagation) und einmalig HTTP 403 nach einer Rollenaktivierung (Wartezeit 4, 8, 16, danach 30 Sekunden; höchstens 7 Versuche). **HTTP 502, 503 und 504 werden nicht wiederholt**, `Retry-After` wird nicht ausgewertet. Der betroffene Member ist `Failed` und wird in einem neuen Lauf wiederholt.
 - Eine aktivierte Rolle wird am Ende nicht deaktiviert; sie läuft nach der gewählten Dauer von selbst ab.
@@ -394,7 +472,7 @@ Master und Member erhalten bei `-LogPath` denselben Dateipfad. `Write-Log` verwe
 
 ### Berechtigungen und API-Versionen
 
-Alle Berechtigungen sind delegiert; es gibt keine App-Registrierung und kein Secret. Alle Aufrufe nutzen ausschließlich Microsoft Graph **v1.0** (keine Beta-Endpunkte):
+Alle Berechtigungen sind delegiert; es gibt keine App-Registrierung und kein Secret. Alle Aufrufe nutzen Microsoft Graph **v1.0**. Einzige Ausnahme ist der einmalige Rückfall auf **beta** beim Anlegen eines Requests, wenn v1.0 fehlschlägt (Entscheidung Lennart; das Log nennt ihn als `WARN`):
 
 | Aufruf | Version | Tenant | Berechtigung |
 | --- | --- | --- | --- |
@@ -404,12 +482,16 @@ Alle Berechtigungen sind delegiert; es gibt keine App-Registrierung und kein Sec
 | `POST /roleManagement/directory/roleAssignmentScheduleRequests` (`selfActivate`) | v1.0 | Master, Member | `RoleAssignmentSchedule.ReadWrite.Directory` |
 | `GET /directory/tenantGovernance/settings` | v1.0 | Master | `TenantGovernance-Setting.Read.All` |
 | `GET /directory/tenantGovernance/governanceRelationships` | v1.0 | Master | `TenantGovernance-Relationship.Read.All` |
+| `GET /directory/tenantGovernance/governancePolicyTemplates` | v1.0 | Master | `TenantGovernance-PolicyTemplate.Read.All` |
 | `GET /directory/tenantGovernance/governanceInvitations` | v1.0 | Master, Member | `TenantGovernance-Invitation.Read.All` (Member: `...ReadWrite.All`) |
 | `POST /directory/tenantGovernance/governanceInvitations` | v1.0 | Member | `TenantGovernance-Invitation.ReadWrite.All` |
+| `GET /directory/tenantGovernance/governanceRequests` | v1.0 | Master, Member | `TenantGovernance-Request.ReadWrite.All` |
+| `POST /directory/tenantGovernance/governanceRequests` (`governedTenantId`, `tenantGovernancePolicyTemplate@odata.bind`) | v1.0; bei Fehler einmal beta (`governancePolicyTemplate@odata.bind`) | Master | `TenantGovernance-Request.ReadWrite.All` |
+| `PATCH /directory/tenantGovernance/governanceRequests/{id}` (`status = accepted`) | v1.0 | Member | `TenantGovernance-Request.ReadWrite.All` |
 
-Zusätzlich fordert der Master `TenantGovernance-Request.ReadWrite.All` und `TenantGovernance-PolicyTemplate.Read.All` sowie der Member `TenantGovernance-Request.ReadWrite.All` an. Sie werden erst in Phase 2 genutzt. Dass dieselbe Sitzung für Request und Annahme wiederverwendet werden kann und keine zweite Member-Anmeldung nötig ist, ist das Ziel der Phase-2-Architektur; Broker-, MFA-, Conditional-Access- und Tokenverhalten bleiben live zu prüfen.
+Der Master fordert `TenantGovernance-Request.ReadWrite.All` und der Member `TenantGovernance-Request.ReadWrite.All` an; Phase 2 nutzt sie zum Anlegen, Lesen und Annehmen der Requests, und es kam kein Scope hinzu. `TenantGovernance-PolicyTemplate.Read.All` (Master) liest die Templates der Template-Ermittlung; auch für sie kam kein Scope hinzu. Dass dieselbe Sitzung für Request und Annahme wiederverwendet werden kann und keine zweite Member-Anmeldung nötig ist, ist das Ziel der Phase-2-Architektur; Broker-, MFA-, Conditional-Access- und Tokenverhalten bleiben live zu prüfen.
 
-Die vorgezogene Phase-2-Berechtigung vergrößert den Consent-Dialog. Insbesondere wird `RoleAssignmentSchedule.ReadWrite.Directory` von Entra ID als Lesen, Aktualisieren und Löschen aktiver Rollenzuweisungen beschrieben, obwohl das Skript sie hier für Prüfung und `selfActivate` verwendet. Vor dem Customer-Rollout ist mit Lennart zu entscheiden, ob dieser Umfang akzeptabel ist oder Phase 1 zunächst nur die Berechtigungen der ersten Phase anfordern soll.
+Die Berechtigungen für Phase 2 vergrößern den Consent-Dialog. Insbesondere wird `RoleAssignmentSchedule.ReadWrite.Directory` von Entra ID als Lesen, Aktualisieren und Löschen aktiver Rollenzuweisungen beschrieben, obwohl das Skript sie hier für Prüfung und `selfActivate` verwendet. Vor dem Customer-Rollout ist mit Lennart zu entscheiden, ob dieser Umfang akzeptabel ist oder ein Lauf ohne `ConfigurationPath` (nur Phase 1) zunächst nur die Berechtigungen der ersten Phase anfordern soll.
 
 Die Listen filtern serverseitig nur nach `governedTenantId` (ein dokumentiertes Prädikat); Master, Member, Status und Ablauf werden clientseitig geprüft. `Invoke-Graph` ist die einzige Stelle mit `Invoke-MgGraphRequest` und wiederholt bei HTTP 429, bei der Fehlermeldung `Group <id> does not exist`, bei HTTP 404 auf Lesezugriffe der Ressourcen `governanceInvitations` und `governanceRequests` (Propagation) sowie kurzzeitig bei HTTP 403 auf `/tenantGovernance/` unmittelbar nach einer PIM-Aktivierung (Wartezeit auf die Verzeichnisreplikation; bei nicht lesbarem `wids`-Claim zusätzlich eine einmalige Sitzungserneuerung) höchstens siebenmal. Das bedeutet maximal **7 Versuche und 6 Wiederholungen** mit 4, 8, 16, 30, 30 und 30 Sekunden. Die Meldung `4/6` ist daher kein verkürzter Gesamtzähler, sondern die vierte Wiederholung von sechs; Diagnoseausgaben enthalten zusätzlich `Attempt=.../7`. Endet die Schleife früher, wird `GraphRetryStop` mit einem Grund wie `NotRetryable`, `SessionRenewalFailed`, `PostActivationPropagationWindowExpired` oder `MaximumAttemptsReached` geschrieben. `Retry-After` wird nicht ausgewertet.
 
@@ -445,18 +527,20 @@ Die Listen filtern serverseitig nur nach `governedTenantId` (ein dokumentiertes 
 - **`-UseDeviceCode`:** Das Konto wird im Browser gewählt. Bei einer Neuanmeldung muss es dem ersten Konto entsprechen; Tenant, delegierter Tokentyp und Scopes werden jedes Mal vor Graph geprüft. Der Code ist kurzlebig und kein Token; er erscheint im Fenster, wird nicht in die Logdatei geschrieben, kann aber im Member-Transkript (`-Diagnostic`) stehen. Conditional Access kann den Gerätecode-Flow sperren; dann bleibt nur der Weg ohne den Schalter.
 - Die Master-Sitzung muss den ganzen Stapel überdauern. Bei vielen Membern `-RoleActivationDurationMinutes` im Rahmen der `ExpirationRule` erhöhen (z. B. `120`) oder den Lauf aufteilen.
 
-### Abgleich der Beziehungen (für Phase 2 vorbereitet, nicht eingebunden)
+### Abgleich der Beziehungen (Phase 2)
 
-Die Funktionen `Get-ReconciliationPlan`, `Compare-RelationshipWithTemplate`, `Get-PolicySignature` und `Compare-GovernanceVersion` sind implementiert und getestet, aber nicht in den Ablauf eingebunden.
+Der Abgleich ist in Phase 2 eingebunden (`Get-ReconciliationPlan`, `Write-ReconciliationReport`, `Invoke-MemberPhase2`; Ablauf und Klassen siehe [Abgleich, Request und Annahme](#abgleich-request-und-annahme-phase-2)). Die früheren Hilfsfunktionen `Compare-RelationshipWithTemplate`, `Get-PolicySignature` und `Compare-GovernanceVersion` entfallen: Es entscheidet allein der Versionsvergleich als Zahlen.
 
-- Beziehungen werden über `policySnapshot.policyId` dem Template zugeordnet, Templates ohne Beziehung gelten als `Missing`.
-- Verglichen werden `policySnapshot.version` und die Version des Templates (`1`, `1.0` und `2` werden tolerant gelesen). Gleiche Version bedeutet aktuell, jede Abweichung `Stale`. Fehlt eine Version, entscheidet eine Signatur aus Gruppen, Rollen und Anwendungen. `policySnapshot.version` ist in Microsoft Learn nicht dokumentiert, steht aber in echten Antworten.
-- Beziehungen ohne Template (`Orphans`) werden **nur gemeldet**, nie automatisch beendet. Eine Beziehung kann nicht gelöscht werden: Der Master kann nur `terminationRequestedByGoverningTenant` setzen, und erst der Member setzt `terminated`. Mit `terminated` werden laut Dokumentation die Ressourcen gelöscht, die bei der Erstellung der Beziehung im Member bereitgestellt wurden. Eine Terminierung braucht später einen eigenen Schalter (`-RequestTermination`) und `TenantGovernance-Relationship.ReadWrite.All`.
+- Beziehungen werden über `policySnapshot.policyId` dem Template zugeordnet, Templates ohne aktive Beziehung gelten als `Missing`.
+- Verglichen werden `policySnapshot.version` und die Version des Templates als ganze Zahlen (`3`, `'3'` und `'3.0'` sind gleich, `10` ist neuer als `9`). Gleiche Version bedeutet `Current`, jede Abweichung `Stale`; ist eine Version nicht lesbar, gilt `Stale`. `policySnapshot.version` ist in Microsoft Learn als Int32 beschrieben und steht auch in echten Antworten; ob die Version von Template und Snapshot dasselbe zählen, ist live zu prüfen.
+- Beziehungen ohne Template (`Orphan`) und Beziehungen zu leeren Templates (`Empty`) werden **nur gemeldet**, nie automatisch beendet. Eine Beziehung kann nicht gelöscht werden: Der Master kann nur `terminationRequestedByGoverningTenant` setzen, und erst der Member setzt `terminated`. Mit `terminated` werden laut Dokumentation die Ressourcen gelöscht, die bei der Erstellung der Beziehung im Member bereitgestellt wurden. Eine Terminierung braucht später einen eigenen Schalter (`-RequestTermination`) und `TenantGovernance-Relationship.ReadWrite.All`.
 - Beziehungen mit `createdType = addOnTenant` oder dem Template `default` werden für den verwalteten Abgleichsbereich übersprungen. Das Überspringen darf nicht mit der Entscheidung gleichgesetzt werden, ob der Tenant bereits onboarded ist.
 
 ### Getestet und offen
 
 **Offline geprüft** (Parser und vollständig gestubbte Anmeldung/PIM/Graph-Aufrufe): Onboarding, vorhandene Einladung, aktueller Reconciliation-Ablauf, Graph-Status/-Fehlerkörper, JWT-Claim-Auswertung, Sign-in-Protokollierung (`DisableLoginByWAM` vor `Connect-MgGraph`; `ContextScope`, `AuthType`, `TokenCredentialType` und `TokenIssued` danach), PIM-Rollenaktivierung, Gerätecode- und Brokerpfad, falscher Tenant, gemeinsamer Master-/Member-Tenant, delegierter Tokentyp, fehlende Scopes, anderes Konto bei der Neuanmeldung, `-WhatIf`, Stapel, Propagation und Konfiguration. Neu abgedeckt sind: WAM-off-Neuanmeldung bei bereits aktiver Rolle und nach Skript-Aktivierung (Erfolg sowie weiterhin altes Token), Wiederherstellung der ursprünglichen WAM-Einstellung nach Erfolg und Fehler, `fresh-token-required` in der Member-Brücke und `FreshTokenRequired` im Master bei fortgesetztem Batch. Keine dieser Simulationen beweist, ob der Standard-Graph-Client WAM live umgehen kann, woher ein zwischengespeichertes Token stammt oder dass Conditional Access einen Gerätecode-Flow zulässt.
+
+**Phase 2 offline geprüft** (Pester, simulierte Tenants, kein Live-Aufruf): `Missing`, `Stale` (Versionen als Zahlen), `Current`, `PendingRequest`, `Orphan`, `Empty`, `OtherGroup`, das Template `default`, Anlegen mit v1.0 und einmaliger Rückfall auf beta, Ablehnung wegen bestehender Beziehung als `Current`, verneinte Rückfrage, Zeitüberschreitung beim Prüfen der Beziehung, `-WhatIf` ohne Schreibaufruf, Aufrufe in der falschen Sitzung, keine Terminierung und keine Tokens in Ausgabe, Log und Ergebnis. Die Form der Antworten von Microsoft Graph ist dabei nachgebildet und damit eine Annahme (siehe die Live-Tests 16 bis 22).
 
 **Teilweise live beobachtet, Handshake noch nicht abgeschlossen:** Im Master wurde der Consent-Dialog ausgelöst und eine Administratoreinwilligung erteilt. Ein Konto mit Consent-Recht, aber ohne aktive oder aktivierbare Tenant-Governance-Rolle, wurde anschließend erwartungsgemäß abgelehnt. Bei einem zweiten Konto erschien kein Consent-Dialog mehr; die aktivierbare Rolle wurde per PIM auf `Provisioned` gesetzt. Der folgende Tenant-Governance-Aufruf ergab HTTP 403, worauf das Skript (in einer früheren Fassung) eine erneute interaktive Anmeldung einleitete. Diese wurde mit `User canceled authentication` beendet; dadurch gab es kein neues Token und der Member-Plan wurde als `Failed` ausgegeben. Das Verhalten wiederholte sich mit einer späteren Fassung, die bei fehlender Rolle im Token die Anmeldung einmalig erneuerte: Das zusätzliche Fenster wurde abgebrochen und beendete den gesamten Lauf. Die automatische Erneuerung wurde deshalb entfernt. Der vollständige Handshake ist weiterhin nicht live validiert.
 
@@ -464,7 +548,7 @@ Die Funktionen `Get-ReconciliationPlan`, `Compare-RelationshipWithTemplate`, `Ge
 
 **Live-Beobachtung der Token-Claims (Master):** Das Skript las den Claim `wids` lokal. Zwei Läufe lieferten dasselbe Token (ausgestellt 14:26 UTC, gültig bis 14:31 UTC am Folgetag), obwohl die Rolle ab 14:31 UTC aktiv war. Der Guard stoppte vor dem Tenant-Governance-Aufruf. Ein früheres Lab zeigte dasselbe Muster über mehrere PIM-Aktivierungen. Ein einfacher rerun ist damit als Erneuerungsweg widerlegt. Noch nicht live belegt sind die Wirksamkeit des temporären WAM-Aus-Versuchs mit der Standard-Client-ID und ein danach akzeptiertes Governance-Token.
 
-**Nicht live geprüft** (vor Phase 2 testen):
+**Nicht live geprüft** (vor dem ersten Live-Lauf von Phase 2 testen):
 
 1. Ein Request ohne vorherige Einladung.
 2. Was mit der alten Beziehung passiert, wenn ein aktualisiertes Template angenommen wird.
@@ -478,8 +562,20 @@ Die Funktionen `Get-ReconciliationPlan`, `Compare-RelationshipWithTemplate`, `Ge
 10. Ob ein Konto mit aktiver **Global Administrator**-Rolle die Tenant-Governance-Aufrufe ohne Tenant-Governance-Rollenzuweisung ausführen darf. Die aktuelle Implementierung akzeptiert im Rollencheck nur `Tenant Governance Administrator` und im Master zusätzlich `Tenant Governance Relationship Administrator`. Für den lesenden Aufruf `GET governanceRelationships` nennt der Dienst selbst in der 403-Antwort auch Global Administrator, Global Reader und weitere Rollen als zulässig (siehe Live-Beobachtung oben); für Schreibaufrufe wie das Senden einer Einladung oder die Annahme eines Requests ist das nicht belegt.
 11. Ob Rollen aus einer Gruppenzuweisung (`GOV-PIE-*`) im Claim `wids` stehen und welchen Beginn die Rolleninstanz dann hat. Davon hängt ab, ob ein altes Token nachweisbar ist oder nur gewarnt wird. Zu prüfen mit `-Diagnostic` (`RoleClaimCheck`, `TokenClaims`, `PimInstance`). Belegt ist dagegen: `OutputType HttpResponseMessage` stellt im installierten SDK den Authorization-Header bereit, und der Windows-Anmeldebroker liefert das alte, etwa 24 Stunden gültige Token auch nach einer Aktivierung weiter.
 12. Dass `Disconnect-MgGraph -SignOutFromBroker` im installierten SDK (2.41.1) kein Konto aus dem Broker entfernt. Die Aussage ist aus dem SDK-Quelltext und den installierten DLLs abgeleitet (`GetAccountsAsync` ohne `ListOperatingSystemAccounts` liefert eine leere Liste), aber nicht live bestätigt.
+13. Template-Ermittlung: Die Template-Liste liefert für diesen Master alle Seiten (`@odata.nextLink`); offline ist das Paging nur simuliert.
+14. Template-Ermittlung: Das Namensmuster `<Präfix>-Tier<n>-<nn>` passt zu den Namen, die `New-GovernancePolicyTemplate.ps1` anlegt (`<TenantGroup>-Tier<n>-<nn>`). Das Skript legt standardmäßig `Bnk` an; `Atr` und `Rss` entstehen nur mit `-TenantGroup`.
+15. Template-Ermittlung: GET `governancePolicyTemplates` liefert in v1.0 dieselben Felder wie beta (`version` als Text, `delegatedAdministrationRoleAssignments`, `multiTenantApplicationsToProvision`, `id` `default` für das Systemtemplate). `New-GovernancePolicyTemplate.ps1` arbeitet mit beta; v1.0 wurde dafür nicht verglichen. Ebenso ungeprüft: dass die Master-Rolle (Tenant Governance Administrator, Rückfall Global Administrator) die Liste lesen darf.
+16. Phase 2, Form der Liste offener Requests: `GET governanceRequests` mit `$filter=governedTenantId eq '…'` liefert im Master und im Member die Felder, die das Skript liest (`id`, `governingTenantId`, `governedTenantId`, `status`, `expirationDateTime`, `policySnapshot.policyId`, `policySnapshot.version`). Offen ist auch, ob der Filter auf Requests unterstützt wird, und ob abgelaufene Requests weiter `pending` melden.
+17. Phase 2, Form der Antwort auf `POST governanceRequests`: HTTP 201 mit `id`, `status = pending` und `policySnapshot` (v1.0 mit `tenantGovernancePolicyTemplate@odata.bind` und der vollständigen Template-URL; beta mit `governancePolicyTemplate@odata.bind`). Ungeprüft ist, ob v1.0 den Request überhaupt annimmt und ob der Rückfall auf beta nötig ist.
+18. Phase 2, Zeit bis zur aktiven Beziehung: Wie lange nach der Annahme dauert es, bis die Beziehung im Master mit `status = active` und der erwarteten `policySnapshot.version` erscheint, und wie lange, bis ein neuer Request im Member sichtbar ist? Das Zeitlimit ist `-TimeoutMinutes` (Standard 10, Backoff 2, 4, 8, 16, danach 30 Sekunden).
+19. Phase 2, Ablehnung bei bestehender aktiver Beziehung: Mit welchem Status und welchem Text lehnt Graph ab (das Skript erkennt HTTP 409 und Texte wie `already exists`, `active relationship`, `duplicate`), und lehnt Graph auch den Request für eine veraltete Beziehung ab? Dann ließe sich eine veraltete Beziehung nur nach einer Terminierung erneuern.
+20. Phase 2, Erneuerung: ob die Annahme eines neuen Requests für ein bereits verbundenes Template die bestehende Beziehung ersetzt oder eine zweite aktive Beziehung neben der alten anlegt (siehe Live-Test 2).
+21. Phase 2, Annahme: dass `PATCH governanceRequests/{id}` mit `status = accepted` mit der Member-Rolle (Tenant Governance Administrator, Rückfall Global Administrator) funktioniert; die Antwort zeigt `status` laut Dokumentation nicht verlässlich, deshalb entscheidet allein die Prüfung der Beziehung im Master.
+22. Phase 2, Rückfrage: `-Confirm:$false` und die Rückfrage vor jeder Annahme (`ConfirmImpact High`) in der echten Konsole; offline nur über Stubs und einen nicht interaktiven Prozess belegt.
 
-**Offene Entscheidungen für Phase 2:** Zuordnung der Gruppen `tenantGroupBank`, `tenantGroupInhouse` und `tenantGroupResource` zu den Template-Präfixen (`Bnk`, `Atr`, `Res`; das Haupt-README nennt `Rss`); Phase 1 liest alle Gruppen und braucht die Zuordnung nicht. Außerdem: ob ein geändertes Template die bestehende Beziehung aktualisiert oder eine neue anlegt (siehe Live-Test 2), ob der vorgezogene Consent für Phase-2-/PIM-Schreibberechtigungen in Member-Tenants akzeptiert wird und ob eine aktive Global-Administrator-Rolle nach erfolgreichem Live-Test als Fallback akzeptiert werden soll.
+**Entschieden (Lennart, 20. und 23.11.):** Die Gruppen `tenantGroupBank`, `tenantGroupInhouse` und `tenantGroupResource` entsprechen den Template-Präfixen `Bnk`, `Atr` und `Rss`. Ein Member gehört genau einer Gruppe an. Templates kommen immer aus Microsoft Graph, nie aus dem Ordner `governanceTemplates`; `default` wird nie verwaltet; es wird nichts in JSON gespeichert.
+
+**Offene Entscheidungen für Phase 2:** ob ein geändertes Template die bestehende Beziehung aktualisiert oder eine neue anlegt (siehe Live-Test 2), ob der Consent für die Phase-2-/PIM-Schreibberechtigungen in Member-Tenants akzeptiert wird, ob eine aktive Global-Administrator-Rolle nach erfolgreichem Live-Test als Fallback akzeptiert werden soll und ob ein schon vorhandener offener Request mit passender Version angenommen werden darf, statt den Member als `Failed` zu melden.
 
 ### Offene Code-Korrekturen
 

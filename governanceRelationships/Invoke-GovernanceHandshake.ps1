@@ -2,8 +2,8 @@
 
 <#
 .SYNOPSIS
-    Phase 1 des Governance-Handshakes in einem Prozess: Der Member (Governed Tenant) sendet eine
-    Governance-Einladung an den Master (Governing Tenant).
+    Governance-Handshake in einem Prozess: Der Member (Governed Tenant) sendet eine Governance-Einladung an den Master
+    (Governing Tenant), der Master legt je Policy Template einen Governance Request an, und der Member nimmt ihn an.
 
 .DESCRIPTION
     Die Verwendung der AzureApiEngine steht unter dem Vorbehalt der schriftlichen Freigabe durch Lennart.
@@ -13,13 +13,17 @@
       2. Der Master antwortet mit einem Governance Request, der ein Policy Template trägt.
       3. Der Member nimmt den Request an; danach besteht die Governance-Beziehung.
 
-    Dieses Skript setzt Phase 1 um und endet vor dem Erzeugen des Governance Requests. Phase 2 (Request des
-    Masters, Annahme durch den Member, Abgleich der Beziehungen) ist nicht umgesetzt. Die Stelle dafür ist in der
-    Member-Sitzung markiert (Kommentar PHASE-2-ERWEITERUNGSPUNKT in Invoke-MemberPhase1), damit Phase 2 ohne zweite
-    Member-Anmeldung auskommt.
+    Phase 1 (Schritt 1) sendet die Einladung und bestätigt sie im Master. Phase 2 (Schritte 2 und 3) läuft mit
+    -ConfigurationPath in derselben offenen Member-Sitzung, ohne zweite Anmeldung des Members: Sie ermittelt die
+    verwalteten Templates der Tenant-Gruppe des Members (Schritt 7), gleicht sie mit den aktiven Beziehungen und den
+    offenen Requests des Members ab (Missing, Stale, Current, PendingRequest), legt für fehlende und veraltete Templates
+    je einen Request im Master an, nimmt ihn im Member an und prüft im Master, dass die Beziehung aktiv ist (Schritt 9).
+    Verwaiste (Orphan) und leere (Empty) Beziehungen werden nur gemeldet; das Skript terminiert nichts. Ohne
+    -ConfigurationPath entfällt Phase 2, und es läuft nur Phase 1.
 
     Das Skript ist der einzige Produktiveinstieg: ein Skript, ein Terminal, eine Engine. Anmeldung und alle
-    Microsoft-Graph-Aufrufe (v1.0) laufen über die AzureApiEngine, die einmal gestartet und im finally-Block
+    Microsoft-Graph-Aufrufe (v1.0; einzige Ausnahme ist der einmalige Rückfall auf beta, wenn das Anlegen eines
+    Requests mit v1.0 fehlschlägt) laufen über die AzureApiEngine, die einmal gestartet und im finally-Block
     gestoppt und freigegeben wird. Alle Tokens bleiben im Arbeitsspeicher. Es gibt weder ein zweites Fenster noch
     Statusdateien oder Laufordner; Tokens werden nie auf die Festplatte, in die Logdatei oder in Fehlermeldungen
     geschrieben.
@@ -27,7 +31,9 @@
     Ablauf:
       1. Parameter prüfen, Member-Liste bilden (höchstens 20 Member je Lauf), Engine-Modul prüfen und laden. Die
          Zeile #Requires -Version 7.6 stoppt jede ältere PowerShell-Version, auch Windows PowerShell 5.1.
-      2. Die Tenant-IDs aller Tenants zuerst auflösen (Resolve-AzureTenantId).
+      2. Die Tenant-IDs aller Tenants zuerst auflösen (Resolve-AzureTenantId). Mit -ConfigurationPath wird die
+         Konfiguration davor gelesen: Gehört sie nicht zum Master, endet der Lauf vor jeder Auflösung und Anmeldung.
+         Danach steht die Tenant-Gruppe jedes Members fest (siehe Schritt 7).
       3. Am Master anmelden (Browser). Das Konto wählt der Operator; es gibt keine Konto-Vorgaben. Vor dem ersten
          Graph-Aufruf wird geprüft: Tenant-ID, delegiertes Token, alle erforderlichen Scopes.
       4. Rolle im Master verwenden oder per PIM aktivieren (feste Reihenfolge, siehe unten). Nach einer Aktivierung
@@ -36,18 +42,52 @@
          onboarding     Zwischen Master und Member besteht keine aktive Beziehung. Der Member sendet eine
                         Einladung.
          reconciliation Es besteht mindestens eine aktive Beziehung (status active). Es wird keine Einladung
-                        gesendet; Anmeldung und Rolle werden bestätigt (Status Ready), die Annahme folgt in Phase 2.
+                        gesendet; Anmeldung und Rolle werden bestätigt, danach folgt Phase 2 (Schritt 9). Ohne
+                        -ConfigurationPath bleibt es bei Status Ready nach der Anmeldung.
          Der Verwaltungsfilter für Phase 2 (Test-ManagedRelationship: nicht addOnTenant, nicht Template default,
          status active) beeinflusst den Modus nicht.
       6. Nur wenn mindestens ein Member im Modus onboarding ist: Einstellung canReceiveInvitations des Masters
          lesen. Ist sie aus, bricht das Skript vor der ersten Member-Anmeldung ab. Ein Fehler beim Master
          (Tenant-ID, Anmeldung, Rolle, Einladungseinstellung) beendet den Lauf mit einer Ausnahme, bevor ein Member
          bearbeitet wird. Eine nicht auflösbare Tenant-ID eines Members macht nur diesen Member zu Failed.
-      7. Je Member nacheinander: Restlaufzeit des Master-Tokens prüfen (mindestens 15 Minuten), am Member anmelden,
+      7. Template-Ermittlung (Phase 2, nur lesend, nur mit -ConfigurationPath; sonst entfällt sie, und das Log nennt
+         den Grund). Die Gruppe eines Members kommt aus der Konfiguration: tenantGroupBank (Template-Präfix Bnk),
+         tenantGroupInhouse (Atr) und tenantGroupResource (Rss). Ein Member gehört genau einer Gruppe an; steht er in
+         mehreren oder in keiner, ist er Failed, denn die Gruppe wird nie geraten. Danach liest der Master die
+         Policy Templates aus Graph (GET governancePolicyTemplates, alle Seiten, nie aus dem Ordner
+         governanceTemplates). Verwaltet sind Templates mit dem Namen <Präfix>-Tier<n>-<nn> (ohne Beachtung der
+         Groß-/Kleinschreibung), nie das Template default. Je Member erscheinen eine Tabelle (Member, Group, Prefix,
+         Template, Version, Tier, Assignments, Applications) und die Zählung (verwaltet, andere Gruppen ignoriert, nicht
+         verwaltete Namen mit dem Präfix, default übersprungen). Hat die Gruppe keine verwalteten Templates, ist der
+         Member Failed (zuerst New-GovernancePolicyTemplate.ps1 ausführen). Ein Member mit Fehler meldet sich nie
+         an. Der Schritt liest nur, auch unter -WhatIf, und gilt für beide Modi.
+      8. Je Member nacheinander: Restlaufzeit des Master-Tokens prüfen (mindestens 15 Minuten), am Member anmelden,
          Rolle bereitstellen, Restlaufzeit des Member-Tokens prüfen, Einladung (eine gültige vorhandene
          wiederverwenden, sonst senden) und Bestätigung im Master über Graph (Backoff für die Propagation). Die
          Member-Sitzung bleibt bis zum Ende oder Fehlschlag dieses Members offen. Ein Fehler bei einem Member,
          auch ein geöffneter Schutzschalter der Engine, macht nur diesen Member zu Failed; der Stapel läuft weiter.
+      9. Abgleich, Request und Annahme (Phase 2, nur mit -ConfigurationPath) je Member in derselben Sitzung und in
+         beiden Modi (bei onboarding nach der bestätigten Einladung):
+         a. Der Master liest die aktiven Beziehungen des Members (status active; das Template default zählt nie)
+            und seine offenen Requests (status pending).
+         b. Je verwaltetem Template (policyId gleich Template-ID, Versionen als Zahlen verglichen): Missing (keine
+            aktive Beziehung), Stale (die Version des Snapshots weicht ab), Current (gleiche Version) oder
+            PendingRequest (für das Template liegt schon ein offener Request vor; es wird kein weiterer angelegt und
+            der offene nicht angenommen). Nur gemeldet, nie bearbeitet: Orphan (Beziehung ohne Template im Master)
+            und Empty (Beziehung, deren Template jetzt weder Rollenzuweisungen noch Anwendungen hat) als WARNING auf
+            der Konsole und in der Logdatei sowie OtherGroup (Template einer anderen Gruppe) ohne Warnung.
+         c. Unter -WhatIf endet der Ablauf hier und nennt, was gesendet würde.
+         d. Der Master legt je Missing oder Stale Template einen Request an (POST governanceRequests, v1.0, mit
+            governedTenantId und tenantGovernancePolicyTemplate@odata.bind; scheitert v1.0, folgt einmal beta mit
+            governancePolicyTemplate@odata.bind, und der Rückfall wird protokolliert). Lehnt Microsoft Graph ab, weil
+            für das Template schon eine aktive Beziehung besteht, zählt es als Current und nicht als Fehler.
+         e. Der Member listet seine offenen Requests, ordnet jeden angelegten Request über die Request-ID aus der
+            Antwort und über die policyId zu, zeigt den Snapshot (Template, Rollen, Anwendungen) und nimmt ihn an
+            (PATCH status accepted). Jede Annahme fragt nach (ConfirmImpact High); mit -Confirm:$false entfällt
+            die Rückfrage.
+         f. Der Master liest die Beziehungen (Backoff 2, 4, 8, 16, danach 30 Sekunden, Zeitlimit -TimeoutMinutes), bis
+            zu jedem angenommenen Request eine aktive Beziehung mit der erwarteten policyId und Version besteht.
+         Ready ist der Member nur, wenn alles gelang; sonst Failed mit den Problemen in der Meldung.
 
     Rolle je Tenant (Master und Member gleich, feste Reihenfolge, keine Rollenauswahl durch den Aufrufer):
       a. 'Tenant Governance Administrator' aktiv: verwenden.
@@ -72,7 +112,11 @@
 .PARAMETER ConfigurationPath
     Optional. Pfad der governanceRelationships.json des Masters. Alle tenantPrimaryDomain-Einträge der Gruppen
     tenantGroup* (ohne Doppelte) sind dann die Member. governanceTenantPrimaryDomain muss zu -GoverningTenantFqdn
-    passen. Eine Zuordnung der Gruppen zu Template-Präfixen erfolgt in Phase 1 nicht.
+    passen; sonst endet der Lauf vor jeder Anmeldung. Die Gruppen tenantGroupBank, tenantGroupInhouse und
+    tenantGroupResource bestimmen das Template-Präfix des Members (Bnk, Atr, Rss) für die Template-Ermittlung. Ein
+    Member wird über tenantPrimaryDomain (ohne Beachtung der Groß-/Kleinschreibung) oder, falls der Eintrag eine
+    tenantId trägt, über die Tenant-ID gefunden. Nur mit diesem Parameter läuft Phase 2 (Template-Ermittlung, Request und
+    Annahme); ohne ihn entfällt sie, und es läuft nur Phase 1.
 
 .PARAMETER EngineModulePath
     Optional. Ordner des gebauten Moduls oder Pfad der AzureApiEngine.psd1 (Standard: Ordner AzureApiEngine neben
@@ -96,8 +140,9 @@
     Optional. Ticketsystem für die PIM-Aktivierung, falls die PIM-Richtlinie Ticketing verlangt.
 
 .PARAMETER TimeoutMinutes
-    Optional (Standard 10). Wartezeit je Wartevorgang in Minuten, etwa auf die Sichtbarkeit der Einladung im
-    Master.
+    Optional (Standard 10). Wartezeit je Wartevorgang in Minuten: auf die Sichtbarkeit der Einladung im Master, in Phase 2
+    auf die Sichtbarkeit der angelegten Requests im Member und auf die aktive Beziehung im Master (Backoff 2, 4, 8, 16,
+    danach 30 Sekunden).
 
 .PARAMETER LogPath
     Optional. Pfad einer Logdatei (UTF-8, Zeitstempel in UTC, wird fortgeschrieben); das Verzeichnis muss
@@ -121,9 +166,21 @@
 
     Alle Member der Konfiguration. Mit -WhatIf erfolgen nur Anmeldungen und lesende Aufrufe. Eine nur berechtigte
     Rolle wird nicht aktiviert und keine Einladung gesendet; der Member ist dann Planned. Eine vorhandene gültige
-    Einladung wird im Master bestätigt (Invited), ein Member im Modus reconciliation bleibt Ready. Ist die
-    Master-Rolle nur berechtigt, sind Modus und Einladungseinstellung nicht lesbar: Alle Member sind Planned, und
-    kein Member wird angemeldet.
+    Einladung wird im Master bestätigt. Die Template-Ermittlung liest die Templates der Tenant-Gruppen im Master und
+    gibt je Member eine Tabelle aus; der Abgleich nennt, welche Requests angelegt würden (Status Planned), und ein
+    Member ohne anstehende Requests ist Ready. Es werden keine Requests angelegt oder angenommen. Ist die Master-Rolle
+    nur berechtigt, sind Modus, Einladungseinstellung und Templates nicht lesbar: Alle Member sind Planned (ein Member
+    ohne eindeutige Tenant-Gruppe Failed), und kein Member wird angemeldet.
+
+.EXAMPLE
+    $params = @{
+        GoverningTenantFqdn = 'bankenit00003681e06.onmicrosoft.com'
+        ConfigurationPath   = '.\governanceRelationships\bankenit00003681e06.onmicrosoft.com\governanceRelationships.json'
+    }
+    .\governanceRelationships\Invoke-GovernanceHandshake.ps1 @params -Confirm:$false
+
+    Alle Member der Konfiguration: Einladung (falls nötig), Abgleich, Requests, Annahme und Prüfung der Beziehungen. Mit
+    -Confirm:$false entfällt die Rückfrage vor jeder Annahme; ohne die Angabe fragt das Skript bei jedem Request nach.
 
 .EXAMPLE
     $params = @{
@@ -142,9 +199,16 @@
 
 .OUTPUTS
     Je Member ein Objekt mit Member, Status (Invited, Ready, Failed, Planned), Mode, InvitationId, InvitationReused,
-    RoleUsed, RoleActivated, Duration, DurationSeconds und Message. Die Standardansicht zeigt Member, Status,
-    InvitationId und Duration; alle Eigenschaften stehen im Objekt. Der Exitcode ist 1, wenn mindestens ein
-    Member Failed ist. Fehler vor dem ersten Member (Master) beenden das Skript mit einer Ausnahme.
+    RoleUsed, RoleActivated, Duration, DurationSeconds und Message sowie Templates (die ermittelten verwalteten
+    Templates mit Id, DisplayName, Version, Tier, Part, RoleCount und ApplicationCount; leer ohne
+    -ConfigurationPath) und TemplateCount (deren Anzahl) sowie den Zählwerten von Phase 2: Created (neu angelegte
+    Beziehungen), Renewed (erneuerte), Current (aktuelle, auch bei abgelehntem Request wegen einer bestehenden aktiven
+    Beziehung), Pending (offene Requests), Orphans und Empty (gemeldete verwaiste und leere Beziehungen). Created und
+    Renewed zählen erst, wenn die Beziehung im Master mit der erwarteten Version aktiv ist; alle sechs sind 0, wenn
+    Phase 2 nicht lief. Status Ready heißt mit -ConfigurationPath: alle Beziehungen sind hergestellt und geprüft.
+    Die Standardansicht zeigt Member, Status, InvitationId und Duration; alle Eigenschaften stehen im Objekt. Der
+    Exitcode ist 1, wenn mindestens ein Member Failed ist. Fehler vor dem ersten Member (Master) beenden das Skript mit
+    einer Ausnahme.
 
 .NOTES
     Voraussetzungen:
@@ -169,7 +233,9 @@
               RoleAssignmentSchedule.ReadWrite.Directory, User.Read
       Member  TenantGovernance-Invitation.ReadWrite.All, TenantGovernance-Request.ReadWrite.All,
               RoleEligibilitySchedule.Read.Directory, RoleAssignmentSchedule.ReadWrite.Directory, User.Read
-              (TenantGovernance-Request.ReadWrite.All ist für die Annahme in Phase 2 vorgesehen.)
+              (TenantGovernance-Request.ReadWrite.All dient in Phase 2 dem Anlegen der Requests im Master, dem Lesen
+              der Requests im Master und im Member und der Annahme im Member. Die Template-Ermittlung braucht im
+              Master nur TenantGovernance-PolicyTemplate.Read.All; es kommt kein Scope hinzu.)
 
     Anmeldungen je Tenant (interaktiv, Browser):
       - Rolle vor der ersten Anmeldung bereits aktiv: 1 Anmeldung je Tenant.
@@ -187,14 +253,30 @@
     Master-Token, trifft das alle noch offenen Member, und sie sind in einem neuen Lauf zu bearbeiten.
 
     API-Versionen:
-      Alle Aufrufe nutzen ausschließlich Microsoft Graph v1.0 (einschließlich der PIM-Endpunkte
+      Alle Aufrufe nutzen Microsoft Graph v1.0 (einschließlich der PIM-Endpunkte
       roleAssignmentScheduleInstances/filterByCurrentUser, roleEligibilityScheduleInstances/filterByCurrentUser
-      und roleAssignmentScheduleRequests). Es werden keine Beta-Endpunkte verwendet.
+      und roleAssignmentScheduleRequests, governancePolicyTemplates für die Template-Ermittlung sowie
+      governanceRequests für Anlegen, Lesen und Annahme). Einzige Ausnahme: Scheitert das Anlegen eines Requests mit
+      v1.0, folgt genau ein Versuch mit beta (POST .../beta/directory/tenantGovernance/governanceRequests mit
+      governancePolicyTemplate@odata.bind und der beta-URL des Templates; Entscheidung Lennart). Der Rückfall wird als
+      WARN protokolliert; es gibt keine weiteren Beta-Aufrufe.
 
     Grenzen:
-      - Phase 2 (Request, Annahme, Abgleich, Terminierung) ist nicht umgesetzt. Die Abgleichsfunktionen
-        (Get-ReconciliationPlan und Hilfsfunktionen) sind vorhanden, aber nicht eingebunden. Verwaiste
-        Beziehungen werden nur gemeldet, nie terminiert.
+      - Phase 2 legt Requests an, nimmt sie an und prüft die Beziehungen. Terminierung gehört nicht dazu: Verwaiste
+        (Orphan) und leere (Empty) Beziehungen werden nur als WARNING gemeldet, nie terminiert, und eine veraltete
+        Beziehung wird nur über einen neuen Request erneuert.
+      - Angenommen werden nur Requests, die dieser Lauf angelegt hat. Besteht für ein Template schon ein offener Request
+        (PendingRequest), legt das Skript keinen weiteren an und nimmt den offenen nicht an; der Member ist dann Failed,
+        bis der Request im Member bearbeitet wurde oder abgelaufen ist.
+      - Das Anlegen der Requests bricht beim ersten Fehler ab (weitere Aufrufe würden mit hoher Wahrscheinlichkeit
+        ebenfalls scheitern und den Schutzschalter der Engine öffnen); bereits angelegte Requests werden noch
+        angenommen und geprüft. Ein leeres Template ohne Beziehung (weder Rollenzuweisungen noch Anwendungen) wird nicht
+        angefordert.
+      - Vor dem ersten Schreibzugriff von Phase 2 müssen beide Tokens noch mindestens 5 Minuten gelten.
+      - Die Template-Ermittlung verwaltet nur Namen der Form <Präfix>-Tier<n>-<nn>. Altnamen wie Bnk-Tier0-Global
+        gelten als nicht verwaltet (Warnung 'Nicht verwaltet'), auch wenn New-GovernancePolicyTemplate.ps1 sie
+        mitverwaltet. Assignments in der Tabelle zählt die Einträge von delegatedAdministrationRoleAssignments
+        (Rollenzuweisungen), Applications die von multiTenantApplicationsToProvision.
       - Die PIM-Aktivierung unterstützt direkte und gruppenbasierte Entra-Rollenberechtigungen
         (unifiedRoleAssignmentScheduleRequest, selfActivate). Verlangt die PIM-Richtlinie eine Genehmigung
         (PendingApproval) oder einen zusätzlichen Authentifizierungskontext, bricht das Skript mit einem Hinweis
@@ -209,8 +291,8 @@
       - Tokens werden nie gespeichert, protokolliert oder in Fehlertexte übernommen.
       - Außer Microsoft Graph wird nur der öffentliche Metadatenendpunkt von login.microsoftonline.com abgefragt
         (FQDN zu Tenant-ID, ohne Anmeldedaten).
-      - Die Logdatei enthält Tenant-FQDNs, Tenant-IDs, Einladungs-IDs, angemeldete Konten und ggf. PIM-Ticketangaben,
-        aber niemals Tokenwerte oder Bearer-Header.
+      - Die Logdatei enthält Tenant-FQDNs, Tenant-IDs, Einladungs- und Request-IDs, Template-Namen, angemeldete
+        Konten und ggf. PIM-Ticketangaben, aber niemals Tokenwerte oder Bearer-Header.
 #>
 
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
@@ -256,8 +338,10 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-# Ausschließlich Microsoft Graph v1.0 (auch für die PIM-Prüfung und -Aktivierung).
+# Microsoft Graph v1.0 (auch für die PIM-Prüfung und -Aktivierung). Einzige Ausnahme: der einmalige Rückfall auf beta,
+# wenn das Anlegen eines Governance Requests mit v1.0 fehlschlägt (New-GovernanceRequest; Entscheidung Lennart).
 $script:GraphV1 = 'https://graph.microsoft.com/v1.0'
+$script:GraphBeta = 'https://graph.microsoft.com/beta'
 $script:InvitationsEndpoint = "$($script:GraphV1)/directory/tenantGovernance/governanceInvitations"
 $script:RelationshipsEndpoint = "$($script:GraphV1)/directory/tenantGovernance/governanceRelationships"
 $script:SettingsEndpoint = "$($script:GraphV1)/directory/tenantGovernance/settings"
@@ -265,6 +349,10 @@ $script:MeEndpoint = "$($script:GraphV1)/me"
 $script:RoleAssignmentInstancesEndpoint = "$($script:GraphV1)/roleManagement/directory/roleAssignmentScheduleInstances/filterByCurrentUser(on='principal')"
 $script:RoleEligibilityInstancesEndpoint = "$($script:GraphV1)/roleManagement/directory/roleEligibilityScheduleInstances/filterByCurrentUser(on='principal')"
 $script:RoleAssignmentRequestsEndpoint = "$($script:GraphV1)/roleManagement/directory/roleAssignmentScheduleRequests"
+$script:PolicyTemplatesEndpoint = "$($script:GraphV1)/directory/tenantGovernance/governancePolicyTemplates"
+$script:RequestsEndpoint = "$($script:GraphV1)/directory/tenantGovernance/governanceRequests"
+$script:BetaPolicyTemplatesEndpoint = "$($script:GraphBeta)/directory/tenantGovernance/governancePolicyTemplates"
+$script:BetaRequestsEndpoint = "$($script:GraphBeta)/directory/tenantGovernance/governanceRequests"
 
 # Anmeldung: Standard-Scope und öffentlicher Client, für den die Einwilligung in den Tenants vorab besteht.
 $script:GraphDefaultScope = 'https://graph.microsoft.com/.default'
@@ -289,6 +377,16 @@ $script:MemberRequiredScopes = @(
     'TenantGovernance-Request.ReadWrite.All'
 ) + $script:PimRequiredScopes
 
+# Tenant-Gruppen der Konfiguration (governanceRelationships.json) und ihr Namenspräfix der Templates
+# (<Präfix>-Tier<n>-<nn>). Entscheidung Lennart (20. und 23.11.): Bnk, Atr und Rss. Ein Member gehört
+# genau einer Gruppe an; Atruvia stellt das sicher. Das Systemtemplate 'default' wird nie verwaltet.
+$script:TenantGroupPrefixes = [ordered]@{
+    tenantGroupBank     = 'Bnk'
+    tenantGroupInhouse  = 'Atr'
+    tenantGroupResource = 'Rss'
+}
+$script:DefaultTemplateId = 'default'
+
 $script:PrimaryGovernanceRoleName = 'Tenant Governance Administrator'
 $script:FallbackGovernanceRoleName = 'Global Administrator'
 # Feste Reihenfolge der Rollen. Die Rollen-IDs werden zur Laufzeit über den Anzeigenamen ermittelt (keine festen IDs).
@@ -297,6 +395,9 @@ $script:DefaultActivationDurationMinutes = 60
 $script:DefaultActivationJustification = 'Automatisierter Governance-Handshake (Invoke-GovernanceHandshake.ps1)'
 # Tokens werden nicht erneuert: Je Tenant müssen mindestens so viele Minuten Token- und Rollenlaufzeit bleiben.
 $script:MinimumRemainingMinutes = 15
+# Phase 2 legt Requests an und nimmt sie an: Vor dem ersten Schreibzugriff müssen beide Sitzungen noch so lange gelten,
+# damit kein Request ohne Annahme zurückbleibt.
+$script:Phase2MinimumMinutes = 5
 
 # Engine und Lauf.
 $script:EngineRequiredFiles = @(
@@ -322,6 +423,8 @@ $script:GraphMaximumDelaySeconds = 30
 $script:GraphRequestTimeoutSeconds = 60
 
 $script:GuidPattern = '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
+# IDs von Templates und Requests stehen im Pfad oder in einer URL: nur Buchstaben, Ziffern, Bindestrich und Unterstrich.
+$script:SafeIdPattern = '^[0-9A-Za-z_-]{1,64}$'
 $script:LogFilePath = $null
 
 # Aktive Governance-Sitzung; nur Use-GovernanceSession setzt und stellt sie wieder her.
@@ -2822,7 +2925,151 @@ function Confirm-GovernanceInvitation {
 }
 
 # ---------------------------------------------------------------------------
-# Abgleich der Beziehungen mit den Templates (Phase 2, noch nicht eingebunden)
+# Template-Ermittlung (Phase 2, nur lesend)
+# ---------------------------------------------------------------------------
+
+function ConvertTo-TemplateVersionNumber {
+    <#
+    .SYNOPSIS
+        Wandelt die Version eines Templates in eine ganze Zahl um; ist der Wert keine ganze Zahl, $null.
+    .DESCRIPTION
+        Graph liefert die Version als Text ('3'; die Dokumentation zeigt auch '1.0'). '3' und '3.0' ergeben 3.
+        Leere Werte, Text und Versionen mit Nachkommaanteil (etwa '1.5') ergeben $null. Die Auswertung baut auf
+        ConvertTo-GovernanceVersion auf, damit '1' und '1.0' im ganzen Skript gleich gelesen werden.
+    #>
+    param(
+        [AllowNull()]
+        [object] $Value
+    )
+
+    $version = ConvertTo-GovernanceVersion -Value $Value
+
+    if ($null -eq $version -or $version.Minor -ne 0 -or $version.Build -gt 0 -or $version.Revision -gt 0) {
+        return $null
+    }
+
+    return [int] $version.Major
+}
+
+function Get-ManagedTemplate {
+    <#
+    .SYNOPSIS
+        Liest die Policy Templates des Masters aus Microsoft Graph und liefert die verwalteten Templates eines Präfixes.
+    .DESCRIPTION
+        Nur lesend: GET /directory/tenantGovernance/governancePolicyTemplates (v1.0) über Invoke-Graph, alle Seiten
+        (@odata.nextLink). Die Templates kommen immer aus Graph; der Ordner governanceTemplates wird nie gelesen. Der
+        Aufruf gehört in die Master-Sitzung (Berechtigung TenantGovernance-PolicyTemplate.Read.All).
+
+        Verwaltet ist ein Template, dessen Anzeigename ohne Beachtung der Groß-/Kleinschreibung zu
+        <Präfix>-Tier<n>-<nn> passt (das Präfix wird mit [regex]::Escape maskiert, n und nn sind Ziffern 0 bis 9).
+        Nicht verwaltet und nie geliefert sind:
+          - das Systemtemplate mit der ID 'default' (gezählt als DefaultSkipped),
+          - Namen, die mit dem Präfix beginnen, aber nicht zum Muster passen, etwa Altnamen wie 'Bnk-Tier0-Global'
+            (Warnung 'Nicht verwaltet' mit dem Namen; gezählt als UnmanagedPrefix),
+          - alle anderen Namen, also Templates anderer Tenant-Gruppen (nur gezählt als OtherGroup, ohne Warnung).
+        Die Ergebnisse sind nach Tier und dann nach Teil (jeweils numerisch) sortiert.
+    .PARAMETER Prefix
+        Template-Präfix der Tenant-Gruppe (Bnk, Atr oder Rss).
+    .PARAMETER Statistic
+        Optional. Eine Hashtable, die die Funktion mit den Zählwerten füllt: Managed, OtherGroup, UnmanagedPrefix
+        und DefaultSkipped.
+    .PARAMETER AllTemplate
+        Optional. Eine Liste, die die Funktion mit Id und DisplayName aller gelesenen Templates füllt, auch mit denen
+        anderer Gruppen und mit default. Phase 2 braucht sie, um Beziehungen ohne Template (Orphan) von Beziehungen zu
+        Templates anderer Gruppen (OtherGroup) zu unterscheiden.
+    .OUTPUTS
+        Je Template ein Objekt mit Id, DisplayName, Version (ganze Zahl; $null, wenn Graph keine liefert), Tier, Part,
+        RoleCount (Einträge in delegatedAdministrationRoleAssignments) und ApplicationCount (Einträge in
+        multiTenantApplicationsToProvision). Aufruf immer mit @(...).
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
+        [string] $Prefix,
+
+        [hashtable] $Statistic,
+
+        [System.Collections.Generic.List[object]] $AllTemplate
+    )
+
+    Assert-SessionKind -Kind Master -Operation 'Get-ManagedTemplate'
+
+    $comparison = [System.StringComparison]::OrdinalIgnoreCase
+    $options = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor
+        [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
+    $nameRegex = [regex]::new(('^{0}-Tier([0-9]+)-([0-9]+)$' -f [regex]::Escape($Prefix)), $options)
+    $managed = [System.Collections.Generic.List[object]]::new()
+    $otherGroup = 0
+    $unmanagedPrefix = 0
+    $defaultSkipped = 0
+
+    foreach ($item in @(Get-GraphCollection -Uri $script:PolicyTemplatesEndpoint)) {
+        $id = [string] (Get-SafeProperty -InputObject $item -Name 'id')
+        $name = [string] (Get-SafeProperty -InputObject $item -Name 'displayName')
+
+        if ($PSBoundParameters.ContainsKey('AllTemplate')) {
+            $AllTemplate.Add([pscustomobject]@{ Id = $id; DisplayName = $name })
+        }
+
+        if ([string]::Equals($id, $script:DefaultTemplateId, $comparison)) {
+            $defaultSkipped++
+            continue
+        }
+
+        $match = $nameRegex.Match($name)
+        $tier = 0
+        $part = 0
+        $isManaged = $match.Success -and
+            [int]::TryParse($match.Groups[1].Value, [ref] $tier) -and
+            [int]::TryParse($match.Groups[2].Value, [ref] $part)
+
+        if (-not $isManaged) {
+            if ($name.StartsWith($Prefix, $comparison)) {
+                $unmanagedPrefix++
+                Write-Log -Level WARN -Message (
+                    "Nicht verwaltet: Das Template '$name' (ID $id) beginnt mit dem Präfix '$Prefix', passt aber " +
+                    "nicht zum Muster '${Prefix}-Tier<n>-<nn>' und wird ignoriert."
+                )
+            }
+            else {
+                $otherGroup++
+            }
+
+            continue
+        }
+
+        $rawVersion = Get-SafeProperty -InputObject $item -Name 'version'
+        $version = ConvertTo-TemplateVersionNumber -Value $rawVersion
+
+        if ($null -eq $version) {
+            Write-Log -Level WARN -Message (
+                "Template '$name' (ID $id): Die Version '$([string] $rawVersion)' ist keine ganze Zahl und bleibt leer."
+            )
+        }
+
+        $managed.Add([pscustomobject]@{
+                Id               = $id
+                DisplayName      = $name
+                Version          = $version
+                Tier             = $tier
+                Part             = $part
+                RoleCount        = @(Get-SafeArray -InputObject $item -Name 'delegatedAdministrationRoleAssignments').Count
+                ApplicationCount = @(Get-SafeArray -InputObject $item -Name 'multiTenantApplicationsToProvision').Count
+            })
+    }
+
+    if ($PSBoundParameters.ContainsKey('Statistic')) {
+        $Statistic['Managed'] = $managed.Count
+        $Statistic['OtherGroup'] = $otherGroup
+        $Statistic['UnmanagedPrefix'] = $unmanagedPrefix
+        $Statistic['DefaultSkipped'] = $defaultSkipped
+    }
+
+    $managed | Sort-Object -Property Tier, Part, DisplayName, Id
+}
+
+# ---------------------------------------------------------------------------
+# Phase 2: Abgleich, Requests und Annahme
 # ---------------------------------------------------------------------------
 
 function ConvertTo-GovernanceVersion {
@@ -2861,10 +3108,27 @@ function ConvertTo-GovernanceVersion {
     return $null
 }
 
-function Compare-GovernanceVersion {
+function Get-VersionText {
     <#
     .SYNOPSIS
-        Vergleicht zwei Versionen (-1, 0 oder 1); $null, wenn eine Seite fehlt oder keine Version ist.
+        Liefert eine Version als Text für Meldungen; ist keine Version lesbar, 'unbekannt'.
+    #>
+    param(
+        [AllowNull()]
+        [object] $Value
+    )
+
+    if ($null -eq $Value) {
+        return 'unbekannt'
+    }
+
+    return [string] $Value
+}
+
+function Test-VersionEqual {
+    <#
+    .SYNOPSIS
+        Vergleicht zwei Versionen als ganze Zahlen; ist eine Seite keine Version ($null), sind sie nicht gleich.
     #>
     param(
         [AllowNull()]
@@ -2874,218 +3138,1508 @@ function Compare-GovernanceVersion {
         [object] $Right
     )
 
-    $leftVersion = ConvertTo-GovernanceVersion -Value $Left
-    $rightVersion = ConvertTo-GovernanceVersion -Value $Right
-
-    if ($null -eq $leftVersion -or $null -eq $rightVersion) {
-        return $null
+    if ($null -eq $Left -or $null -eq $Right) {
+        return $false
     }
 
-    return $leftVersion.CompareTo($rightVersion)
+    return [int] $Left -eq [int] $Right
 }
 
-function Get-PolicySignature {
+function Get-RelationshipPolicy {
     <#
     .SYNOPSIS
-        Erzeugt eine kanonische Signatur der Rollenzuweisungen und Anwendungen eines Templates oder
-        policySnapshots.
-    .DESCRIPTION
-        Berücksichtigt je Zuweisung die Gruppen-ID und die roleTemplate-IDs sowie je Anwendung appId,
-        resourceAppId, Berechtigungs-ID und Berechtigungstyp. Namen und governedTenantCanTerminate bleiben
-        unberücksichtigt, da sie nicht in beiden Quellen vorliegen. Alles wird kleingeschrieben und sortiert.
-        Die Signatur ersetzt den Versionsvergleich, wenn keine Version vorliegt.
-    #>
-    param(
-        [AllowNull()]
-        [object] $Policy
-    )
-
-    $lines = [System.Collections.Generic.List[string]]::new()
-    $ordinal = [System.StringComparer]::Ordinal
-
-    foreach ($assignment in @(Get-SafeArray -InputObject $Policy -Name 'delegatedAdministrationRoleAssignments')) {
-        $group = Get-SafeProperty -InputObject $assignment -Name 'group'
-        $groupId = ([string] (Get-SafeProperty -InputObject $group -Name 'id')).ToLowerInvariant()
-        $roleIds = [System.Collections.Generic.List[string]]::new()
-
-        foreach ($role in @(Get-SafeArray -InputObject $assignment -Name 'roleTemplates')) {
-            $roleIds.Add(([string] (Get-SafeProperty -InputObject $role -Name 'id')).ToLowerInvariant())
-        }
-
-        $roleIds.Sort($ordinal)
-        $lines.Add(('role|{0}|{1}' -f $groupId, ($roleIds -join ',')))
-    }
-
-    foreach ($application in @(Get-SafeArray -InputObject $Policy -Name 'multiTenantApplicationsToProvision')) {
-        $appId = ([string] (Get-SafeProperty -InputObject $application -Name 'appId')).ToLowerInvariant()
-        $permissions = [System.Collections.Generic.List[string]]::new()
-
-        foreach ($resource in @(Get-SafeArray -InputObject $application -Name 'requiredResourceAccesses')) {
-            $resourceAppId = ([string] (Get-SafeProperty -InputObject $resource -Name 'resourceAppId')).ToLowerInvariant()
-
-            foreach ($permission in @(Get-SafeArray -InputObject $resource -Name 'permissions')) {
-                $permissionId = ([string] (Get-SafeProperty -InputObject $permission -Name 'id')).ToLowerInvariant()
-                $permissionType = ([string] (Get-SafeProperty -InputObject $permission -Name 'type')).ToLowerInvariant()
-                $permissions.Add(('{0}/{1}/{2}' -f $resourceAppId, $permissionId, $permissionType))
-            }
-        }
-
-        $permissions.Sort($ordinal)
-        $lines.Add(('app|{0}|{1}' -f $appId, ($permissions -join ',')))
-    }
-
-    $lines.Sort($ordinal)
-
-    return $lines -join [Environment]::NewLine
-}
-
-function Compare-RelationshipWithTemplate {
-    <#
-    .SYNOPSIS
-        Vergleicht den Snapshot einer Beziehung mit dem Template, aus dem sie stammt: 'Current' oder 'Stale'.
-    .DESCRIPTION
-        Verglichen werden policySnapshot.version und die Version des Templates. Sind beide gleich, ist die
-        Beziehung aktuell; jede Abweichung gilt als veraltet (neuer Handshake nötig). policySnapshot.version ist
-        in Microsoft Learn nicht dokumentiert, in echten Antworten aber vorhanden. Fehlt eine der beiden
-        Versionen oder ist sie keine Version, entscheidet die Signatur (Get-PolicySignature), damit eine
-        fehlende Version nicht bei jedem Lauf als veraltet erscheint.
+        Liest policyId und Version aus dem policySnapshot einer Beziehung (Version als ganze Zahl, sonst $null).
     #>
     param(
         [Parameter(Mandatory)]
-        [object] $Relationship,
-
-        [Parameter(Mandatory)]
-        [object] $Template
+        [object] $Relationship
     )
 
     $snapshot = Get-SafeProperty -InputObject $Relationship -Name 'policySnapshot'
-    $versionParameters = @{
-        Left  = Get-SafeProperty -InputObject $snapshot -Name 'version'
-        Right = Get-SafeProperty -InputObject $Template -Name 'version'
-    }
-    $comparison = Compare-GovernanceVersion @versionParameters
 
-    if ($null -ne $comparison) {
-        if ($comparison -eq 0) {
-            return 'Current'
+    return [pscustomobject]@{
+        PolicyId = [string] (Get-SafeProperty -InputObject $snapshot -Name 'policyId')
+        Version  = ConvertTo-TemplateVersionNumber -Value (Get-SafeProperty -InputObject $snapshot -Name 'version')
+    }
+}
+
+function ConvertTo-GovernanceRequestObject {
+    <#
+    .SYNOPSIS
+        Überführt einen Graph-Governance-Request in ein Objekt mit normalisierten Feldern.
+    .DESCRIPTION
+        Template und Version des Requests stehen im policySnapshot (policyId und version; die Version wird als ganze
+        Zahl gelesen, sonst $null). Der Ablauf wird als UTC-Zeit geliefert. RoleCount und ApplicationCount zählen die
+        Einträge von delegatedAdministrationRoleAssignments und multiTenantApplicationsToProvision des Snapshots;
+        Snapshot ist das Rohobjekt für die Anzeige vor der Annahme.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $Item
+    )
+
+    $snapshot = Get-SafeProperty -InputObject $Item -Name 'policySnapshot'
+
+    return [pscustomobject]@{
+        Id                = [string] (Get-SafeProperty -InputObject $Item -Name 'id')
+        GoverningTenantId = [string] (Get-SafeProperty -InputObject $Item -Name 'governingTenantId')
+        GovernedTenantId  = [string] (Get-SafeProperty -InputObject $Item -Name 'governedTenantId')
+        Status            = [string] (Get-SafeProperty -InputObject $Item -Name 'status')
+        PolicyId          = [string] (Get-SafeProperty -InputObject $snapshot -Name 'policyId')
+        Version           = ConvertTo-TemplateVersionNumber -Value (Get-SafeProperty -InputObject $snapshot -Name 'version')
+        ExpirationUtc     = ConvertTo-UtcDateTime -Value (Get-SafeProperty -InputObject $Item -Name 'expirationDateTime')
+        RoleCount         = @(Get-SafeArray -InputObject $snapshot -Name 'delegatedAdministrationRoleAssignments').Count
+        ApplicationCount  = @(Get-SafeArray -InputObject $snapshot -Name 'multiTenantApplicationsToProvision').Count
+        Snapshot          = $snapshot
+    }
+}
+
+function Get-GovernanceRequest {
+    <#
+    .SYNOPSIS
+        Liest die Governance-Requests zwischen einem Master und einem Member; mit -PendingOnly nur die offenen.
+    .DESCRIPTION
+        GET /directory/tenantGovernance/governanceRequests (v1.0, alle Seiten). Die Liste enthält Requests, bei denen
+        der angemeldete Tenant Governing oder Governed Tenant ist. Serverseitig wird nur nach governedTenantId gefiltert
+        (einzelnes Prädikat wie bei Beziehungen und Einladungen); Master, Member, Status und Ablauf werden
+        clientseitig geprüft. Mit -PendingOnly bleiben Requests mit status pending, die nicht abgelaufen sind; fehlt
+        expirationDateTime, gilt der Request als nicht abgelaufen. Der Aufruf gehört in die Sitzung der Art -Kind: der
+        Master liest, was er angelegt hat, der Member, was er annehmen kann. Aufruf immer mit @(...).
+    .OUTPUTS
+        Objekte von ConvertTo-GovernanceRequestObject.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [ValidateSet('Master', 'Member')]
+        [string] $Kind,
+
+        [Parameter(Mandatory)]
+        [string] $GoverningTenantId,
+
+        [Parameter(Mandatory)]
+        [string] $GovernedTenantId,
+
+        [switch] $PendingOnly
+    )
+
+    Assert-SessionKind -Kind $Kind -Operation 'Get-GovernanceRequest'
+
+    foreach ($tenantId in @($GoverningTenantId, $GovernedTenantId)) {
+        if ($tenantId -notmatch $script:GuidPattern) {
+            throw "Ungültige Tenant-ID: $tenantId"
+        }
+    }
+
+    $filter = "governedTenantId eq '$GovernedTenantId'"
+    $uri = '{0}?$filter={1}' -f $script:RequestsEndpoint, [uri]::EscapeDataString($filter)
+    $now = [DateTime]::UtcNow
+
+    foreach ($item in @(Get-GraphCollection -Uri $uri)) {
+        $found = ConvertTo-GovernanceRequestObject -Item $item
+
+        if ($found.GoverningTenantId -ne $GoverningTenantId -or $found.GovernedTenantId -ne $GovernedTenantId) {
+            continue
         }
 
-        return 'Stale'
+        if ($PendingOnly) {
+            if ($found.Status -ne 'pending') {
+                continue
+            }
+
+            if ($null -ne $found.ExpirationUtc -and $found.ExpirationUtc -le $now) {
+                continue
+            }
+        }
+
+        $found
+    }
+}
+
+function Test-GovernanceRequestRefusal {
+    <#
+    .SYNOPSIS
+        Erkennt die Ablehnung eines Requests, weil für das Template schon eine aktive Beziehung besteht.
+    .DESCRIPTION
+        Als Ablehnung gilt HTTP 409 (Conflict) oder eine Fehlermeldung, die auf eine bestehende oder doppelte Beziehung
+        hinweist ('already exists', 'active relationship', 'duplicate' und deutsche Entsprechungen). Der genaue Fehler
+        von Microsoft Graph ist live zu prüfen. Der Aufrufer behandelt die Ablehnung nicht als Fehler, bestätigt aber
+        über eine frische Leseabfrage, dass die aktive Beziehung wirklich besteht.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [System.Management.Automation.ErrorRecord] $ErrorRecord
+    )
+
+    if ((Get-GraphStatusCode -ErrorRecord $ErrorRecord) -eq 409) {
+        return $true
     }
 
-    if ((Get-PolicySignature -Policy $snapshot) -eq (Get-PolicySignature -Policy $Template)) {
-        return 'Current'
+    $text = Get-GraphErrorText -ErrorRecord $ErrorRecord
+    $pattern = '(?i)already\s+(exist|has|have|an?\s+active|active)|(active|existing)\s+(governance\s+)?relationship|duplicate|bereits\s+(vorhanden|eine\s+aktive|aktiv)'
+
+    return [bool] ($text -match $pattern)
+}
+
+function New-GovernanceRequest {
+    <#
+    .SYNOPSIS
+        Legt im Master einen Governance Request für einen Member an, der ein Policy Template trägt.
+    .DESCRIPTION
+        POST /directory/tenantGovernance/governanceRequests (v1.0) mit governedTenantId und
+        tenantGovernancePolicyTemplate@odata.bind (vollständige Template-URL); erwartet wird HTTP 201 mit dem Request
+        (id, status pending, policySnapshot). Der Aufruf gehört in die Master-Sitzung.
+
+        Schlägt der Aufruf mit v1.0 fehl, folgt genau ein Rückfall auf beta (Entscheidung Lennart): POST an den
+        beta-Endpunkt mit governancePolicyTemplate@odata.bind und der beta-URL des Templates; der Rückfall wird als
+        WARN protokolliert. Kein Rückfall gibt es bei HTTP 401, 403 und 429 (die API-Version ist nicht die Ursache)
+        und bei Fehlern ohne HTTP-Antwort (unklar, ob der Request angelegt wurde). Bei einem Serverfehler (HTTP 5xx)
+        prüft die Funktion vor dem Rückfall, ob der v1.0-Aufruf den Request doch angelegt hat, und sendet dann keinen
+        zweiten.
+
+        Lehnt Microsoft Graph den Request ab, weil für das Template schon eine aktive Beziehung besteht
+        (Test-GovernanceRequestRefusal), ist das kein Fehler: Die Funktion liefert Refused = $true. Ob die Beziehung
+        besteht, prüft der Aufrufer.
+    .OUTPUTS
+        PSCustomObject mit Refused, Request (ConvertTo-GovernanceRequestObject; bei Refused $null), Api (v1.0 oder
+        beta) und Message (Text der Ablehnung).
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [string] $GovernedTenantId,
+
+        [Parameter(Mandatory)]
+        [string] $TemplateId
+    )
+
+    Assert-SessionKind -Kind Master -Operation 'New-GovernanceRequest'
+
+    if ($GovernedTenantId -notmatch $script:GuidPattern) {
+        throw "Ungültige Tenant-ID: $GovernedTenantId"
     }
 
-    return 'Stale'
+    if ($TemplateId -notmatch $script:SafeIdPattern) {
+        throw "Ungültige Template-ID: $TemplateId"
+    }
+
+    $comparison = [System.StringComparison]::OrdinalIgnoreCase
+    $v1Body = [ordered]@{
+        governedTenantId                            = $GovernedTenantId
+        'tenantGovernancePolicyTemplate@odata.bind' = "$($script:PolicyTemplatesEndpoint)/$TemplateId"
+    }
+    $api = 'v1.0'
+    $response = $null
+    $v1Error = $null
+
+    try {
+        $response = Invoke-Graph -Method POST -Uri $script:RequestsEndpoint -Body $v1Body
+    }
+    catch {
+        $v1Error = $_
+    }
+
+    if ($null -ne $v1Error) {
+        $v1Text = (Get-GraphErrorText -ErrorRecord $v1Error).Trim()
+
+        if (Test-GovernanceRequestRefusal -ErrorRecord $v1Error) {
+            return [pscustomobject]@{ Refused = $true; Request = $null; Api = $api; Message = $v1Text }
+        }
+
+        $statusCode = Get-GraphStatusCode -ErrorRecord $v1Error
+
+        if ($statusCode -eq 0 -or $statusCode -in @(401, 403, 429)) {
+            throw $v1Error
+        }
+
+        if ($statusCode -ge 500) {
+            # Bei einem Serverfehler ist offen, ob der Request trotzdem angelegt wurde: erst nachsehen, dann beta versuchen.
+            $listParameters = @{
+                Kind              = 'Master'
+                GoverningTenantId = [string] $script:ActiveSession.TenantId
+                GovernedTenantId  = $GovernedTenantId
+                PendingOnly       = $true
+            }
+            $existing = @(
+                Get-GovernanceRequest @listParameters |
+                    Where-Object { [string]::Equals($_.PolicyId, $TemplateId, $comparison) }
+            )
+
+            if ($existing.Count -gt 0) {
+                Write-Log -Level WARN -Message (
+                    "Der v1.0-Aufruf für das Template $TemplateId meldete einen Serverfehler ($v1Text), der Request " +
+                    "$($existing[0].Id) besteht aber; es wird kein zweiter gesendet."
+                )
+
+                return [pscustomobject]@{ Refused = $false; Request = $existing[0]; Api = $api; Message = '' }
+            }
+        }
+
+        Write-Log -Level WARN -Message (
+            "Das Anlegen des Requests für das Template $TemplateId ist mit v1.0 fehlgeschlagen ($v1Text). " +
+            'Einmaliger Rückfall auf beta (Schlüssel governancePolicyTemplate@odata.bind).'
+        )
+
+        $api = 'beta'
+        $betaBody = [ordered]@{
+            governedTenantId                      = $GovernedTenantId
+            'governancePolicyTemplate@odata.bind' = "$($script:BetaPolicyTemplatesEndpoint)/$TemplateId"
+        }
+        $betaError = $null
+
+        try {
+            $response = Invoke-Graph -Method POST -Uri $script:BetaRequestsEndpoint -Body $betaBody
+        }
+        catch {
+            $betaError = $_
+        }
+
+        if ($null -ne $betaError) {
+            $betaText = (Get-GraphErrorText -ErrorRecord $betaError).Trim()
+
+            if (Test-GovernanceRequestRefusal -ErrorRecord $betaError) {
+                return [pscustomobject]@{ Refused = $true; Request = $null; Api = $api; Message = $betaText }
+            }
+
+            throw (
+                "Der Request für das Template $TemplateId konnte weder mit v1.0 noch mit beta angelegt werden. " +
+                "v1.0: $v1Text beta: $betaText"
+            )
+        }
+
+        Write-Log -Message "Der Request für das Template $TemplateId wurde über beta angelegt."
+    }
+
+    $request = if ($null -ne $response) { ConvertTo-GovernanceRequestObject -Item $response } else { $null }
+
+    if ($null -eq $request -or -not $request.Id) {
+        throw (
+            "Die Antwort auf den Request enthält keine ID (API $api). Ob der Request angelegt wurde, ist unklar; die " +
+            'offenen Requests des Members im Master prüfen.'
+        )
+    }
+
+    return [pscustomobject]@{ Refused = $false; Request = $request; Api = $api; Message = '' }
+}
+
+function Approve-GovernanceRequest {
+    <#
+    .SYNOPSIS
+        Nimmt im Member einen offenen Governance Request an (PATCH status = accepted).
+    .DESCRIPTION
+        PATCH /directory/tenantGovernance/governanceRequests/{id} (v1.0) mit status = accepted; nur der Governed Tenant
+        darf annehmen. Die Funktion unterstützt ShouldProcess mit ConfirmImpact High: Ein gewöhnlicher Lauf fragt je
+        Request nach, mit -Confirm:$false entfällt die Rückfrage, und unter -WhatIf wird nichts gesendet. Die Antwort
+        zeigt den neuen Status nicht verlässlich; ob die Beziehung entsteht, prüft Confirm-AcceptedRelationship im
+        Master. Der Aufruf gehört in die Member-Sitzung.
+    .PARAMETER RequestId
+        ID des Requests (aus der Antwort auf das Anlegen).
+    .PARAMETER Target
+        Text für die Rückfrage: Member und Template des Requests.
+    .OUTPUTS
+        'Accepted' (PATCH gesendet) oder 'Declined' (Rückfrage verneint oder -WhatIf; nichts gesendet).
+    #>
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
+    param(
+        [Parameter(Mandatory)]
+        [string] $RequestId,
+
+        [Parameter(Mandatory)]
+        [string] $Target
+    )
+
+    Assert-SessionKind -Kind Member -Operation 'Approve-GovernanceRequest'
+
+    if ($RequestId -notmatch $script:SafeIdPattern) {
+        throw "Ungültige Request-ID: $RequestId"
+    }
+
+    if (-not $PSCmdlet.ShouldProcess($Target, "Governance-Request $RequestId annehmen (PATCH status = accepted)")) {
+        return 'Declined'
+    }
+
+    $uri = '{0}/{1}' -f $script:RequestsEndpoint, $RequestId
+    $null = Invoke-Graph -Method PATCH -Uri $uri -Body ([ordered]@{ status = 'accepted' })
+
+    return 'Accepted'
+}
+
+function Find-ActiveRelationship {
+    <#
+    .SYNOPSIS
+        Sucht in einer Liste von Beziehungen die aktive Beziehung zu einem Template, bei Bedarf mit einer Version.
+    .DESCRIPTION
+        Rein rechnerisch, ohne Graph-Aufruf. Es zählen nur Beziehungen, die Test-ManagedRelationship bestehen (status
+        active, nicht addOnTenant, nicht das Systemtemplate default), mit policySnapshot.policyId gleich -PolicyId.
+        Ist -ExpectedVersion gesetzt, muss auch policySnapshot.version als Zahl gleich sein; $null verzichtet auf die
+        Prüfung der Version.
+    .OUTPUTS
+        Die erste passende Beziehung oder $null.
+    #>
+    param(
+        [object[]] $Relationship = @(),
+
+        [Parameter(Mandatory)]
+        [string] $PolicyId,
+
+        [AllowNull()]
+        [object] $ExpectedVersion = $null
+    )
+
+    foreach ($candidate in @($Relationship)) {
+        if ($null -eq $candidate -or -not (Test-ManagedRelationship -Relationship $candidate)) {
+            continue
+        }
+
+        $policy = Get-RelationshipPolicy -Relationship $candidate
+
+        if (-not [string]::Equals($policy.PolicyId, $PolicyId, [System.StringComparison]::OrdinalIgnoreCase)) {
+            continue
+        }
+
+        if ($null -ne $ExpectedVersion -and -not (Test-VersionEqual -Left $policy.Version -Right $ExpectedVersion)) {
+            continue
+        }
+
+        return $candidate
+    }
+
+    return $null
 }
 
 function Get-ReconciliationPlan {
     <#
     .SYNOPSIS
-        Ordnet die Beziehungen eines Members den Templates seiner Tenant-Gruppe zu.
+        Ordnet die verwalteten Templates eines Members den aktiven Beziehungen und offenen Requests zu (ohne Aufruf).
     .DESCRIPTION
-        Jede Beziehung wird über policySnapshot.policyId einem Template zugeordnet; jedes Template soll genau eine
-        Beziehung haben. Ergebnis:
-          Current  Template und Beziehung mit gleicher Version.
-          Stale    Beziehung vorhanden, aber der Snapshot ist veraltet (neuer Handshake nötig).
-          Missing  Template ohne Beziehung (Request erzeugen).
-          Orphans  Beziehung ohne Template der Gruppe. Wird nur gemeldet, nie automatisch terminiert.
-          Skipped  nicht berücksichtigte Beziehungen (nicht aktiv, addOnTenant, Template 'default').
-        -Templates sind die Templates der Tenant-Gruppe des Members, nicht alle Templates des Masters.
-        Die Funktion ist für Phase 2 vorbereitet und in Phase 1 nicht eingebunden.
+        Rein rechnerisch: Die Funktion liest nichts und sendet nichts. Eine Beziehung zählt nur, wenn sie
+        Test-ManagedRelationship besteht (status active, nicht addOnTenant, nicht das Systemtemplate default); sie
+        gehört zu einem Template, wenn policySnapshot.policyId der Template-ID gleicht. Versionen werden als ganze
+        Zahlen verglichen.
+
+        Je verwaltetem Template gilt:
+          Current         Eine aktive Beziehung mit der Version des Templates besteht.
+          Stale           Es besteht eine aktive Beziehung, aber keine mit der Version des Templates (auch wenn eine
+                          der beiden Versionen nicht lesbar ist). Ein neuer Request ist nötig.
+          Missing         Es besteht keine aktive Beziehung. Ein Request ist nötig.
+          PendingRequest  Für ein Template, das sonst Missing oder Stale wäre, liegt schon ein offener Request vor; es
+                          wird kein weiterer angelegt.
+        Nur gemeldet, nie bearbeitet:
+          Orphan          Eine Beziehung, deren policyId zu keinem Template des Masters passt.
+          Empty           Eine Beziehung, deren verwaltetes Template jetzt weder Rollenzuweisungen noch Anwendungen
+                          hat. Sie wird nicht erneuert und weder als Current noch als Stale gezählt.
+          OtherGroup      Eine Beziehung, deren Template existiert, aber nicht zu den verwalteten Templates dieser
+                          Tenant-Gruppe gehört (andere Gruppe oder nicht verwalteter Name).
+        EmptyTemplate sind leere Templates ohne Beziehung: Ein Request würde nur eine leere Beziehung anlegen, daher
+        wird keiner angelegt. Work enthält je Template, für das ein Request anzulegen ist, Template, Kind (Missing
+        oder Stale) und Relationship (bei Stale die vorhandene Beziehung), in der Reihenfolge der Templates.
+    .PARAMETER Template
+        Die verwalteten Templates der Tenant-Gruppe (Get-ManagedTemplate).
+    .PARAMETER KnownTemplate
+        Alle Templates des Masters mit Id (auch die anderer Gruppen und default); sie trennen Orphan von OtherGroup.
+    .PARAMETER Relationship
+        Die Beziehungen des Members aus Microsoft Graph (alle Status).
+    .PARAMETER Request
+        Die offenen Requests des Members (Get-GovernanceRequest -PendingOnly).
     #>
     param(
-        [object[]] $Relationships = @(),
+        [object[]] $Template = @(),
 
-        [object[]] $Templates = @()
+        [object[]] $KnownTemplate = @(),
+
+        [object[]] $Relationship = @(),
+
+        [object[]] $Request = @()
     )
 
-    $managed = [System.Collections.Generic.List[object]]::new()
-    $skipped = [System.Collections.Generic.List[object]]::new()
-    $current = [System.Collections.Generic.List[object]]::new()
-    $stale = [System.Collections.Generic.List[object]]::new()
+    $comparison = [System.StringComparison]::OrdinalIgnoreCase
+    $managedIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $knownIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $missing = [System.Collections.Generic.List[object]]::new()
-    $orphans = [System.Collections.Generic.List[object]]::new()
-    $templateIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $stale = [System.Collections.Generic.List[object]]::new()
+    $current = [System.Collections.Generic.List[object]]::new()
+    $pending = [System.Collections.Generic.List[object]]::new()
+    $orphan = [System.Collections.Generic.List[object]]::new()
+    $empty = [System.Collections.Generic.List[object]]::new()
+    $otherGroup = [System.Collections.Generic.List[object]]::new()
+    $emptyTemplate = [System.Collections.Generic.List[object]]::new()
+    $work = [System.Collections.Generic.List[object]]::new()
+    $active = [System.Collections.Generic.List[object]]::new()
 
-    foreach ($relationship in @($Relationships)) {
-        if ($null -eq $relationship) {
+    foreach ($entry in @($Template)) {
+        if ($null -ne $entry) {
+            [void] $managedIds.Add([string] $entry.Id)
+            [void] $knownIds.Add([string] $entry.Id)
+        }
+    }
+
+    foreach ($entry in @($KnownTemplate)) {
+        if ($null -ne $entry) {
+            [void] $knownIds.Add([string] $entry.Id)
+        }
+    }
+
+    foreach ($entry in @($Relationship)) {
+        if ($null -eq $entry -or -not (Test-ManagedRelationship -Relationship $entry)) {
             continue
         }
 
-        if (Test-ManagedRelationship -Relationship $relationship) {
-            $managed.Add($relationship)
+        $policy = Get-RelationshipPolicy -Relationship $entry
+        $active.Add([pscustomobject]@{ Relationship = $entry; PolicyId = $policy.PolicyId; Version = $policy.Version })
+    }
+
+    foreach ($wrapper in $active) {
+        if ($managedIds.Contains($wrapper.PolicyId)) {
+            continue
+        }
+
+        if ($knownIds.Contains($wrapper.PolicyId)) {
+            $otherGroup.Add($wrapper.Relationship)
         }
         else {
-            $skipped.Add($relationship)
+            $orphan.Add($wrapper.Relationship)
         }
     }
 
-    foreach ($template in @($Templates)) {
-        if ($null -ne $template) {
-            [void] $templateIds.Add([string] (Get-SafeProperty -InputObject $template -Name 'id'))
-        }
-    }
-
-    foreach ($relationship in $managed) {
-        $snapshot = Get-SafeProperty -InputObject $relationship -Name 'policySnapshot'
-        $policyId = [string] (Get-SafeProperty -InputObject $snapshot -Name 'policyId')
-
-        if (-not $templateIds.Contains($policyId)) {
-            $orphans.Add($relationship)
-        }
-    }
-
-    foreach ($template in @($Templates)) {
-        if ($null -eq $template) {
+    foreach ($managedTemplate in @($Template)) {
+        if ($null -eq $managedTemplate) {
             continue
         }
 
-        $templateId = [string] (Get-SafeProperty -InputObject $template -Name 'id')
-        $matching = @(
-            $managed | Where-Object {
-                $snapshot = Get-SafeProperty -InputObject $_ -Name 'policySnapshot'
-                [string] (Get-SafeProperty -InputObject $snapshot -Name 'policyId') -eq $templateId
+        $templateId = [string] $managedTemplate.Id
+        $matching = @($active | Where-Object { [string]::Equals($_.PolicyId, $templateId, $comparison) })
+        $isEmpty = ([int] $managedTemplate.RoleCount -eq 0) -and ([int] $managedTemplate.ApplicationCount -eq 0)
+        $kind = 'Missing'
+        $existing = $null
+
+        if ($matching.Count -gt 0) {
+            if ($isEmpty) {
+                $empty.Add([pscustomobject]@{ Template = $managedTemplate; Relationship = $matching[0].Relationship })
+                continue
+            }
+
+            $upToDate = @($matching | Where-Object { Test-VersionEqual -Left $_.Version -Right $managedTemplate.Version })
+
+            if ($upToDate.Count -gt 0) {
+                $current.Add([pscustomobject]@{ Template = $managedTemplate; Relationship = $upToDate[0].Relationship })
+                continue
+            }
+
+            $kind = 'Stale'
+            $existing = $matching[0].Relationship
+        }
+        elseif ($isEmpty) {
+            $emptyTemplate.Add($managedTemplate)
+            continue
+        }
+
+        $openRequest = @(
+            $Request | Where-Object {
+                $null -ne $_ -and [string]::Equals([string] $_.PolicyId, $templateId, $comparison)
             }
         )
 
-        if ($matching.Count -eq 0) {
-            $missing.Add($template)
+        if ($openRequest.Count -gt 0) {
+            $pending.Add([pscustomobject]@{ Template = $managedTemplate; Request = $openRequest[0] })
             continue
         }
 
-        $currentRelationship = $null
-
-        foreach ($relationship in $matching) {
-            $state = Compare-RelationshipWithTemplate -Relationship $relationship -Template $template
-
-            if ($state -eq 'Current') {
-                $currentRelationship = $relationship
-                break
-            }
-        }
-
-        if ($null -ne $currentRelationship) {
-            $current.Add([pscustomobject]@{ Template = $template; Relationship = $currentRelationship })
+        if ($kind -eq 'Stale') {
+            $stale.Add([pscustomobject]@{ Template = $managedTemplate; Relationship = $existing })
         }
         else {
-            $stale.Add([pscustomobject]@{ Template = $template; Relationship = $matching[0] })
+            $missing.Add($managedTemplate)
+        }
+
+        $work.Add([pscustomobject]@{ Template = $managedTemplate; Kind = $kind; Relationship = $existing })
+    }
+
+    return [pscustomobject]@{
+        Missing        = $missing.ToArray()
+        Stale          = $stale.ToArray()
+        Current        = $current.ToArray()
+        PendingRequest = $pending.ToArray()
+        Orphan         = $orphan.ToArray()
+        Empty          = $empty.ToArray()
+        OtherGroup     = $otherGroup.ToArray()
+        EmptyTemplate  = $emptyTemplate.ToArray()
+        Work           = $work.ToArray()
+    }
+}
+
+function Write-ReconciliationReport {
+    <#
+    .SYNOPSIS
+        Gibt den Abgleich eines Members aus; verwaiste und leere Beziehungen erscheinen als WARNING.
+    .DESCRIPTION
+        Eine Zeile mit den Zählwerten und je Template und Beziehung eine Zeile. Orphan und Empty sind Warnungen
+        (Konsole und, falls gesetzt, -LogPath); sie werden nur gemeldet, es wird nichts terminiert. OtherGroup erscheint
+        ohne Warnung, denn Beziehungen zu Templates anderer Gruppen sind kein Befund.
+    .PARAMETER Reconciliation
+        Das Ergebnis von Get-ReconciliationPlan.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [string] $Member,
+
+        [Parameter(Mandatory)]
+        [object] $Reconciliation
+    )
+
+    $summary = (
+        "Missing $(@($Reconciliation.Missing).Count), Stale $(@($Reconciliation.Stale).Count), " +
+        "Current $(@($Reconciliation.Current).Count), PendingRequest $(@($Reconciliation.PendingRequest).Count), " +
+        "Orphan $(@($Reconciliation.Orphan).Count), Empty $(@($Reconciliation.Empty).Count), " +
+        "OtherGroup $(@($Reconciliation.OtherGroup).Count)"
+    )
+    Write-Log -Message "Abgleich für ${Member}: $summary."
+
+    foreach ($entry in @($Reconciliation.Missing)) {
+        Write-Log -Message (
+            "${Member}: Template '$($entry.DisplayName)' (Version $(Get-VersionText -Value $entry.Version)): keine aktive " +
+            'Beziehung (Missing); ein Request wird angelegt.'
+        )
+    }
+
+    foreach ($entry in @($Reconciliation.Stale)) {
+        $actual = (Get-RelationshipPolicy -Relationship $entry.Relationship).Version
+        Write-Log -Message (
+            "${Member}: Template '$($entry.Template.DisplayName)': Die Beziehung hat die Version " +
+            "$(Get-VersionText -Value $actual), das Template die Version $(Get-VersionText -Value $entry.Template.Version) " +
+            '(Stale); ein neuer Request wird angelegt.'
+        )
+    }
+
+    foreach ($entry in @($Reconciliation.Current)) {
+        Write-Log -Message (
+            "${Member}: Template '$($entry.Template.DisplayName)': Die Beziehung ist aktuell (Current, Version " +
+            "$(Get-VersionText -Value $entry.Template.Version))."
+        )
+    }
+
+    foreach ($entry in @($Reconciliation.PendingRequest)) {
+        Write-Log -Message (
+            "${Member}: Template '$($entry.Template.DisplayName)': Ein offener Request besteht bereits (PendingRequest, " +
+            "ID $($entry.Request.Id)); es wird kein weiterer angelegt."
+        )
+    }
+
+    foreach ($entry in @($Reconciliation.EmptyTemplate)) {
+        Write-Log -Message (
+            "${Member}: Template '$($entry.DisplayName)' hat weder Rollenzuweisungen noch Anwendungen und keine " +
+            'Beziehung; es wird kein Request angelegt.'
+        )
+    }
+
+    foreach ($entry in @($Reconciliation.Orphan)) {
+        $policy = Get-RelationshipPolicy -Relationship $entry
+        $relationshipId = [string] (Get-SafeProperty -InputObject $entry -Name 'id')
+        Write-Log -Level WARN -Message (
+            "${Member}: Verwaiste Beziehung $relationshipId (Orphan): Zu ihrer Template-ID '$($policy.PolicyId)' " +
+            'gibt es im Master kein Template. Sie wird nur gemeldet; es wird nichts terminiert.'
+        )
+    }
+
+    foreach ($entry in @($Reconciliation.Empty)) {
+        $relationshipId = [string] (Get-SafeProperty -InputObject $entry.Relationship -Name 'id')
+        Write-Log -Level WARN -Message (
+            "${Member}: Leere Beziehung $relationshipId (Empty): Das Template '$($entry.Template.DisplayName)' hat " +
+            'weder Rollenzuweisungen noch Anwendungen. Sie wird nur gemeldet; es wird nichts terminiert und nichts ' +
+            'erneuert.'
+        )
+    }
+
+    foreach ($entry in @($Reconciliation.OtherGroup)) {
+        $policy = Get-RelationshipPolicy -Relationship $entry
+        $relationshipId = [string] (Get-SafeProperty -InputObject $entry -Name 'id')
+        Write-Log -Message (
+            "${Member}: Die Beziehung $relationshipId gehört zum Template '$($policy.PolicyId)', das nicht zu den " +
+            'verwalteten Templates dieser Tenant-Gruppe zählt (OtherGroup); sie wird ignoriert.'
+        )
+    }
+}
+
+function Write-RequestSnapshot {
+    <#
+    .SYNOPSIS
+        Gibt vor der Annahme eine Zusammenfassung des Snapshots eines Requests aus: Template, Rollen, Anwendungen.
+    .DESCRIPTION
+        Der Snapshot ist der Inhalt, den der Member mit der Annahme übernimmt. Je Rollenzuweisung erscheinen Gruppe
+        und Rollennamen, je Anwendung Anzeigename und appId. Der Templatename stammt aus dem Template, aus dem der
+        Request angelegt wurde; der Snapshot trägt keinen Namen.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [string] $Member,
+
+        [Parameter(Mandatory)]
+        [object] $Request,
+
+        [Parameter(Mandatory)]
+        [object] $Template
+    )
+
+    Write-Log -Message (
+        "Snapshot des Requests $($Request.Id) für ${Member}: Template '$($Template.DisplayName)' (Version " +
+        "$(Get-VersionText -Value $Request.Version)), Rollenzuweisungen: $($Request.RoleCount), " +
+        "Anwendungen: $($Request.ApplicationCount)."
+    )
+
+    foreach ($roleAssignment in @(Get-SafeArray -InputObject $Request.Snapshot -Name 'delegatedAdministrationRoleAssignments')) {
+        $group = Get-SafeProperty -InputObject $roleAssignment -Name 'group'
+        $roleNames = @(
+            foreach ($role in @(Get-SafeArray -InputObject $roleAssignment -Name 'roleTemplates')) {
+                $roleName = [string] (Get-SafeProperty -InputObject $role -Name 'name')
+
+                if ($roleName) { $roleName } else { [string] (Get-SafeProperty -InputObject $role -Name 'id') }
+            }
+        )
+        Write-Log -Message (
+            "  Rollenzuweisung: Gruppe $([string] (Get-SafeProperty -InputObject $group -Name 'id')): " +
+            ($roleNames -join ', ')
+        )
+    }
+
+    foreach ($application in @(Get-SafeArray -InputObject $Request.Snapshot -Name 'multiTenantApplicationsToProvision')) {
+        Write-Log -Message (
+            "  Anwendung: $([string] (Get-SafeProperty -InputObject $application -Name 'displayName')) " +
+            "($([string] (Get-SafeProperty -InputObject $application -Name 'appId')))"
+        )
+    }
+}
+
+function Wait-GovernanceCondition {
+    <#
+    .SYNOPSIS
+        Wiederholt eine Prüfung mit Backoff, bis sie erfüllt ist oder -TimeoutSeconds abgelaufen sind.
+    .DESCRIPTION
+        Für die Propagation: Ein neuer Request erscheint im Member und eine neue Beziehung im Master erst nach einer
+        Verzögerung. Der Skriptblock liefert $true, wenn die Bedingung erfüllt ist. Die Wartezeit wächst von 2 über 4,
+        8 und 16 auf höchstens 30 Sekunden. Als verstrichene Zeit gilt der größere Wert aus Uhrzeit und Summe der
+        Wartezeiten; bei -TimeoutSeconds 0 erfolgt genau eine Prüfung. Eine Ausnahme des Skriptblocks (etwa ein
+        Graph-Fehler) beendet das Warten und geht an den Aufrufer.
+    .PARAMETER Condition
+        Skriptblock, der $true liefert, sobald die Bedingung erfüllt ist.
+    .PARAMETER Description
+        Text für die Meldung vor jeder Wartezeit.
+    .OUTPUTS
+        PSCustomObject mit Met, Attempts und WaitedSeconds.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [scriptblock] $Condition,
+
+        [Parameter(Mandatory)]
+        [string] $Description,
+
+        [Parameter(Mandatory)]
+        [int] $TimeoutSeconds
+    )
+
+    $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+    $waited = 0
+    $delay = 2
+    $attempt = 0
+
+    while ($true) {
+        $attempt++
+        $outputs = @(& $Condition)
+        $met = ($outputs.Count -gt 0) -and [bool] $outputs[$outputs.Count - 1]
+
+        if ($met) {
+            return [pscustomobject]@{ Met = $true; Attempts = $attempt; WaitedSeconds = $waited }
+        }
+
+        $remaining = $TimeoutSeconds - [Math]::Max($stopwatch.Elapsed.TotalSeconds, $waited)
+
+        if ($remaining -le 0) {
+            return [pscustomobject]@{ Met = $false; Attempts = $attempt; WaitedSeconds = $waited }
+        }
+
+        $pause = [int] [Math]::Min($delay, [Math]::Ceiling($remaining))
+        Write-Log -Message "${Description}. Versuch $attempt, erneuter Versuch in $pause Sekunden."
+        Start-Sleep -Seconds $pause
+        $waited += $pause
+        $delay = [Math]::Min(30, $delay * 2)
+    }
+}
+
+function Invoke-RequestCreation {
+    <#
+    .SYNOPSIS
+        Legt im Master die Requests für die Templates an, die fehlen oder veraltet sind (Missing, Stale).
+    .DESCRIPTION
+        Der Aufruf gehört in die Master-Sitzung. Die Requests entstehen nacheinander (New-GovernanceRequest: v1.0, bei
+        einem Fehler einmal beta). Der erste Fehler beendet die Schleife, denn weitere Aufrufe würden mit hoher
+        Wahrscheinlichkeit ebenfalls scheitern und könnten den Schutzschalter der Engine öffnen; die übrigen Templates
+        bleiben unbearbeitet und erscheinen als Problem.
+
+        Lehnt Microsoft Graph einen Request ab, weil schon eine aktive Beziehung zum Template besteht, liest die
+        Funktion die Beziehungen frisch. Besteht eine aktive Beziehung zum Template, zählt es als Current (eine veraltete
+        Beziehung wird dabei gewarnt, denn sie lässt sich auf diesem Weg nicht erneuern); sonst ist es ein Problem.
+    .PARAMETER Work
+        Die Einträge Work aus Get-ReconciliationPlan (Template und Kind).
+    .OUTPUTS
+        PSCustomObject mit Sent (die angelegten Requests: Template, Kind, RequestId, Request, Api), Current (Anzahl der
+        Ablehnungen, die als Current gelten) und Problems (Meldungen).
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object[]] $Work,
+
+        [Parameter(Mandatory)]
+        [string] $MasterTenantId,
+
+        [Parameter(Mandatory)]
+        [string] $MemberTenantId,
+
+        [Parameter(Mandatory)]
+        [string] $MemberFqdn
+    )
+
+    Assert-SessionKind -Kind Master -Operation 'Invoke-RequestCreation'
+
+    $sent = [System.Collections.Generic.List[object]]::new()
+    $problems = [System.Collections.Generic.List[string]]::new()
+    $currentCount = 0
+    $position = 0
+
+    foreach ($item in $Work) {
+        $position++
+        $name = [string] $item.Template.DisplayName
+        $versionText = Get-VersionText -Value $item.Template.Version
+        Write-Log -Message "${MemberFqdn}: Lege den Request für das Template '$name' (Version $versionText, $($item.Kind)) an."
+
+        try {
+            $attempt = New-GovernanceRequest -GovernedTenantId $MemberTenantId -TemplateId ([string] $item.Template.Id)
+        }
+        catch {
+            $failure = Get-GraphFailureMessage -ErrorRecord $_ -ForbiddenMessage $script:MasterForbiddenMessage
+            $problems.Add("Der Request für das Template '$name' konnte nicht angelegt werden: $failure")
+            break
+        }
+
+        if (-not $attempt.Refused) {
+            Write-Log -Message "${MemberFqdn}: Request $($attempt.Request.Id) für '$name' angelegt (API $($attempt.Api))."
+            $sent.Add([pscustomobject]@{
+                    Template  = $item.Template
+                    Kind      = [string] $item.Kind
+                    RequestId = [string] $attempt.Request.Id
+                    Request   = $attempt.Request
+                    Api       = [string] $attempt.Api
+                })
+            continue
+        }
+
+        # Abgelehnt, weil schon eine aktive Beziehung bestehen soll: frisch lesen und das bestätigen.
+        try {
+            $relationshipParameters = @{
+                GovernedTenantId  = $MemberTenantId
+                GoverningTenantId = $MasterTenantId
+            }
+            $relationships = @(Get-GovernanceRelationship @relationshipParameters)
+        }
+        catch {
+            $failure = Get-GraphFailureMessage -ErrorRecord $_ -ForbiddenMessage $script:MasterForbiddenMessage
+            $problems.Add(
+                "Der Request für das Template '$name' wurde abgelehnt ($($attempt.Message)); die Beziehungen konnten " +
+                "zur Prüfung nicht gelesen werden: $failure"
+            )
+            break
+        }
+
+        if ($null -eq (Find-ActiveRelationship -Relationship $relationships -PolicyId ([string] $item.Template.Id))) {
+            $problems.Add(
+                "Der Request für das Template '$name' wurde abgelehnt ($($attempt.Message)), aber es besteht keine " +
+                'aktive Beziehung zu diesem Template.'
+            )
+            break
+        }
+
+        $currentCount++
+
+        if ($item.Kind -eq 'Stale') {
+            Write-Log -Level WARN -Message (
+                "${MemberFqdn}: Das Template '$name' ist veraltet, doch Microsoft Graph lehnt den Request ab, weil bereits " +
+                'eine aktive Beziehung besteht. Sie zählt als Current; eine Erneuerung ist so nicht möglich (' +
+                "Terminierung gehört nicht zu diesem Lauf). Meldung: $($attempt.Message)"
+            )
+        }
+        else {
+            Write-Log -Message (
+                "${MemberFqdn}: Für das Template '$name' besteht bereits eine aktive Beziehung (Request abgelehnt); " +
+                'sie zählt als Current.'
+            )
+        }
+    }
+
+    $notProcessed = @($Work).Count - $position
+
+    if ($problems.Count -gt 0 -and $notProcessed -gt 0) {
+        $problems.Add("Die übrigen $notProcessed Template(s) wurden nicht bearbeitet.")
+    }
+
+    return [pscustomobject]@{
+        Sent     = $sent.ToArray()
+        Current  = $currentCount
+        Problems = $problems.ToArray()
+    }
+}
+
+function Invoke-RequestAcceptance {
+    <#
+    .SYNOPSIS
+        Nimmt im Member die angelegten Requests an: warten, bis sie sichtbar sind, zuordnen, anzeigen, annehmen.
+    .DESCRIPTION
+        Der Aufruf gehört in die Member-Sitzung. Die Funktion listet die offenen Requests des Members (Backoff 2, 4, 8,
+        16, danach 30 Sekunden, bis alle angelegten sichtbar sind), ordnet jeden angelegten Request über die ID aus der
+        Antwort auf das Anlegen und über die policyId dem Template zu, zeigt den Snapshot (Write-RequestSnapshot) und
+        nimmt ihn mit Approve-GovernanceRequest an (ShouldProcess, ConfirmImpact High). Nie angenommen wird ein
+        Request, der nicht sichtbar ist oder zu einem anderen Template gehört. Weicht die Version des Snapshots von der
+        des Templates ab (das Template hat sich zwischenzeitlich geändert), wird gewarnt und der Snapshot gilt als
+        erwartete Version. Ein Fehler beim Annehmen beendet die Schleife; die übrigen Requests bleiben offen. Eine
+        verneinte Rückfrage lässt nur diesen Request offen.
+    .PARAMETER Sent
+        Die angelegten Requests (Sent aus Invoke-RequestCreation).
+    .OUTPUTS
+        PSCustomObject mit Accepted (Template, Kind, RequestId, ExpectedVersion), Pending (Anzahl der Requests, die
+        offen bleiben) und Problems (Meldungen).
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object[]] $Sent,
+
+        [Parameter(Mandatory)]
+        [string] $MasterTenantId,
+
+        [Parameter(Mandatory)]
+        [string] $MemberTenantId,
+
+        [Parameter(Mandatory)]
+        [string] $MemberFqdn,
+
+        [Parameter(Mandatory)]
+        [int] $TimeoutSeconds
+    )
+
+    Assert-SessionKind -Kind Member -Operation 'Invoke-RequestAcceptance'
+
+    $accepted = [System.Collections.Generic.List[object]]::new()
+    $problems = [System.Collections.Generic.List[string]]::new()
+    $comparison = [System.StringComparison]::OrdinalIgnoreCase
+    $pendingCount = 0
+    $visible = @{}
+
+    try {
+        $waitParameters = @{
+            Description    = 'Die angelegten Requests sind im Member noch nicht sichtbar (Propagation)'
+            TimeoutSeconds = $TimeoutSeconds
+            Condition      = {
+                $openNow = @(
+                    Get-GovernanceRequest -Kind Member -GoverningTenantId $MasterTenantId -GovernedTenantId $MemberTenantId -PendingOnly
+                )
+
+                foreach ($entry in $Sent) {
+                    foreach ($candidate in $openNow) {
+                        if ($candidate.Id -eq $entry.RequestId) {
+                            $visible[$entry.RequestId] = $candidate
+                        }
+                    }
+                }
+
+                return ($visible.Count -ge @($Sent).Count)
+            }
+        }
+        $null = Wait-GovernanceCondition @waitParameters
+    }
+    catch {
+        $failure = Get-GraphFailureMessage -ErrorRecord $_ -ForbiddenMessage $script:MemberForbiddenMessage
+        $problems.Add("Die offenen Requests konnten im Member nicht gelesen werden: $failure Es wurde nichts angenommen.")
+
+        return [pscustomobject]@{
+            Accepted = @()
+            Pending  = @($Sent).Count
+            Problems = $problems.ToArray()
+        }
+    }
+
+    $position = 0
+
+    foreach ($entry in $Sent) {
+        $position++
+        $name = [string] $entry.Template.DisplayName
+
+        if (-not $visible.ContainsKey($entry.RequestId)) {
+            $pendingCount++
+            $problems.Add(
+                "Der Request $($entry.RequestId) für '$name' ist im Member nach $TimeoutSeconds Sekunden nicht sichtbar " +
+                '(Propagation-Timeout); er wurde nicht angenommen und bleibt offen.'
+            )
+            continue
+        }
+
+        $request = $visible[$entry.RequestId]
+
+        if (-not [string]::Equals([string] $request.PolicyId, [string] $entry.Template.Id, $comparison)) {
+            $pendingCount++
+            $problems.Add(
+                "Der Request $($entry.RequestId) gehört zum Template '$($request.PolicyId)' statt zu '$name' " +
+                "($($entry.Template.Id)); er wurde nicht angenommen und bleibt offen."
+            )
+            continue
+        }
+
+        $expectedVersion = $entry.Template.Version
+
+        if ($null -ne $request.Version) {
+            if ($null -ne $expectedVersion -and $request.Version -ne $expectedVersion) {
+                Write-Log -Level WARN -Message (
+                    "${MemberFqdn}: Der Snapshot des Requests für '$name' hat die Version $($request.Version), das Template " +
+                    "bei der Ermittlung die Version $expectedVersion (zwischenzeitlich geändert?). Maßgeblich ist der Snapshot."
+                )
+            }
+
+            $expectedVersion = $request.Version
+        }
+
+        Write-RequestSnapshot -Member $MemberFqdn -Request $request -Template $entry.Template
+
+        try {
+            $outcome = Approve-GovernanceRequest -RequestId ([string] $request.Id) -Target "${MemberFqdn}: Template '$name'"
+        }
+        catch {
+            $failure = Get-GraphFailureMessage -ErrorRecord $_ -ForbiddenMessage $script:MemberForbiddenMessage
+            $unaccepted = @($Sent).Count - $position + 1
+            $pendingCount += $unaccepted
+            $problems.Add(
+                "Der Request für '$name' konnte nicht angenommen werden: $failure Die Annahme wurde abgebrochen; " +
+                "$unaccepted Request(s) bleiben offen."
+            )
+            break
+        }
+
+        if ($outcome -eq 'Accepted') {
+            Write-Log -Message "${MemberFqdn}: Request $($request.Id) für '$name' angenommen."
+            $accepted.Add([pscustomobject]@{
+                    Template        = $entry.Template
+                    Kind            = [string] $entry.Kind
+                    RequestId       = [string] $entry.RequestId
+                    ExpectedVersion = $expectedVersion
+                })
+        }
+        else {
+            $pendingCount++
+            $problems.Add(
+                "Die Annahme des Requests für '$name' wurde nicht bestätigt (Rückfrage verneint); der Request bleibt offen."
+            )
         }
     }
 
     return [pscustomobject]@{
-        Current = $current.ToArray()
-        Stale   = $stale.ToArray()
-        Missing = $missing.ToArray()
-        Orphans = $orphans.ToArray()
-        Skipped = $skipped.ToArray()
+        Accepted = $accepted.ToArray()
+        Pending  = $pendingCount
+        Problems = $problems.ToArray()
     }
+}
+
+function Confirm-AcceptedRelationship {
+    <#
+    .SYNOPSIS
+        Prüft im Master, ob zu den angenommenen Requests aktive Beziehungen mit der erwarteten Version entstanden sind.
+    .DESCRIPTION
+        Der Aufruf gehört in die Master-Sitzung. Die Funktion liest die Beziehungen des Members mit Backoff (2, 4, 8, 16,
+        danach 30 Sekunden) bis -TimeoutSeconds, bis zu jedem angenommenen Request eine Beziehung mit status active,
+        der erwarteten policyId und der erwarteten Version besteht (Find-ActiveRelationship). Ein Graph-Fehler beim Lesen
+        geht an den Aufrufer.
+    .PARAMETER Accepted
+        Die angenommenen Requests (Accepted aus Invoke-RequestAcceptance).
+    .OUTPUTS
+        PSCustomObject mit Verified und Unverified (je die Einträge aus -Accepted).
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object[]] $Accepted,
+
+        [Parameter(Mandatory)]
+        [string] $MasterTenantId,
+
+        [Parameter(Mandatory)]
+        [string] $MemberTenantId,
+
+        [Parameter(Mandatory)]
+        [int] $TimeoutSeconds
+    )
+
+    Assert-SessionKind -Kind Master -Operation 'Confirm-AcceptedRelationship'
+
+    $verified = @{}
+    $waitParameters = @{
+        Description    = 'Die Beziehungen sind im Master noch nicht aktiv (Propagation)'
+        TimeoutSeconds = $TimeoutSeconds
+        Condition      = {
+            $relationships = @(Get-GovernanceRelationship -GovernedTenantId $MemberTenantId -GoverningTenantId $MasterTenantId)
+
+            foreach ($entry in $Accepted) {
+                if ($verified.ContainsKey($entry.RequestId)) {
+                    continue
+                }
+
+                $findParameters = @{
+                    Relationship    = $relationships
+                    PolicyId        = [string] $entry.Template.Id
+                    ExpectedVersion = $entry.ExpectedVersion
+                }
+
+                if ($null -ne (Find-ActiveRelationship @findParameters)) {
+                    $verified[$entry.RequestId] = $true
+                }
+            }
+
+            return ($verified.Count -ge @($Accepted).Count)
+        }
+    }
+    $null = Wait-GovernanceCondition @waitParameters
+
+    return [pscustomobject]@{
+        Verified   = @($Accepted | Where-Object { $verified.ContainsKey($_.RequestId) })
+        Unverified = @($Accepted | Where-Object { -not $verified.ContainsKey($_.RequestId) })
+    }
+}
+
+function Format-Phase2Count {
+    <#
+    .SYNOPSIS
+        Formatiert die Zählwerte von Phase 2 für Meldungen.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [System.Collections.IDictionary] $Count
+    )
+
+    return (
+        "Created $($Count.Created), Renewed $($Count.Renewed), Current $($Count.Current), Pending $($Count.Pending), " +
+        "Orphans $($Count.Orphans), Empty $($Count.Empty)"
+    )
+}
+
+function New-Phase2Result {
+    <#
+    .SYNOPSIS
+        Erzeugt das Ergebnis von Phase 2 für einen Member: Status, Meldung und Zählwerte.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [ValidateSet('Ready', 'Failed', 'Planned')]
+        [string] $Status,
+
+        [Parameter(Mandatory)]
+        [string] $Message,
+
+        [Parameter(Mandatory)]
+        [System.Collections.IDictionary] $Count
+    )
+
+    return [pscustomobject]@{
+        Status  = $Status
+        Message = $Message
+        Created = [int] $Count.Created
+        Renewed = [int] $Count.Renewed
+        Current = [int] $Count.Current
+        Pending = [int] $Count.Pending
+        Orphans = [int] $Count.Orphans
+        Empty   = [int] $Count.Empty
+    }
+}
+
+function Invoke-MemberPhase2 {
+    <#
+    .SYNOPSIS
+        Phase 2 in der offenen Member-Sitzung: Abgleich, Requests anlegen, annehmen und die Beziehungen prüfen.
+    .DESCRIPTION
+        Der Aufruf gehört in Use-GovernanceSession mit der Member-Sitzung (Aufruf aus Invoke-MemberPhase1, in beiden
+        Modi, bei onboarding nach der bestätigten Einladung). Grundlage sind die verwalteten Templates des Members aus
+        der Template-Ermittlung ($Plan.Templates); ohne sie (kein -ConfigurationPath) entfällt Phase 2 und die
+        Funktion liefert $null. Ablauf:
+          1. Master (verschachtelte Master-Sitzung): die Beziehungen des Members und seine offenen Requests lesen.
+          2. Abgleich (Get-ReconciliationPlan) und Ausgabe (Write-ReconciliationReport): Missing, Stale, Current,
+             PendingRequest sowie Orphan, Empty und OtherGroup. Orphan und Empty sind nur eine WARNING; es wird nichts
+             terminiert und nichts erneuert.
+          3. Ein offener Request zu einem Template wird nicht doppelt angelegt und nicht angenommen (angenommen werden
+             nur Requests, die dieser Lauf angelegt hat); der Member ist dann Failed, denn sein Stand ist nicht
+             hergestellt.
+          4. Unter -WhatIf endet die Funktion hier und gibt aus, was gesendet würde (Status Planned).
+          5. Vor dem ersten Schreibzugriff müssen beide Sitzungen noch mindestens 5 Minuten gelten.
+          6. Master: je Missing oder Stale ein Request (Invoke-RequestCreation: v1.0, einmaliger Rückfall auf beta).
+          7. Member: die angelegten Requests auflisten, über Request-ID und policyId zuordnen, den Snapshot anzeigen und
+             annehmen (Invoke-RequestAcceptance; mit Rückfrage je Request, außer mit -Confirm:$false).
+          8. Master: die Beziehungen lesen, bis zu jedem angenommenen Request eine aktive Beziehung mit der erwarteten
+             policyId und Version besteht (Confirm-AcceptedRelationship; Backoff, Zeitlimit -TimeoutSeconds).
+        Created zählt neue Beziehungen (Missing), Renewed erneuerte (Stale), jeweils erst nach der Prüfung in Schritt 8.
+        Current zählt die aktuellen Beziehungen und die Ablehnungen wegen einer bestehenden aktiven Beziehung. Pending
+        zählt offene Requests, Orphans und Empty die gemeldeten Beziehungen. Ready nur, wenn alles gelang; sonst Failed
+        mit der Meldung der Probleme. Die Funktion terminiert nichts.
+    .PARAMETER Plan
+        Der Plan des Members (Get-MemberPlan) mit den Templates und allen bekannten Templates des Masters.
+    .OUTPUTS
+        PSCustomObject mit Status (Ready, Failed, Planned), Message, Created, Renewed, Current, Pending, Orphans und
+        Empty; $null, wenn Phase 2 für diesen Member entfällt.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $MemberSession,
+
+        [Parameter(Mandatory)]
+        [object] $MasterSession,
+
+        [Parameter(Mandatory)]
+        [object] $Plan,
+
+        [Parameter(Mandatory)]
+        [int] $TimeoutSeconds
+    )
+
+    Assert-ActiveSession -Session $MemberSession
+
+    $managed = @(Get-SafeArray -InputObject $Plan -Name 'Templates')
+
+    if ($managed.Count -eq 0) {
+        return $null
+    }
+
+    $memberFqdn = [string] $MemberSession.TenantFqdn
+    $memberId = [string] $MemberSession.TenantId
+    $masterId = [string] $MasterSession.TenantId
+    $problems = [System.Collections.Generic.List[string]]::new()
+    $totals = [ordered]@{ Created = 0; Renewed = 0; Current = 0; Pending = 0; Orphans = 0; Empty = 0 }
+
+    Write-Log -Message "${memberFqdn}: Phase 2 (Abgleich, Request und Annahme) mit $($managed.Count) verwalteten Templates."
+
+    try {
+        $read = Use-GovernanceSession -Session $MasterSession -ScriptBlock {
+            [pscustomobject]@{
+                Relationship = @(Get-GovernanceRelationship -GovernedTenantId $memberId -GoverningTenantId $masterId)
+                Request      = @(Get-GovernanceRequest -Kind Master -GoverningTenantId $masterId -GovernedTenantId $memberId -PendingOnly)
+            }
+        }
+    }
+    catch {
+        $failure = Get-GraphFailureMessage -ErrorRecord $_ -ForbiddenMessage $script:MasterForbiddenMessage
+
+        throw "Die Beziehungen und offenen Requests des Members konnten im Master nicht gelesen werden: $failure"
+    }
+
+    $reconciliationParameters = @{
+        Template      = $managed
+        KnownTemplate = @(Get-SafeArray -InputObject $Plan -Name 'KnownTemplates')
+        Relationship  = @($read.Relationship)
+        Request       = @($read.Request)
+    }
+    $reconciliation = Get-ReconciliationPlan @reconciliationParameters
+    Write-ReconciliationReport -Member $memberFqdn -Reconciliation $reconciliation
+
+    $work = @($reconciliation.Work)
+    $totals.Current = @($reconciliation.Current).Count
+    $totals.Pending = @($reconciliation.PendingRequest).Count
+    $totals.Orphans = @($reconciliation.Orphan).Count
+    $totals.Empty = @($reconciliation.Empty).Count
+
+    if ($totals.Pending -gt 0) {
+        $pendingNames = @(
+            $reconciliation.PendingRequest | ForEach-Object { "'$($_.Template.DisplayName)' (Request $($_.Request.Id))" }
+        ) -join ', '
+        $problems.Add(
+            "Für $($totals.Pending) Template(s) liegt bereits ein offener Request vor: $pendingNames. Er wird weder " +
+            'erneut angelegt noch angenommen; bitte im Member annehmen oder ablehnen (oder ablaufen lassen) und den Lauf ' +
+            'wiederholen.'
+        )
+    }
+
+    if ($WhatIfPreference) {
+        if ($work.Count -eq 0) {
+            Write-Log -Message "WhatIf: ${memberFqdn}: Es ist kein Request zu senden."
+        }
+        else {
+            Write-Log -Message "WhatIf: ${memberFqdn}: $($work.Count) Request(s) würden im Master angelegt; es wird nichts gesendet:"
+
+            foreach ($item in $work) {
+                Write-Log -Message (
+                    "WhatIf:   POST $($script:RequestsEndpoint) mit governedTenantId $memberId und " +
+                    "tenantGovernancePolicyTemplate@odata.bind $($script:PolicyTemplatesEndpoint)/$($item.Template.Id) " +
+                    "(Template '$($item.Template.DisplayName)', Version $(Get-VersionText -Value $item.Template.Version), " +
+                    "$($item.Kind))."
+                )
+            }
+
+            Write-Log -Message (
+                'WhatIf:   Danach würde jeder Request im Member angenommen (PATCH status = accepted; mit Rückfrage je ' +
+                'Request, außer mit -Confirm:$false) und die Beziehung im Master bis zum Status active geprüft.'
+            )
+        }
+
+        $summary = Format-Phase2Count -Count $totals
+
+        if ($problems.Count -gt 0) {
+            $message = 'Phase 2 unvollständig: ' + ($problems -join ' ') + " ($summary)"
+            $status = 'Failed'
+        }
+        elseif ($work.Count -gt 0) {
+            $message = "WhatIf (Phase 2): $($work.Count) Request(s) würden angelegt und angenommen; es wurde nichts gesendet ($summary)."
+            $status = 'Planned'
+        }
+        else {
+            $message = "Phase 2 (WhatIf): Es ist nichts zu senden ($summary)."
+            $status = 'Ready'
+        }
+
+        return New-Phase2Result -Status $status -Message $message -Count $totals
+    }
+
+    $canWrite = $work.Count -gt 0
+
+    if ($canWrite) {
+        # Tokens werden nicht erneuert: Beide Sitzungen müssen für Anlegen, Annahme und Prüfung noch lange genug gelten.
+        try {
+            $null = Assert-SessionLifetime -Session $MemberSession -MinimumMinutes $script:Phase2MinimumMinutes
+            $null = Assert-SessionLifetime -Session $MasterSession -MinimumMinutes $script:Phase2MinimumMinutes
+        }
+        catch {
+            $problems.Add("$($_.Exception.Message) Es wurde kein Request angelegt.")
+            $canWrite = $false
+        }
+    }
+
+    if ($canWrite) {
+        $creationParameters = @{
+            Work           = $work
+            MasterTenantId = $masterId
+            MemberTenantId = $memberId
+            MemberFqdn     = $memberFqdn
+        }
+        $creation = Use-GovernanceSession -Session $MasterSession -ScriptBlock {
+            Invoke-RequestCreation @creationParameters
+        }
+        $totals.Current = $totals.Current + $creation.Current
+
+        foreach ($problem in @($creation.Problems)) {
+            $problems.Add([string] $problem)
+        }
+
+        $sent = @($creation.Sent)
+
+        if ($sent.Count -gt 0) {
+            $acceptanceParameters = @{
+                Sent           = $sent
+                MasterTenantId = $masterId
+                MemberTenantId = $memberId
+                MemberFqdn     = $memberFqdn
+                TimeoutSeconds = $TimeoutSeconds
+            }
+            $acceptance = Invoke-RequestAcceptance @acceptanceParameters
+            $totals.Pending = $totals.Pending + $acceptance.Pending
+
+            foreach ($problem in @($acceptance.Problems)) {
+                $problems.Add([string] $problem)
+            }
+
+            $accepted = @($acceptance.Accepted)
+            $verified = @()
+            $unverified = @()
+
+            if ($accepted.Count -gt 0) {
+                $confirmParameters = @{
+                    Accepted       = $accepted
+                    MasterTenantId = $masterId
+                    MemberTenantId = $memberId
+                    TimeoutSeconds = $TimeoutSeconds
+                }
+
+                try {
+                    $confirmation = Use-GovernanceSession -Session $MasterSession -ScriptBlock {
+                        Confirm-AcceptedRelationship @confirmParameters
+                    }
+                    $verified = @($confirmation.Verified)
+                    $unverified = @($confirmation.Unverified)
+                }
+                catch {
+                    $failure = Get-GraphFailureMessage -ErrorRecord $_ -ForbiddenMessage $script:MasterForbiddenMessage
+                    $problems.Add(
+                        "Die Beziehungen konnten im Master nicht geprüft werden: $failure $($accepted.Count) angenommene(r) " +
+                        'Request(s) sind unbestätigt.'
+                    )
+                }
+            }
+
+            foreach ($entry in $verified) {
+                if ($entry.Kind -eq 'Stale') {
+                    $totals.Renewed = $totals.Renewed + 1
+                }
+                else {
+                    $totals.Created = $totals.Created + 1
+                }
+
+                Write-Log -Message (
+                    "${memberFqdn}: Beziehung zum Template '$($entry.Template.DisplayName)' ist aktiv (Version " +
+                    "$(Get-VersionText -Value $entry.ExpectedVersion), $($entry.Kind))."
+                )
+            }
+
+            foreach ($entry in $unverified) {
+                $problems.Add(
+                    "Die Beziehung zum Template '$($entry.Template.DisplayName)' ist nach $TimeoutSeconds Sekunden nicht " +
+                    "aktiv mit der Version $(Get-VersionText -Value $entry.ExpectedVersion) sichtbar " +
+                    '(Propagation-Timeout); der Request wurde angenommen.'
+                )
+            }
+        }
+    }
+
+    $summary = Format-Phase2Count -Count $totals
+
+    if ($problems.Count -eq 0) {
+        $message = "Phase 2 abgeschlossen: $summary."
+        $status = 'Ready'
+    }
+    else {
+        $message = 'Phase 2 unvollständig: ' + ($problems -join ' ') + " ($summary)"
+        $status = 'Failed'
+    }
+
+    return New-Phase2Result -Status $status -Message $message -Count $totals
 }
 
 # ---------------------------------------------------------------------------
 # Ablauf
 # ---------------------------------------------------------------------------
+
+function Read-GovernanceConfiguration {
+    <#
+    .SYNOPSIS
+        Liest die governanceRelationships.json des Masters und prüft, dass sie zu diesem Master gehört.
+    .DESCRIPTION
+        governanceTenantPrimaryDomain muss zu -GoverningTenantFqdn passen (ohne Beachtung der Groß-/Kleinschreibung);
+        sonst bricht die Funktion mit einer Ausnahme ab. Das geschieht vor jeder Anmeldung. Die Datei wird nur
+        gelesen, nie geschrieben; im Lauf wird nichts in JSON gespeichert.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [string] $ConfigurationPath,
+
+        [Parameter(Mandatory)]
+        [string] $GoverningTenantFqdn
+    )
+
+    $configuration = Get-Content -LiteralPath $ConfigurationPath -Raw | ConvertFrom-Json -ErrorAction Stop
+    $configuredMaster = [string] (Get-SafeProperty -InputObject $configuration -Name 'governanceTenantPrimaryDomain')
+
+    if ($configuredMaster -ne $GoverningTenantFqdn) {
+        throw "Die Konfiguration gehört zum Master '$configuredMaster', nicht zu '$GoverningTenantFqdn': $ConfigurationPath"
+    }
+
+    return $configuration
+}
+
+function Get-TenantGroupList {
+    <#
+    .SYNOPSIS
+        Liest die Tenant-Gruppen tenantGroupBank, tenantGroupInhouse und tenantGroupResource aus der Konfiguration.
+    .DESCRIPTION
+        Je Gruppe aus $script:TenantGroupPrefixes ein Objekt mit Name, Prefix und Entries (TenantPrimaryDomain und
+        TenantId; fehlende Werte sind leer). Fehlt eine Gruppe in der Datei, ist ihre Liste leer. Andere Schlüssel
+        tenantGroup* zählen für die Zuordnung zu einem Präfix nicht. Aufruf immer mit @(...).
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $Configuration
+    )
+
+    foreach ($groupName in $script:TenantGroupPrefixes.Keys) {
+        $entries = @(
+            foreach ($entry in @(Get-SafeArray -InputObject $Configuration -Name $groupName)) {
+                [pscustomobject]@{
+                    TenantPrimaryDomain = ([string] (Get-SafeProperty -InputObject $entry -Name 'tenantPrimaryDomain')).Trim()
+                    TenantId            = ([string] (Get-SafeProperty -InputObject $entry -Name 'tenantId')).Trim()
+                }
+            }
+        )
+
+        [pscustomobject]@{
+            Name    = [string] $groupName
+            Prefix  = [string] $script:TenantGroupPrefixes[$groupName]
+            Entries = $entries
+        }
+    }
+}
+
+function Resolve-MemberTenantGroup {
+    <#
+    .SYNOPSIS
+        Ordnet einen Member anhand der Konfiguration genau einer Tenant-Gruppe und damit seinem Template-Präfix zu.
+    .DESCRIPTION
+        Der Member wird über tenantPrimaryDomain (ohne Beachtung der Groß-/Kleinschreibung) oder, wenn der Eintrag
+        eine tenantId trägt, über die Tenant-ID gefunden. Steht er in genau einer Gruppe, liefert die Funktion
+        Gruppe und Präfix. Steht er in mehreren Gruppen oder in keiner, liefert sie eine Fehlermeldung ohne Gruppe:
+        Die Zuordnung wird nie geraten. Mehrere Einträge derselben Gruppe zählen als eine Gruppe. Kein Graph-Aufruf.
+    .PARAMETER TenantGroup
+        Die Gruppen aus Get-TenantGroupList.
+    .PARAMETER ConfigurationPath
+        Optional. Nur für die Fehlermeldung.
+    .OUTPUTS
+        PSCustomObject mit Group, Prefix und Error (leer, wenn die Zuordnung eindeutig ist).
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [string] $MemberFqdn,
+
+        [string] $MemberTenantId = '',
+
+        [Parameter(Mandatory)]
+        [object[]] $TenantGroup,
+
+        [string] $ConfigurationPath = ''
+    )
+
+    $comparison = [System.StringComparison]::OrdinalIgnoreCase
+    $memberGuid = [guid]::Empty
+    $hasMemberGuid = [guid]::TryParse($MemberTenantId, [ref] $memberGuid)
+    $found = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($group in $TenantGroup) {
+        foreach ($entry in @($group.Entries)) {
+            $entryGuid = [guid]::Empty
+            $sameDomain = [bool] $entry.TenantPrimaryDomain -and
+                [string]::Equals($entry.TenantPrimaryDomain, $MemberFqdn, $comparison)
+            $sameId = $hasMemberGuid -and
+                [guid]::TryParse($entry.TenantId, [ref] $entryGuid) -and
+                $entryGuid -eq $memberGuid
+
+            if ($sameDomain -or $sameId) {
+                $found.Add($group)
+                break
+            }
+        }
+    }
+
+    if ($found.Count -eq 1) {
+        return [pscustomobject]@{ Group = $found[0].Name; Prefix = $found[0].Prefix; Error = '' }
+    }
+
+    $where = if ($ConfigurationPath) { "der Konfiguration '$ConfigurationPath'" } else { 'der Konfiguration' }
+
+    if ($found.Count -eq 0) {
+        $known = @($TenantGroup | ForEach-Object { $_.Name }) -join ', '
+        $message = (
+            "Der Member '$MemberFqdn' steht in keiner Tenant-Gruppe ($known) $where. Die Gruppe wird nicht " +
+            'geraten; ohne Gruppe gibt es kein Template-Präfix.'
+        )
+    }
+    else {
+        $names = @($found | ForEach-Object { $_.Name }) -join ', '
+        $message = (
+            "Der Member '$MemberFqdn' steht in mehreren Tenant-Gruppen ($names) $where. Ein Member gehört genau " +
+            'einer Gruppe an; die Gruppe wird nicht geraten.'
+        )
+    }
+
+    return [pscustomobject]@{ Group = ''; Prefix = ''; Error = $message }
+}
 
 function Get-GovernedTenantList {
     <#
@@ -3119,13 +4673,7 @@ function Get-GovernedTenantList {
     }
 
     if ($ConfigurationPath) {
-        $configuration = Get-Content -LiteralPath $ConfigurationPath -Raw | ConvertFrom-Json -ErrorAction Stop
-        $configuredMaster = [string] (Get-SafeProperty -InputObject $configuration -Name 'governanceTenantPrimaryDomain')
-
-        if ($configuredMaster -ne $GoverningTenantFqdn) {
-            throw "Die Konfiguration gehört zum Master '$configuredMaster', nicht zu '$GoverningTenantFqdn': $ConfigurationPath"
-        }
-
+        $configuration = Read-GovernanceConfiguration -ConfigurationPath $ConfigurationPath -GoverningTenantFqdn $GoverningTenantFqdn
         $groups = @($configuration.PSObject.Properties | Where-Object { $_.Name -like 'tenantGroup*' })
 
         foreach ($group in $groups) {
@@ -3192,9 +4740,14 @@ function New-MemberResult {
     .SYNOPSIS
         Erzeugt das Ergebnisobjekt je Member; die Standardansicht zeigt Member, Status, InvitationId und Duration.
     .DESCRIPTION
-        Status: Invited (Einladung im Master bestätigt), Ready (Modus reconciliation, Anmeldung bestätigt), Failed
-        oder Planned (nur -WhatIf). RoleUsed ist die Rolle, mit der der Member bearbeitet wurde; RoleActivated
-        ist $true, wenn das Skript sie aktiviert hat (nicht, wenn sie schon aktiv war).
+        Status: Invited (Phase 1: Einladung im Master bestätigt; Phase 2 lief nicht), Ready (Phase 1 bestätigt, bei
+        Phase 2 alle Beziehungen hergestellt und geprüft), Failed oder Planned (nur -WhatIf). RoleUsed ist die Rolle,
+        mit der der Member bearbeitet wurde; RoleActivated
+        ist $true, wenn das Skript sie aktiviert hat (nicht, wenn sie schon aktiv war). Templates sind die im Master
+        ermittelten verwalteten Templates der Tenant-Gruppe des Members (leer, wenn nichts ermittelt wurde);
+        TemplateCount ist ihre Anzahl. Created, Renewed, Current, Pending, Orphans und Empty sind die Zählwerte von
+        Phase 2 (0, wenn Phase 2 nicht lief): neu angelegte und erneuerte Beziehungen (jeweils nach der Prüfung im
+        Master aktiv), aktuelle Beziehungen, offene Requests sowie gemeldete verwaiste und leere Beziehungen.
     #>
     param(
         [Parameter(Mandatory)]
@@ -3216,8 +4769,24 @@ function New-MemberResult {
 
         [timespan] $Duration = [timespan]::Zero,
 
-        [string] $Message = ''
+        [string] $Message = '',
+
+        [object[]] $Templates = @(),
+
+        [int] $Created = 0,
+
+        [int] $Renewed = 0,
+
+        [int] $Current = 0,
+
+        [int] $Pending = 0,
+
+        [int] $Orphans = 0,
+
+        [int] $Empty = 0
     )
+
+    $discovered = @($Templates | Where-Object { $null -ne $_ })
 
     $result = [pscustomobject]@{
         Member           = $Member
@@ -3230,6 +4799,14 @@ function New-MemberResult {
         Duration         = $Duration.ToString('hh\:mm\:ss')
         DurationSeconds  = [int] [Math]::Round($Duration.TotalSeconds)
         Message          = $Message
+        Templates        = $discovered
+        TemplateCount    = $discovered.Count
+        Created          = $Created
+        Renewed          = $Renewed
+        Current          = $Current
+        Pending          = $Pending
+        Orphans          = $Orphans
+        Empty            = $Empty
     }
 
     $displayProperties = [string[]] @('Member', 'Status', 'InvitationId', 'Duration')
@@ -3290,7 +4867,9 @@ function Get-MemberPlan {
     .PARAMETER MemberTenantId
         Aufgelöste Tenant-ID des Members; leer, wenn sie nicht ermittelt werden konnte.
     .OUTPUTS
-        PSCustomObject mit MemberFqdn, MemberTenantId, Mode, MasterTenantName, ActiveCount, ManagedCount und Error.
+        PSCustomObject mit MemberFqdn, MemberTenantId, Mode, MasterTenantName, ActiveCount, ManagedCount, Error sowie
+        Group, Prefix und Templates (leer; Invoke-TemplateDiscovery füllt sie nach der Modusbestimmung) sowie
+        KnownTemplates (leer; alle Templates des Masters, ebenfalls von Invoke-TemplateDiscovery).
     #>
     param(
         [Parameter(Mandatory)]
@@ -3310,6 +4889,10 @@ function Get-MemberPlan {
         ActiveCount      = 0
         ManagedCount     = 0
         Error            = $null
+        Group            = $null
+        Prefix           = $null
+        Templates        = @()
+        KnownTemplates   = @()
     }
 
     $preflightError = Get-MemberPreflightError -MemberFqdn $MemberFqdn -MemberTenantId $MemberTenantId -MasterTenantId $MasterTenantId
@@ -3356,10 +4939,209 @@ function Get-MemberPlan {
     return $plan
 }
 
+function Write-TemplatePlan {
+    <#
+    .SYNOPSIS
+        Gibt den Template-Plan eines Members aus: eine Tabelle und die Zählung. Es wird nichts gesendet.
+    .DESCRIPTION
+        Die Tabelle hat die Spalten Member, Group, Prefix, Template, Version, Tier, Assignments und Applications, je
+        verwaltetem Template eine Zeile. Assignments zählt die Einträge von delegatedAdministrationRoleAssignments
+        (Rollenzuweisungen), Applications die von multiTenantApplicationsToProvision. Die Tabelle wird ohne die
+        Formatierung des Hosts gebaut, damit Konsole und Logdatei
+        dieselben Zeilen ohne Steuerzeichen zeigen. Danach folgt die Zählung: verwaltete Templates, ignorierte
+        Templates anderer Gruppen, nicht verwaltete Namen mit dem Präfix und das übersprungene Template default.
+        Ohne verwaltete Templates entfällt die Tabelle; die Zählung bleibt.
+    .PARAMETER Template
+        Die verwalteten Templates aus Get-ManagedTemplate.
+    .PARAMETER Statistic
+        Die Zählwerte aus Get-ManagedTemplate.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [string] $Member,
+
+        [Parameter(Mandatory)]
+        [string] $Group,
+
+        [Parameter(Mandatory)]
+        [string] $Prefix,
+
+        [object[]] $Template = @(),
+
+        [Parameter(Mandatory)]
+        [hashtable] $Statistic
+    )
+
+    $columns = @('Member', 'Group', 'Prefix', 'Template', 'Version', 'Tier', 'Assignments', 'Applications')
+    $numeric = @('Version', 'Tier', 'Assignments', 'Applications')
+    $rows = @(
+        foreach ($item in $Template) {
+            [pscustomobject]@{
+                Member       = $Member
+                Group        = $Group
+                Prefix       = $Prefix
+                Template     = [string] $item.DisplayName
+                Version      = [string] $item.Version
+                Tier         = [string] $item.Tier
+                Assignments  = [string] $item.RoleCount
+                Applications = [string] $item.ApplicationCount
+            }
+        }
+    )
+
+    Write-Log -Message "Template-Plan für ${Member} (Gruppe $Group, Präfix ${Prefix}); es wird nichts gesendet:"
+
+    if ($rows.Count -gt 0) {
+        $width = @{}
+
+        foreach ($column in $columns) {
+            $width[$column] = $column.Length
+
+            foreach ($row in $rows) {
+                $width[$column] = [Math]::Max($width[$column], ([string] $row.$column).Length)
+            }
+        }
+
+        $formatRow = {
+            param([object] $Row)
+
+            $cells = foreach ($column in $columns) {
+                $text = [string] $Row.$column
+
+                if ($numeric -contains $column) { $text.PadLeft($width[$column]) } else { $text.PadRight($width[$column]) }
+            }
+
+            ($cells -join ' ').TrimEnd()
+        }
+        $headerRow = [pscustomobject]@{
+            Member       = 'Member'
+            Group        = 'Group'
+            Prefix       = 'Prefix'
+            Template     = 'Template'
+            Version      = 'Version'
+            Tier         = 'Tier'
+            Assignments  = 'Assignments'
+            Applications = 'Applications'
+        }
+
+        Write-Log -Message (& $formatRow $headerRow)
+        Write-Log -Message (@($columns | ForEach-Object { '-' * $width[$_] }) -join ' ')
+
+        foreach ($row in $rows) {
+            Write-Log -Message (& $formatRow $row)
+        }
+    }
+
+    Write-Log -Message (
+        "Templates im Master für Präfix ${Prefix}: verwaltet: $($Statistic.Managed), " +
+        "ignoriert (andere Gruppen): $($Statistic.OtherGroup), " +
+        "nicht verwaltet (Name mit Präfix): $($Statistic.UnmanagedPrefix), " +
+        "default übersprungen: $($Statistic.DefaultSkipped)."
+    )
+}
+
+function Invoke-TemplateDiscovery {
+    <#
+    .SYNOPSIS
+        Phase 2, nur lesend: Ermittelt im Master die verwalteten Templates der Tenant-Gruppe jedes Members und gibt
+        den Plan aus.
+    .DESCRIPTION
+        Läuft in der Master-Sitzung, nachdem Master-Phase und Modusbestimmung abgeschlossen sind und bevor sich ein
+        Member anmeldet. Der Modus (onboarding oder reconciliation) spielt keine Rolle. Je Member ohne bestehenden
+        Fehler:
+          1. Gruppe und Präfix stammen aus -Assignment (Resolve-MemberTenantGroup). Ist die Zuordnung nicht
+             eindeutig, ist der Member Failed (Error im Plan) und meldet sich nie an.
+          2. Die Templates der Gruppe werden je Präfix einmal gelesen (Get-ManagedTemplate) und für alle Member der
+             Gruppe verwendet.
+          3. Je Member folgen Tabelle und Zählung (Write-TemplatePlan). Hat die Gruppe keine verwalteten Templates,
+             ist der Member Failed mit dem Hinweis, zuerst New-GovernancePolicyTemplate.ps1 auszuführen.
+        Die Funktion sendet nichts: Alle Graph-Aufrufe sind GET, auch unter -WhatIf. Ein Lesefehler im Master löst
+        eine Ausnahme aus; der Aufrufer beendet dann den Lauf vor dem ersten Member. Die Funktion ändert die Pläne:
+        Group, Prefix, Templates, KnownTemplates (alle Templates des Masters mit Id und Anzeigename, auch die anderer
+        Gruppen und default; Phase 2 trennt damit verwaiste Beziehungen von Beziehungen zu Templates anderer Gruppen)
+        und gegebenenfalls Error.
+    .PARAMETER Plan
+        Die Pläne aus Initialize-MasterPhase (Get-MemberPlan).
+    .PARAMETER Assignment
+        Je Member-FQDN das Ergebnis von Resolve-MemberTenantGroup (Group, Prefix, Error).
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]] $Plan,
+
+        [Parameter(Mandatory)]
+        [System.Collections.IDictionary] $Assignment
+    )
+
+    Assert-SessionKind -Kind Master -Operation 'Invoke-TemplateDiscovery'
+
+    $discoveryByPrefix = @{}
+
+    foreach ($memberPlan in $Plan) {
+        if ($null -eq $memberPlan -or $memberPlan.Error) {
+            continue
+        }
+
+        $memberFqdn = [string] $memberPlan.MemberFqdn
+
+        if (-not $Assignment.Contains($memberFqdn)) {
+            throw "Für den Member '$memberFqdn' liegt keine Zuordnung zu einer Tenant-Gruppe vor."
+        }
+
+        $resolved = $Assignment[$memberFqdn]
+
+        if ($resolved.Error) {
+            $memberPlan.Error = [string] $resolved.Error
+            Write-Log -Level WARN -Message "${memberFqdn}: $($memberPlan.Error)"
+            continue
+        }
+
+        $group = [string] $resolved.Group
+        $prefix = [string] $resolved.Prefix
+
+        if (-not $discoveryByPrefix.ContainsKey($prefix)) {
+            $statistic = @{}
+            $allTemplates = [System.Collections.Generic.List[object]]::new()
+            $found = @(Get-ManagedTemplate -Prefix $prefix -Statistic $statistic -AllTemplate $allTemplates)
+            $discoveryByPrefix[$prefix] = [pscustomobject]@{
+                Template  = $found
+                Statistic = $statistic
+                All       = $allTemplates.ToArray()
+            }
+        }
+
+        $discovery = $discoveryByPrefix[$prefix]
+        $planParameters = @{
+            Member    = $memberFqdn
+            Group     = $group
+            Prefix    = $prefix
+            Template  = $discovery.Template
+            Statistic = $discovery.Statistic
+        }
+        Write-TemplatePlan @planParameters
+
+        $memberPlan.Group = $group
+        $memberPlan.Prefix = $prefix
+        $memberPlan.KnownTemplates = $discovery.All
+
+        if ($discovery.Template.Count -eq 0) {
+            $memberPlan.Error = (
+                "Für die Tenant-Gruppe $group (Präfix $prefix) wurden keine Templates gefunden. " +
+                'Zuerst New-GovernancePolicyTemplate.ps1 ausführen.'
+            )
+            Write-Log -Level WARN -Message "${memberFqdn}: $($memberPlan.Error)"
+            continue
+        }
+
+        $memberPlan.Templates = $discovery.Template
+    }
+}
+
 function Invoke-MemberPhase1 {
     <#
     .SYNOPSIS
-        Phase 1 in der offenen Member-Sitzung: Anmeldung, Rolle, Einladung und Bestätigung im Master.
+        Phase 1 in der offenen Member-Sitzung (Anmeldung, Rolle, Einladung, Bestätigung im Master) und anschließend Phase 2.
     .DESCRIPTION
         Der Aufruf gehört in Use-GovernanceSession mit der Member-Sitzung; sonst stoppt die Funktion, bevor etwas
         angemeldet oder gesendet wird. Ablauf:
@@ -3372,10 +5154,12 @@ function Invoke-MemberPhase1 {
              senden (unter -WhatIf nicht gesendet: Planned). Danach bestätigt der Master die Einladung über Graph
              (verschachtelte Master-Sitzung, Backoff für die Propagation). Ist sie nach -TimeoutSeconds nicht
              sichtbar, schlägt der Member fehl.
-          5. Erweiterungspunkt für Phase 2 (nicht umgesetzt; siehe den markierten Kommentar im Code).
+          5. Phase 2 (Invoke-MemberPhase2) in derselben Member-Sitzung, ohne zweite Anmeldung: Abgleich, Requests
+             anlegen, annehmen und prüfen. Status und Meldung ersetzt dann das Ergebnis von Phase 2. Ohne verwaltete
+             Templates (kein -ConfigurationPath) entfällt Phase 2, und das Ergebnis von Phase 1 bleibt.
     .OUTPUTS
-        PSCustomObject mit Status, InvitationId, InvitationReused und Message. Rolle und Dauer ergänzt
-        Invoke-MemberWorkflow.
+        PSCustomObject mit Status, InvitationId, InvitationReused, Message und Phase2 (das Ergebnis von
+        Invoke-MemberPhase2 oder $null). Rolle und Dauer ergänzt Invoke-MemberWorkflow.
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param(
@@ -3445,7 +5229,11 @@ function Invoke-MemberPhase1 {
             Status           = 'Ready'
             InvitationId     = ''
             InvitationReused = $false
-            Message          = 'Anmeldung und Rolle im Member bestätigt (keine Einladung nötig); die Annahme folgt in Phase 2.'
+            Message          = (
+                'Anmeldung und Rolle im Member bestätigt (keine Einladung nötig); ohne -ConfigurationPath entfällt ' +
+                'Phase 2 (Request und Annahme).'
+            )
+            Phase2           = $null
         }
     }
     else {
@@ -3503,23 +5291,26 @@ function Invoke-MemberPhase1 {
             Status           = 'Invited'
             InvitationId     = $confirmed.Id
             InvitationReused = $reused
-            Message          = 'Einladung im Master bestätigt; der Request folgt in Phase 2.'
+            Message          = 'Einladung im Master bestätigt; ohne -ConfigurationPath entfällt Phase 2 (Request und Annahme).'
+            Phase2           = $null
         }
     }
 
-    # =====================================================================================================
-    # PHASE-2-ERWEITERUNGSPUNKT (nicht umgesetzt)
-    # Hier folgt Phase 2 in derselben offenen Member-Sitzung, ohne zweite Anmeldung des Members:
-    #   1. Master-Sitzung (Use-GovernanceSession -Session $MasterSession): den Governance Request mit dem Policy
-    #      Template anlegen (POST governanceRequests).
-    #   2. Member-Sitzung: die Requests des Members auflisten und den Request über policySnapshot.policyId dem
-    #      Template zuordnen.
-    #   3. Member-Sitzung: den Request per PATCH annehmen (status accepted).
-    #   4. Master- und Member-Sitzung: wiederholt lesen, bis die Beziehung den Status active hat (Zeitlimit
-    #      $TimeoutSeconds).
-    # Bereits erfüllt: Rolle bereit, Zugriff geprüft und mindestens 15 Minuten Restlaufzeit (Member). Vor dem
-    # nächsten Member prüft Invoke-MemberWorkflow die Restlaufzeit des Masters erneut.
-    # =====================================================================================================
+    # Phase 2 (Abgleich, Request und Annahme) läuft in derselben offenen Member-Sitzung, ohne zweite Anmeldung des
+    # Members. Ohne verwaltete Templates (kein -ConfigurationPath) liefert sie $null, und das Ergebnis von Phase 1 bleibt.
+    $phase2Parameters = @{
+        MemberSession  = $MemberSession
+        MasterSession  = $MasterSession
+        Plan           = $Plan
+        TimeoutSeconds = $TimeoutSeconds
+    }
+    $phase2 = Invoke-MemberPhase2 @phase2Parameters
+
+    if ($null -ne $phase2) {
+        $outcome.Status = $phase2.Status
+        $outcome.Message = $phase2.Message
+        $outcome.Phase2 = $phase2
+    }
 
     return $outcome
 }
@@ -3530,7 +5321,8 @@ function Invoke-MemberWorkflow {
         Bearbeitet einen Member in einer eigenen Sitzung und liefert immer ein Ergebnisobjekt, auch bei Fehlern.
     .DESCRIPTION
         Prüft vor der Anmeldung die Restlaufzeit des Master-Tokens (mindestens 15 Minuten), legt die Member-Sitzung
-        an und führt Invoke-MemberPhase1 innerhalb von Use-GovernanceSession aus. Die Member-Sitzung bleibt offen,
+        an und führt Invoke-MemberPhase1 innerhalb von Use-GovernanceSession aus; darin läuft auch Phase 2 (Abgleich,
+        Request, Annahme), und die Zählwerte von Phase 2 stehen im Ergebnis. Die Member-Sitzung bleibt offen,
         bis dieser Member fertig oder gescheitert ist. Jeder Fehler, auch ein geöffneter Schutzschalter der Engine,
         macht nur diesen Member zu Failed; die Meldung steht im Ergebnis und im Log, und der Aufrufer macht mit dem
         nächsten Member weiter.
@@ -3611,6 +5403,17 @@ function Invoke-MemberWorkflow {
             RoleActivated    = $memberSession.RoleActivated
             Duration         = $stopwatch.Elapsed
             Message          = $outcome.Message
+            Templates        = @(Get-SafeArray -InputObject $Plan -Name 'Templates')
+        }
+        $phase2 = Get-SafeProperty -InputObject $outcome -Name 'Phase2'
+
+        if ($null -ne $phase2) {
+            $resultParameters.Created = $phase2.Created
+            $resultParameters.Renewed = $phase2.Renewed
+            $resultParameters.Current = $phase2.Current
+            $resultParameters.Pending = $phase2.Pending
+            $resultParameters.Orphans = $phase2.Orphans
+            $resultParameters.Empty = $phase2.Empty
         }
 
         return New-MemberResult @resultParameters
@@ -3627,6 +5430,7 @@ function Invoke-MemberWorkflow {
             RoleActivated = if ($null -ne $memberSession) { [bool] $memberSession.RoleActivated } else { $false }
             Duration      = $stopwatch.Elapsed
             Message       = $failure
+            Templates     = @(Get-SafeArray -InputObject $Plan -Name 'Templates')
         }
 
         return New-MemberResult @failedParameters
@@ -3741,19 +5545,32 @@ function Initialize-MasterPhase {
 function Invoke-HandshakeBatch {
     <#
     .SYNOPSIS
-        Führt Phase 1 für alle Member in einem Lauf aus und liefert je Member ein Ergebnisobjekt.
+        Führt Phase 1 und, mit -ConfigurationPath, Phase 2 für alle Member in einem Lauf aus und liefert je Member ein
+        Ergebnisobjekt.
     .DESCRIPTION
-        Ablauf: höchstens 20 Member und gültige Tenant-Bezeichner prüfen; die Tenant-IDs auflösen (Master zuerst);
-        die Engine starten (im finally-Block gestoppt und freigegeben); die Master-Phase ausführen
-        (Initialize-MasterPhase); danach die Member nacheinander (Invoke-MemberWorkflow). Ein Fehler in der
-        Master-Phase bricht den Lauf vor dem ersten Member mit einer Ausnahme ab. Ein Fehler bei einem Member macht
-        nur diesen Member zu Failed; der Stapel läuft weiter.
+        Ablauf: höchstens 20 Member und gültige Tenant-Bezeichner prüfen; mit -ConfigurationPath die Konfiguration
+        lesen und prüfen, dass sie zum Master gehört (sonst Abbruch vor jeder Auflösung und Anmeldung); die
+        Tenant-IDs auflösen (Master zuerst) und die Tenant-Gruppe jedes Members aus der Konfiguration bestimmen; die
+        Engine starten (im finally-Block gestoppt und freigegeben); die Master-Phase ausführen
+        (Initialize-MasterPhase); mit -ConfigurationPath danach die Templates der Tenant-Gruppen im Master ermitteln
+        (Invoke-TemplateDiscovery, nur lesend); danach die Member nacheinander (Invoke-MemberWorkflow). Ein Fehler in
+        der Master-Phase bricht den Lauf vor dem ersten Member mit einer Ausnahme ab, ebenso ein Lesefehler bei der
+        Template-Ermittlung. Ein Fehler bei einem Member macht nur diesen Member zu Failed; der Stapel läuft weiter.
+
+        Phase 2 (nur mit -ConfigurationPath): Ohne die Konfiguration ist die Tenant-Gruppe der Member nicht
+        bestimmbar; Template-Ermittlung, Request und Annahme entfallen dann, und das Log nennt den Grund. Mit der
+        Konfiguration ist ein Member ohne eindeutige Tenant-Gruppe oder ohne verwaltete Templates seiner Gruppe Failed
+        und wird nicht angemeldet. Jeder andere Member durchläuft nach Phase 1 in seiner offenen Sitzung den Abgleich
+        seiner Beziehungen mit den Templates, legt die Requests für fehlende und veraltete Templates im Master an,
+        nimmt sie im Member an (mit Rückfrage je Request, außer mit -Confirm:$false) und prüft die Beziehungen im
+        Master (Invoke-MemberPhase2). Verwaiste und leere Beziehungen werden nur gemeldet; nichts wird terminiert.
 
         Unter -WhatIf erfolgen nur Anmeldungen und lesende Aufrufe. Eine nur berechtigte Rolle wird nicht
-        aktiviert (Status Planned), und es wird keine Einladung gesendet. Eine vorhandene gültige Einladung wird
-        bestätigt (Status Invited), ein Member im Modus reconciliation bleibt Ready. Ist die Master-Rolle nur
-        berechtigt, sind Modus und Einladungseinstellung nicht lesbar: Alle Member sind dann Planned, und kein
-        Member wird angemeldet.
+        aktiviert (Status Planned), es wird keine Einladung gesendet, und es werden keine Requests angelegt oder
+        angenommen: Das Log nennt, was gesendet würde (Status Planned, wenn Requests anstehen). Eine vorhandene
+        gültige Einladung wird bestätigt, ein Member ohne anstehende Requests ist Ready. Ist die Master-Rolle nur
+        berechtigt, sind Modus, Einladungseinstellung und Templates nicht lesbar: Alle Member sind dann Planned (ein
+        Member ohne eindeutige Tenant-Gruppe Failed), und kein Member wird angemeldet.
     .OUTPUTS
         Je Member ein Ergebnisobjekt von New-MemberResult, in der Reihenfolge der Member.
     #>
@@ -3766,6 +5583,8 @@ function Invoke-HandshakeBatch {
         [Parameter(Mandatory)]
         [ValidateNotNullOrEmpty()]
         [string[]] $GovernedTenantFqdn,
+
+        [string] $ConfigurationPath = '',
 
         [ValidateRange(30, 1440)]
         [int] $RoleActivationDurationMinutes = $script:DefaultActivationDurationMinutes,
@@ -3790,7 +5609,22 @@ function Invoke-HandshakeBatch {
     }
 
     $timeoutSeconds = $TimeoutMinutes * 60
-    Write-Log -Message "Governance-Handshake Phase 1: Master $GoverningTenantFqdn, $(@($GovernedTenantFqdn).Count) Member."
+    Write-Log -Message "Governance-Handshake: Master $GoverningTenantFqdn, $(@($GovernedTenantFqdn).Count) Member."
+
+    # Die Konfiguration wird vor jeder Auflösung und Anmeldung gelesen: Gehört sie nicht zum Master, endet der Lauf hier.
+    $tenantGroups = $null
+
+    if ($ConfigurationPath) {
+        $configuration = Read-GovernanceConfiguration -ConfigurationPath $ConfigurationPath -GoverningTenantFqdn $GoverningTenantFqdn
+        $tenantGroups = @(Get-TenantGroupList -Configuration $configuration)
+    }
+    else {
+        Write-Log -Message (
+            'Phase 2 (Template-Ermittlung) entfällt in diesem Lauf: Ohne -ConfigurationPath ist die Zuordnung der ' +
+            'Member zu einer Tenant-Gruppe und damit das Template-Präfix nicht bestimmbar. Damit entfallen auch Request ' +
+            'und Annahme; es läuft nur Phase 1 (Einladung).'
+        )
+    }
 
     $masterTenantId = Resolve-GovernanceTenantId -Tenant $GoverningTenantFqdn
 
@@ -3811,6 +5645,22 @@ function Invoke-HandshakeBatch {
             }
         }
     )
+
+    # Tenant-Gruppe und Präfix je Member: nur aus der Konfiguration, ohne Aufruf. Einen Fehler setzt später
+    # Invoke-TemplateDiscovery als Fehler des Members.
+    $assignments = @{}
+
+    if ($null -ne $tenantGroups) {
+        foreach ($entry in $members) {
+            $assignmentParameters = @{
+                MemberFqdn        = $entry.Fqdn
+                MemberTenantId    = $entry.TenantId
+                TenantGroup       = $tenantGroups
+                ConfigurationPath = $ConfigurationPath
+            }
+            $assignments[$entry.Fqdn] = Resolve-MemberTenantGroup @assignmentParameters
+        }
+    }
 
     $roleOptions = @{
         RoleActivationDurationMinutes = $RoleActivationDurationMinutes
@@ -3848,6 +5698,13 @@ function Invoke-HandshakeBatch {
                 'die Member werden nicht angemeldet.'
             )
 
+            if ($null -ne $tenantGroups) {
+                Write-Log -Message (
+                    'WhatIf: Aus demselben Grund entfällt die Template-Ermittlung im Master; geprüft wird nur, ob jeder ' +
+                    'Member genau einer Tenant-Gruppe der Konfiguration angehört.'
+                )
+            }
+
             foreach ($entry in $members) {
                 $preflightParameters = @{
                     MemberFqdn     = $entry.Fqdn
@@ -3861,6 +5718,12 @@ function Invoke-HandshakeBatch {
                     continue
                 }
 
+                if ($assignments.ContainsKey($entry.Fqdn) -and $assignments[$entry.Fqdn].Error) {
+                    $groupError = [string] $assignments[$entry.Fqdn].Error
+                    $results.Add((New-MemberResult -Member $entry.Fqdn -Status 'Failed' -Message $groupError))
+                    continue
+                }
+
                 $plannedMessage = (
                     "WhatIf: Die Rolle '$($masterPhase.Session.RoleName)' im Master ist berechtigt, aber nicht " +
                     'aktiv, und würde aktiviert. Ohne sie sind Modus und Einladungseinstellung nicht lesbar; ' +
@@ -3870,6 +5733,28 @@ function Invoke-HandshakeBatch {
             }
         }
         else {
+            # Phase 2, nur lesend: Die Templates der Tenant-Gruppen kommen aus dem Master, bevor sich ein Member anmeldet.
+            if ($null -ne $tenantGroups) {
+                try {
+                    $discoveryParameters = @{
+                        Plan       = @($masterPhase.Plans)
+                        Assignment = $assignments
+                    }
+                    $null = Use-GovernanceSession -Session $masterPhase.Session -ScriptBlock {
+                        Invoke-TemplateDiscovery @discoveryParameters
+                    }
+                }
+                catch {
+                    $failure = Get-GraphFailureMessage -ErrorRecord $_ -ForbiddenMessage $script:MasterForbiddenMessage
+                    Write-Log -Level ERROR -Message "Master ${GoverningTenantFqdn}: Die Template-Ermittlung ist fehlgeschlagen: $failure"
+
+                    throw (
+                        "Der Lauf wurde vor dem ersten Member abgebrochen. Master '$GoverningTenantFqdn': Die " +
+                        "Templates konnten nicht gelesen werden: $failure"
+                    )
+                }
+            }
+
             $total = @($masterPhase.Plans).Count
             $index = 0
 
@@ -3894,7 +5779,14 @@ function Invoke-HandshakeBatch {
                 catch {
                     $failure = Get-GraphFailureMessage -ErrorRecord $_ -ForbiddenMessage $script:MemberForbiddenMessage
                     Write-Log -Level WARN -Message "$($plan.MemberFqdn): $failure"
-                    $results.Add((New-MemberResult -Member $plan.MemberFqdn -Mode ([string] $plan.Mode) -Status 'Failed' -Message $failure))
+                    $failedParameters = @{
+                        Member    = $plan.MemberFqdn
+                        Mode      = [string] $plan.Mode
+                        Status    = 'Failed'
+                        Message   = $failure
+                        Templates = @(Get-SafeArray -InputObject $plan -Name 'Templates')
+                    }
+                    $results.Add((New-MemberResult @failedParameters))
                 }
             }
         }
@@ -3906,10 +5798,19 @@ function Invoke-HandshakeBatch {
     $summary = @(
         $results | Group-Object -Property Status | ForEach-Object { '{0} {1}' -f $_.Count, $_.Name }
     ) -join ', '
-    Write-Log -Message "Phase 1 abgeschlossen: $summary. Phase 2 (Request und Annahme) ist nicht umgesetzt."
+
+    if ($null -ne $tenantGroups) {
+        Write-Log -Message "Phase 1 und 2 abgeschlossen: $summary."
+    }
+    else {
+        Write-Log -Message "Phase 1 abgeschlossen: $summary. Phase 2 (Request und Annahme) entfällt ohne -ConfigurationPath."
+    }
 
     if ($WhatIfPreference) {
-        Write-Log -Message 'WhatIf: Es wurden nur Anmeldungen und lesende Aufrufe ausgeführt; keine Rolle aktiviert, keine Einladung gesendet.'
+        Write-Log -Message (
+            'WhatIf: Es wurden nur Anmeldungen und lesende Aufrufe ausgeführt; keine Rolle aktiviert, keine Einladung ' +
+            'gesendet, keine Requests angelegt oder angenommen.'
+        )
     }
 
     foreach ($failed in @($results | Where-Object { $_.Status -eq 'Failed' })) {
@@ -3943,6 +5844,7 @@ Import-GovernanceEngine -Path $EngineModulePath
 $batchParameters = @{
     GoverningTenantFqdn           = $GoverningTenantFqdn
     GovernedTenantFqdn            = $members
+    ConfigurationPath             = $ConfigurationPath
     RoleActivationDurationMinutes = $RoleActivationDurationMinutes
     RoleActivationJustification   = $RoleActivationJustification
     RoleActivationTicketNumber    = $RoleActivationTicketNumber

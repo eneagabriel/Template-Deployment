@@ -60,6 +60,7 @@ Bnk-Tier1-02
 - **Tier**: `eamTierLevelTagValue` (`0` = ControlPlane, `1` = ManagementPlane).
 - **Teil**: zweistellige Nummer innerhalb des Tiers; ein neues Template erhält die höchste vorhandene Teilnummer plus eins.
 - Die `primaryGovernanceCategory` bleibt informativ und steuert die Gruppierung **nicht**.
+- **Handshake**: `governanceRelationships\Invoke-GovernanceHandshake.ps1` liest die Templates des Masters aus Graph (nie aus diesem Ordner) und verwaltet nur Namen der Form `<TenantGroup>-Tier<Tier>-<Teil>` (ohne Beachtung der Groß-/Kleinschreibung). Das Präfix je Tenant-Gruppe der Konfiguration `governanceRelationships.json` ist `Bnk` (`tenantGroupBank`), `Atr` (`tenantGroupInhouse`) und `Rss` (`tenantGroupResource`); es wird hier mit `-TenantGroup` gesetzt. Altnamen wie `Bnk-Tier0-Global` verwaltet nur dieses Skript; der Handshake meldet sie als nicht verwaltet.
 
 ### Abgleich (Reconcile-Modell)
 
@@ -132,7 +133,7 @@ Die beschriebene Funktionsweise ist im Skript umgesetzt. Geprüft wurde sie wie 
 
 Governance Handshakes werden auf Basis der Konfiguration in JSON erstellt. Die Konfiguration ist der Single-Point-Of-Truth, welche Governance Beziehungen bestehen. 
 
-**Stand:** Die Handshake-Automatisierung ist nur teilweise umgesetzt: `governanceRelationships\Invoke-GovernanceHandshake.ps1` setzt Phase 1 um (der Member sendet die Einladung, der Master bestätigt sie; siehe `governanceRelationships\README.md`). Request des Masters, Annahme und Abgleich der Beziehungen fehlen. `New-GovernancePolicyTemplate.ps1` legt keine Beziehungen an und ändert oder löscht keine. Das folgende JSON ist ein Entwurf und entspricht nicht dem Format der vorhandenen Dateien unter `governanceRelationships\<Tenant>\governanceRelationships.json` (dort: `tenantGroupBank`, `tenantGroupInhouse` und `tenantGroupResource`, ohne Statusfelder). Der Umgang mit Beziehungen, die nicht im JSON erfasst sind, ist nicht festgelegt.
+**Stand:** Die Handshake-Automatisierung ist implementiert, Phase 2 aber nur offline geprüft: `governanceRelationships\Invoke-GovernanceHandshake.ps1` setzt Phase 1 um (der Member sendet die Einladung, der Master bestätigt sie; siehe `governanceRelationships\README.md`). Mit `-ConfigurationPath` folgt Phase 2: Das Skript liest die Templates je Tenant-Gruppe aus dem Master, gleicht sie mit den Beziehungen und offenen Requests des Members ab, legt für fehlende und veraltete Templates Requests im Master an, nimmt sie im Member an und prüft die Beziehungen (siehe `governanceRelationships\README.md`, Abschnitte Template-Ermittlung und Abgleich, Request und Annahme). Verwaiste und leere Beziehungen werden nur gemeldet; Terminierung fehlt. `New-GovernancePolicyTemplate.ps1` legt keine Beziehungen an und ändert oder löscht keine. Das folgende JSON ist ein Entwurf und entspricht nicht dem Format der vorhandenen Dateien unter `governanceRelationships\<Tenant>\governanceRelationships.json` (dort: `tenantGroupBank`, `tenantGroupInhouse` und `tenantGroupResource`, ohne Statusfelder). Der Umgang mit Beziehungen, die nicht im JSON erfasst sind, ist nicht festgelegt.
 
 ```json
 {

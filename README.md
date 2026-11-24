@@ -148,7 +148,7 @@ OneIM Security Groups will be generated from the current deployment JSON files. 
 
 ```powershell
 $tenantFqdn = "bankenit00003681e06.onmicrosoft.com"
-$tenantGroup = "Bnk" # Atr | Res
+$tenantGroup = "Bnk" # Atr | Rss
 $parameters = @{
     Stage = "Entwicklung"
     GovernanceTenantFqdn = "$tenantFqdn"
@@ -182,7 +182,7 @@ $parameters = @{
 
 ```powershell
 $tenantFqdn = "bankenit00003681e06.onmicrosoft.com"
-$tenantGroup = "Bnk" # Atr | Res
+$tenantGroup = "Bnk" # Atr | Rss
 $parameters = @{
     GovernanceTenantFqdn       = $tenantFqdn
     Stage                      = 'Entwicklung'
@@ -238,7 +238,7 @@ OneIM only accepts defined CSV inputs for mass-imports. Templates are stored in 
 
 ```powershell
 $tenantFqdn = "bankenit00003681e06.onmicrosoft.com"
-$tenantGroup = "Bnk" # Atr | Res
+$tenantGroup = "Bnk" # Atr | Rss
 
 $params = @{
     TemplateCsvPath = ".\iam\iamTemplates\OneIM_ImportTemplate_Anlegen_EntraID_Rechtegruppe.csv"
@@ -302,7 +302,7 @@ $params = @{
 
 ### Initial Handshake
 
-The initial handshake has three steps: the Member (governed tenant) sends a governance invitation to the Master (governing tenant), the Master answers with a governance request that carries a template, and the Member accepts it. `governanceRelationships\Invoke-GovernanceHandshake.ps1` automates the first step (phase 1) in one script, one terminal and one engine: it signs in to the Master and then to each Member in the browser, uses or activates the PIM role `Tenant Governance Administrator` (fallback: `Global Administrator`), lets the Member send the invitation (or reuses a valid one) and confirms it in the Master. Start it in `pwsh` (PowerShell 7.6), not in `powershell.exe`, and put the built `AzureApiEngine` module (provided by Lennart, not part of this repository) next to the script. The request and the acceptance (phase 2) are not implemented yet.
+The initial handshake has three steps: the Member (governed tenant) sends a governance invitation to the Master (governing tenant), the Master answers with a governance request that carries a template, and the Member accepts it. `governanceRelationships\Invoke-GovernanceHandshake.ps1` automates them in one script, one terminal and one engine: it signs in to the Master and then to each Member in the browser, uses or activates the PIM role `Tenant Governance Administrator` (fallback: `Global Administrator`), lets the Member send the invitation (or reuses a valid one) and confirms it in the Master (phase 1). With `-ConfigurationPath` it then runs phase 2 in the same Member session: it reads the managed templates of the Member's tenant group from the Master (never from the `governanceTemplates` folder), compares them with the Member's active relationships and open requests (Missing, Stale, Current, PendingRequest), creates one request per missing or stale template in the Master (Graph v1.0, with a single fallback to beta), accepts it in the Member (a confirmation prompt per request; `-Confirm:$false` skips it) and verifies in the Master that the relationship is active with the expected version. Orphan and empty relationships are only reported as warnings; nothing is terminated. Phase 2 is implemented and tested offline only, not live yet. Start the script in `pwsh` (PowerShell 7.6), not in `powershell.exe`, and put the built `AzureApiEngine` module (provided by Lennart, not part of this repository) next to the script.
 
 ```powershell
 $params = @{
@@ -310,10 +310,10 @@ $params = @{
     ConfigurationPath   = ".\governanceRelationships\bankenit00003681e06.onmicrosoft.com\governanceRelationships.json"
 }
 
-# Preview: sign-ins and read-only calls only
+# Preview: sign-ins and read-only calls only; the log names the requests that would be sent
 .\governanceRelationships\Invoke-GovernanceHandshake.ps1 @params -WhatIf
 
-# Run, then show the failed Members (if any)
+# Run (asks before every acceptance; add -Confirm:$false to skip the prompt), then show the failed Members (if any)
 $results = .\governanceRelationships\Invoke-GovernanceHandshake.ps1 @params
 $results | Where-Object Status -eq 'Failed' | Format-List Member, Message
 ```

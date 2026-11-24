@@ -1,10 +1,10 @@
 {
   "@context": "https://graph.microsoft.com/beta/$metadata#directory/tenantGovernance/governancePolicyTemplates/$entity",
-  "id": "0fb49fde-7acb-4fe8-b300-fc5e57bdbde1",
+  "id": "b8ea4146-1b1b-4438-82ea-d7020ec84910",
   "displayName": "Bnk-Tier1-01",
   "description": "",
-  "createdDateTime": "2026-11-20T12:50:17.8875294Z",
-  "lastModifiedDateTime": "2026-11-20T12:50:17.88753Z",
+  "createdDateTime": "2026-11-24T09:22:34.3542577Z",
+  "lastModifiedDateTime": "2026-11-24T09:22:34.3542591Z",
   "version": "1",
   "multiTenantApplicationsToProvision": [],
   "delegatedAdministrationRoleAssignments": [
