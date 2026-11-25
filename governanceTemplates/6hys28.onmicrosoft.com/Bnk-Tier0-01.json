@@ -1,0 +1,48 @@
+{
+  "@context": "https://graph.microsoft.com/beta/$metadata#directory/tenantGovernance/governancePolicyTemplates/$entity",
+  "id": "8c9c6bae-601c-44a0-8361-ede4ec39ddea",
+  "displayName": "Bnk-Tier0-01",
+  "description": "",
+  "createdDateTime": "2026-11-25T09:22:46.3722295Z",
+  "lastModifiedDateTime": "2026-11-25T09:37:17.9409686Z",
+  "version": "2",
+  "multiTenantApplicationsToProvision": [],
+  "delegatedAdministrationRoleAssignments": [
+    {
+      "groupDisplayName": "GDAP-Bnk-PIE-GlobalAdministrator",
+      "roleTemplates": [
+        {
+          "id": "62e90394-69f5-4237-9190-012177145e10",
+          "name": "Global Administrator"
+        }
+      ],
+      "group": {
+        "id": "2ff4fded-a1db-4219-97e0-e2743bf696b7"
+      }
+    },
+    {
+      "groupDisplayName": "GDAP-Bnk-PIE-AIReader",
+      "roleTemplates": [
+        {
+          "id": "1fe13547-53f6-408d-ac04-7f8eed167b38",
+          "name": "AI Reader"
+        }
+      ],
+      "group": {
+        "id": "63ea899e-fed3-4644-bdf4-50c3d528f592"
+      }
+    },
+    {
+      "groupDisplayName": "GDAP-Bnk-PIE-AgentIDAdministrator",
+      "roleTemplates": [
+        {
+          "id": "db506228-d27e-4b7d-95e5-295956d6615f",
+          "name": "Agent ID Administrator"
+        }
+      ],
+      "group": {
+        "id": "71131663-8474-45e6-92ab-befe42908c8f"
+      }
+    }
+  ]
+}

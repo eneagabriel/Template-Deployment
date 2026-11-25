@@ -4,10 +4,22 @@
   "displayName": "Bnk-Tier1-01",
   "description": "",
   "createdDateTime": "2026-11-24T09:22:34.3542577Z",
-  "lastModifiedDateTime": "2026-11-24T09:22:34.3542591Z",
-  "version": "1",
+  "lastModifiedDateTime": "2026-11-25T09:22:47.9350529Z",
+  "version": "2",
   "multiTenantApplicationsToProvision": [],
   "delegatedAdministrationRoleAssignments": [
+    {
+      "groupDisplayName": "GDAP-Bnk-PIE-SharepointAdministrator",
+      "roleTemplates": [
+        {
+          "id": "f28a1f50-f6e7-4571-818b-6a12f2af6b6c",
+          "name": "SharePoint Administrator"
+        }
+      ],
+      "group": {
+        "id": "0bbb8bee-4426-4979-a392-59aa199d9d5a"
+      }
+    },
     {
       "groupDisplayName": "GDAP-Bnk-PIE-PowerPlatformAdministrator",
       "roleTemplates": [
