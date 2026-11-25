@@ -117,7 +117,7 @@ Member   Status  InvitationId  Duration
 | `-GovernedTenantFqdn` | ja, ohne `-ConfigurationPath` | Ein oder mehrere Member. Zusammen mit `-ConfigurationPath` wählt er Member aus der Konfiguration aus; sie müssen dort stehen. |
 | `-ConfigurationPath` | nein | Konfigurationsdatei des Masters (siehe [Konfigurationsdatei](#konfigurationsdatei)). **Ohne sie läuft nur Phase 1**, weil die Tenant-Gruppe eines Members nicht bestimmbar ist. |
 | `-EngineModulePath` | nein | Ordner oder `.psd1` der AzureApiEngine. Standard: `governanceRelationships\AzureApiEngine` neben dem Skript. |
-| `-RoleActivationDurationMinutes` | nein | Dauer einer **vom Skript** ausgelösten PIM-Aktivierung, 30 bis 1440 Minuten. Ohne Wirkung, wenn die Rolle schon aktiv ist. Die ExpirationRule des Tenants setzt das echte Maximum. Atruvia-Vorgabe sind 2 Stunden (120). Der Standardwert im Skript ist vor dem Rollout zu prüfen. |
+| `-RoleActivationDurationMinutes` | nein | Dauer einer **vom Skript** ausgelösten PIM-Aktivierung, 30 bis 1440 Minuten. Ohne Wirkung, wenn die Rolle schon aktiv ist. Die ExpirationRule des Tenants setzt das echte Maximum. Der Standardwert im Skript beträgt derzeit **60** Minuten (in den Läufen beobachtet); die Atruvia-Vorgabe sind 2 Stunden (120) und ist noch nicht übernommen. |
 | `-RoleActivationJustification` | nein | Begründung für die PIM-Aktivierung, nur nötig bei aktivierter Justification-Regel. |
 | `-RoleActivationTicketNumber`, `-RoleActivationTicketSystem` | nein | Ticketangaben, nur nötig bei aktivierter Ticketing-Regel. |
 | `-TimeoutMinutes` | nein | Standard 10 (1 bis 240). Wartezeit je Wartevorgang, etwa bis die Einladung im Master oder ein Request im Member sichtbar ist. Verlängert keine Token. |
@@ -197,7 +197,7 @@ Nur gemeldet, nie bearbeitet:
 Die Beziehung zum Template `default` und Beziehungen mit `createdType = addOnTenant` zählen nie. Ein leeres Template ohne Beziehung wird nicht angefordert.
 
 4. **Requests anlegen (Master).** Ein `POST governanceRequests` je Missing oder Stale Template, nacheinander. Der Schlüssel für das Template ist in v1.0 `tenantGovernancePolicyTemplate@odata.bind`. **Live lehnte v1.0 ihn ab** (`Invalid bind property name`); der einmalige Rückfall auf beta mit `governancePolicyTemplate@odata.bind` funktionierte. Das Log nennt den Rückfall als WARN. Lehnt Graph ab, weil für das Template schon eine aktive Beziehung besteht, zählt das Template als Current.
-5. **Annehmen (Member).** Das Skript wartet, bis die angelegten Requests im Member sichtbar sind, ordnet sie über die Request-ID und die `policyId` zu, zeigt den Snapshot (Template, Gruppe, Rollen, Anwendungen) und sendet `PATCH status = accepted`. Es fragt vor **jeder** Annahme nach (`ConfirmImpact High`): Die Annahme gewährt dem Master Rollen im Member-Tenant. Angenommen werden nur Requests, die dieser Lauf angelegt hat.
+5. **Annehmen (Member).** Das Skript wartet, bis die angelegten Requests im Member sichtbar sind, ordnet sie über die Request-ID und die `policyId` zu, zeigt den Snapshot (Template, Anzahl der Rollenzuweisungen und Anwendungen, Rollennamen) und sendet `PATCH status = accepted`. Es fragt vor **jeder** Annahme nach (`ConfirmImpact High`): Die Annahme gewährt dem Master Rollen im Member-Tenant. Im Menü bedeutet `A` „Ja, alle“ und gilt für alle weiteren Rückfragen des Laufs; bei mehreren Requests deshalb mit `J` einzeln bestätigen. Angenommen werden nur Requests, die dieser Lauf angelegt hat.
 6. **Prüfen (Master).** Das Skript liest die Beziehungen mit Backoff, bis zu jedem angenommenen Request eine aktive Beziehung mit erwarteter `policyId` und Version besteht. Erst dann zählt sie als Created (war Missing) oder Renewed (war Stale).
 
 Der Member ist **Ready**, wenn alles gelang, sonst **Failed**. Vor dem ersten Schreibzugriff müssen beide Tokens noch mindestens 5 Minuten gelten.
@@ -278,7 +278,7 @@ Alle Berechtigungen sind delegiert. Es gibt keine App-Registrierung und kein Sec
 | `POST .../governanceRequests` | v1.0, Rückfall beta | Master |
 | `PATCH .../governanceRequests/{id}` (accepted) | v1.0 | Member |
 
-Beta kommt nur beim Anlegen eines Requests vor. Die Verwendung von beta in Produktivumgebungen unterstützt Microsoft nicht.
+Beta kommt nur beim Anlegen eines Requests vor und war in allen Läufen nötig: v1.0 antwortete jedes Mal mit `400 Invalid bind property name tenantGovernancePolicyTemplate`, der Rückfall auf beta war jedes Mal erfolgreich. Die Verwendung von beta in Produktivumgebungen unterstützt Microsoft nicht.
 
 **Transport.** Alle Graph-Aufrufe laufen über die AzureApiEngine (eine Funktion, `Invoke-Graph`). Sie hält mehrere Tenant-Tokens im selben Prozess und liefert nach der Rollenaktivierung per zweiter Anmeldung ein Token mit der Rolle. Mit Lennart abgestimmt (Daily 23.11.), die schriftliche Bestätigung steht aus.
 
@@ -315,8 +315,8 @@ Wiederholt werden HTTP 429, `Group <id> does not exist`, HTTP 404 beim Lesen von
 
 **Live getestet** (Lab: ein Master, ein Member, Gruppe Bank):
 
-- Onboarding mit Rollenaktivierung und zweiter Anmeldung je Tenant (4 Anmeldungen), danach Läufe mit bereits aktiven Rollen (1 Anmeldung je Tenant) und wiederverwendeter Einladung.
-- Phase 2 für einen Member ohne Beziehung: Template erkannt (Missing), Request angelegt, im selben Member-Fenster angenommen, Beziehung aktiv mit erwarteter `policyId` und Version, Ergebnis Ready in 54 Sekunden. Der Request lief über den beta-Rückfall.
+- **Vollständiger Lauf von null** (zweimal): Member ohne Beziehung (Modus onboarding), beide Rollen nur berechtigt, daher 4 Anmeldungen. Einladung gesendet und im Master bestätigt, Template erkannt (Missing), Request angelegt, im selben Member-Fenster angenommen, Beziehung aktiv mit erwarteter `policyId` und Version, Ergebnis Ready, Created 1. Einmal mit neu angelegter, einmal mit wiederverwendeter Einladung.
+- Läufe mit bereits aktiven Rollen: 1 Anmeldung je Tenant.
 - Wiederholung: Current, kein neuer Request.
 - Verhalten von Microsoft (manuell im Portal und in Graph): mehrere Requests je Einladung, eine Beziehung je Template, Update in place mit gleicher Beziehungs-ID, Template löschen ändert die Beziehung nicht, `policySnapshot.version` ist vorhanden.
 - Abbruch der Anmeldung und Anmeldung mit einem gesperrten Konto stoppen sauber vor dem ersten Graph-Aufruf.

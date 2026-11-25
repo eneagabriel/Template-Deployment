@@ -19,9 +19,9 @@ Das Skript `New-GovernancePolicyTemplate.ps1` gleicht die Governance Policy Temp
 
 ```powershell
 $params = @{
-    TenantFqdn            = 'master001.onmicrosoft.com'
-    CurrentDeploymentPath = '.\gdap\master001.onmicrosoft.com\current\CurrentDeployment_Bnk_gdap_pimRoleAssignments.json'
-    TemplateDirectory     = '.\governanceTemplates\master001.onmicrosoft.com'
+    TenantFqdn            = '6hys28.onmicrosoft.com'
+    CurrentDeploymentPath = '.\gdap\6hys28.onmicrosoft.com\current\CurrentDeployment_Bnk_gdap_pimRoleAssignments.json'
+    TemplateDirectory     = '.\governanceTemplates\6hys28.onmicrosoft.com'
     TenantGroup           = 'Bnk'
 }
 
