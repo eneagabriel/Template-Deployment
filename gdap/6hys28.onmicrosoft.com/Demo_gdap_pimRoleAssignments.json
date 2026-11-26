@@ -42,32 +42,31 @@
     "restrictedAdminUnitDisplayName": "T0-GDAP-IAM-SecurityGroups"
   },
   {
-    "roleName": "AI Reader",
-    "roleTemplateId": "1fe13547-53f6-408d-ac04-7f8eed167b38",
-    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIE-AIReader",
-    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-AIReader-Active",
-    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-AIReader-Eligble",
+    "roleName": "Cloud Application Administrator",
+    "roleTemplateId": "158c047a-c907-4556-b7ef-446551a6b5f7",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIE-CloudApplicationAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-CloudApplicationAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-CloudApplicationAdministrator-Eligble",
     "eamTierLevelName": "ControlPlane",
     "eamTierLevelTagValue": "0",
     "entraOpsCategories": [
-      "collaboration",
       "identity"
     ],
     "primaryGovernanceCategory": "identity",
     "restrictedAdminUnitDisplayName": "T0-GDAP-IAM-SecurityGroups"
   },
   {
-    "roleName": "Agent ID Administrator",
-    "roleTemplateId": "db506228-d27e-4b7d-95e5-295956d6615f",
-    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIE-AgentIDAdministrator",
-    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-AgentIDAdministrator-Active",
-    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-AgentIDAdministrator-Eligble",
-    "eamTierLevelName": "ControlPlane",
-    "eamTierLevelTagValue": "0",
+    "roleName": "Directory Readers",
+    "roleTemplateId": "88d8e3e3-8f55-4a1e-953a-9b9898b8876b",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIE-Directory Readers",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-DirectoryReaders-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-DirectoryReaders-Eligble",
+    "eamTierLevelName": "ManagementPlane",
+    "eamTierLevelTagValue": "1",
     "entraOpsCategories": [
-      "identity"
+      "readOnly"
     ],
-    "primaryGovernanceCategory": "identity",
+    "primaryGovernanceCategory": "readOnly",
     "restrictedAdminUnitDisplayName": "T0-GDAP-IAM-SecurityGroups"
   }
 ]

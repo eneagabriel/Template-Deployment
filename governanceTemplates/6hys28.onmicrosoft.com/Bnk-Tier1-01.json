@@ -1,10 +1,10 @@
 {
   "@context": "https://graph.microsoft.com/beta/$metadata#directory/tenantGovernance/governancePolicyTemplates/$entity",
-  "id": "b8ea4146-1b1b-4438-82ea-d7020ec84910",
+  "id": "73d97df2-ec37-4944-95c0-afbfc8a09c9a",
   "displayName": "Bnk-Tier1-01",
   "description": "",
-  "createdDateTime": "2026-11-24T09:22:34.3542577Z",
-  "lastModifiedDateTime": "2026-11-25T09:22:47.9350529Z",
+  "createdDateTime": "2026-11-25T15:17:52.0038123Z",
+  "lastModifiedDateTime": "2026-11-25T15:28:56.3670326Z",
   "version": "2",
   "multiTenantApplicationsToProvision": [],
   "delegatedAdministrationRoleAssignments": [
@@ -18,6 +18,18 @@
       ],
       "group": {
         "id": "0bbb8bee-4426-4979-a392-59aa199d9d5a"
+      }
+    },
+    {
+      "groupDisplayName": "GDAP-Bnk-PIE-Directory Readers",
+      "roleTemplates": [
+        {
+          "id": "88d8e3e3-8f55-4a1e-953a-9b9898b8876b",
+          "name": "Directory Readers"
+        }
+      ],
+      "group": {
+        "id": "246157ba-ec9f-4b94-b375-edb787de24d6"
       }
     },
     {

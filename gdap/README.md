@@ -19,7 +19,7 @@ Alle Befehle laufen in `pwsh` und gehen vom Repository-Root aus.
 - [Dateien](#dateien)
 - [Fehlersuche](#fehlersuche)
 - [Sicherheit](#sicherheit)
-- [Nicht geprüft und offene Punkte](#nicht-geprüft-und-offene-punkte)
+- [Getestet und nicht getestet](#getestet-und-nicht-getestet)
 
 ## Reihenfolge auf einen Blick
 
@@ -36,7 +36,7 @@ Die IAM-Skripte unter `iam\` verwenden dieselbe `CurrentDeployment`-Datei rein l
 
 ## Einmal festlegen
 
-Die vier Zeilen ersetzen alle Platzhalter in den folgenden Schritten. Wert und Pfade genau einmal anpassen.
+Die folgenden Zeilen ersetzen alle Platzhalter in den Schritten. Wert und Pfade genau einmal anpassen und in derselben `pwsh`-Sitzung bleiben.
 
 ```powershell
 $tenantFqdn  = '<tenant>.onmicrosoft.com'   # Governance Tenant (Master)
@@ -46,6 +46,8 @@ $roleFile    = ".\gdap\$tenantFqdn\$($tenantGroup)_gdap_pimRoleAssignments.json"
 $currentFile = ".\gdap\$tenantFqdn\current\CurrentDeployment_$($tenantGroup)_gdap_pimRoleAssignments.json"
 $templateDir = ".\governanceTemplates\$tenantFqdn"
 ```
+
+Der Dateiname der Rollendatei muss nicht dem Muster folgen, er muss nur zu `$roleFile` passen. Heißt die Datei anders (zum Beispiel `Demo_gdap_pimRoleAssignments.json`), `$roleFile` und `$currentFile` entsprechend setzen.
 
 | Gruppe | Präfix | Template-Namen |
 | --- | --- | --- |
@@ -77,12 +79,12 @@ New-Item -ItemType Directory -Path $templateDir -Force | Out-Null
 | Feld | Eintragen |
 | --- | --- |
 | `roleName` | Anzeigename der eingebauten Entra-Rolle |
-| `roleTemplateId` | Template-ID der Rolle. **Nicht abtippen**, sondern aus dem Entra Admin Center (Rollen und Administratoren, Seite „Beschreibung“ der Rolle) oder aus einer vorhandenen Datei kopieren. |
+| `roleTemplateId` | Template-ID der Rolle. **Nicht abtippen**, sondern aus dem Entra Admin Center (Rollen und Administratoren, Seite „Beschreibung“ der Rolle) oder aus einer vorhandenen Datei kopieren. Ein überzähliges Zeichen reicht, damit Schritt 2 mit „At least one category must be provided.“ abbricht. |
 | `roleAssignableSecurityGroupName` | Name der Gruppe nach dem Muster `GDAP-<TenantGroup>-<PIE\|PIM>-<Rolle>`. Die Skripte prüfen nur das Präfix `GDAP-Bnk-`, `GDAP-Atr-` oder `GDAP-Rss-`. |
 
 **Nicht eintragen:** `eamTierLevelName`, `eamTierLevelTagValue`, `entraOpsCategories` und `primaryGovernanceCategory`. Sie kommen aus Schritt 2. Werte aus einem anderen Eintrag zu kopieren setzt das falsche Tier und damit das falsche Template.
 
-> **Achtung, die Datei muss alle Rollen der Gruppe enthalten.** `Deploy-GdapPimGroups.ps1` schreibt `CurrentDeployment` genau aus dieser Datei. Enthält sie weniger Rollen als der bisherige Stand, schrumpft `CurrentDeployment`, das Template-Skript leert die übrigen Rollen aus den Templates, und der nächste Handshake nimmt sie den Membern. Vor dem Lauf Rollenzahl von Rollendatei und bisheriger `CurrentDeployment` vergleichen.
+> **Achtung: Die Datei muss alle Rollen der Gruppe enthalten.** `Deploy-GdapPimGroups.ps1` schreibt `CurrentDeployment` genau aus dieser Datei. Enthält sie weniger Rollen als der bisherige Stand, schrumpft `CurrentDeployment`, das Template-Skript leert die übrigen Rollen aus den Templates, und der nächste Handshake nimmt sie den Membern. Vor dem Lauf die Rollenzahl von Rollendatei und bisheriger `CurrentDeployment` vergleichen.
 
 **Prüfen** (zeigt jede Rolle, deren ID kein gültiges GUID-Format hat; leere Ausgabe ist gut):
 
@@ -107,7 +109,7 @@ $classifyParams = @{
 ```
 
 - **Erwartet:** je Rolle ein Objekt in der Konsole, ohne rote Fehler. `eamTierLevelTagValue` ist `0` (ControlPlane) oder `1` (ManagementPlane), `roleAssignableSecurityGroupName` ist gefüllt.
-- **Überschreiben ist möglich**, weil das Skript die Eingabe vollständig liest, bevor es schreibt. Es gibt aber keine Sicherung: Datei vorher committen oder kopieren.
+- **Überschreiben ist möglich**, weil das Skript die Eingabe vollständig liest, bevor es schreibt. Es gibt aber keine Sicherung: Datei vorher committen oder kopieren, oder eine zweite Datei als `-OutputFile` verwenden.
 - **Nicht auf eine `CurrentDeployment`-Datei anwenden.** Das Skript behält nur zehn Felder und verliert `roleAssignableSecurityGroupObjectId`.
 - **Eine Rolle:** `ConvertTo-Json` schreibt dann ein Objekt statt eines Arrays. `Deploy-GdapPimGroups.ps1` verarbeitet beides.
 
@@ -135,7 +137,7 @@ Dann der echte Lauf:
 .\gdap\Deploy-GdapPimGroups.ps1 @deployParams
 ```
 
-- **Erwartet:** je Rolle `Using existing group '<Name>' (<Id>)` oder, bei einer neuen Gruppe, nur die Verarbeitungszeile; am Ende `Saved deployment configuration to '...'`.
+- **Erwartet:** je vorhandener Gruppe `Using existing group '<Name>' (<Id>)`, bei einer neuen Gruppe nur die Zeile `Processing target '<Name>'.`; am Ende `Saved deployment configuration to '...'`.
 - **Pfadregel:** `-GdapPimRoleConfiguration` und `-OutputPath` müssen verschiedene Dateien sein, und `gdap\<tenant>\current` muss existieren.
 - **Bestehende Gruppe:** wird nur übernommen, wenn sie eine nicht mailaktivierte Sicherheitsgruppe mit zugewiesener Mitgliedschaft und `isAssignableToRole = true` ist und in keiner Restricted Administrative Unit liegt. Sonst bricht das Skript ab.
 - **Berechtigung:** delegiert, Scope `Group.ReadWrite.All`. Das Anlegen role-assignable Gruppen verlangt in Entra zusätzlich eine passende Rolle des Kontos; welche, prüft das Skript nicht.
@@ -175,7 +177,7 @@ Echter Lauf:
 .\governanceTemplates\New-GovernancePolicyTemplate.ps1 @templateParams
 ```
 
-- **Rolle vorher aktivieren.** Dieses Skript aktiviert keine Rolle. Im Entra Admin Center die Rolle Tenant Governance Administrator im Governance Tenant aktivieren, bevor das Skript startet.
+- **Rolle vorher aktivieren.** Dieses Skript aktiviert keine Rolle. Im Entra Admin Center die Rolle Tenant Governance Administrator im Governance Tenant aktivieren, **danach ein neues `pwsh` öffnen** und erst dann das Skript starten. Ein Token, das vor der Aktivierung ausgestellt wurde, enthält die Rolle nicht.
 - **Anmeldung.** Scope `TenantGovernance-PolicyTemplate.ReadWrite.All`. Passt eine vorhandene Sitzung nicht, meldet das Skript neu an.
 - **`-TenantGroup` muss zur Datei passen.** Das Skript prüft den Dateinamen nicht gegen den Parameter. Der Standardwert ist `Bnk`.
 - **Erwartet:** je Template `Erstelle Template:` oder `Aktualisiere Template:` und am Ende `Abgleich abgeschlossen: ...`. Ein sofort wiederholter Lauf meldet nur `unverändert`.
@@ -194,7 +196,9 @@ $params = @{
 .\governanceRelationships\Invoke-GovernanceHandshake.ps1 @params
 ```
 
-Neue Templates sind für den Member **Missing**, geänderte **Stale**; beide erhalten einen Request. Eine Änderung der Templates wirkt erst, wenn der Member den Request angenommen hat.
+- **Rolle:** Das Skript wählt und aktiviert die Rolle selbst. Muss es aktivieren, ist die Dauer anzugeben: `RoleActivationDurationMinutes = 120` in `$params`. Ohne Dauer lehnt Entra die Aktivierung mit `InvalidRoleAssignmentRequestSchedule` ab. Ist die Rolle schon aktiv, entfällt der Parameter.
+- **Ergebnis:** Neue Templates sind für den Member **Missing**, geänderte **Stale**; beide erhalten einen Request. Der Member bestätigt jede Annahme einzeln.
+- **Wirkung:** Eine Änderung der Templates wirkt beim Member erst, wenn er den Request angenommen hat.
 
 ## Neue Rolle hinzufügen
 
@@ -203,15 +207,16 @@ Neue Templates sind für den Member **Missing**, geänderte **Stale**; beide erh
 3. Schritt 2: `Get-GdapRoleTierClassification.ps1`. Die Rolle muss ein Tier erhalten haben.
 4. Schritt 3: `Deploy-GdapPimGroups.ps1`, zuerst mit `-WhatIf`. Nur die neue Gruppe wird angelegt, bestehende werden übernommen.
 5. Schritt 4: Rollenzahl und Object ID prüfen.
-6. Rolle im Governance Tenant aktivieren, dann Schritt 5 mit `-WhatIf` und echt.
-7. Schritt 6: Handshake. Das geänderte Template ist Stale, der Request erneuert die Beziehung, die Beziehungs-ID bleibt gleich.
+6. Rolle im Governance Tenant aktivieren, neues `pwsh`, dann Schritt 5 mit `-WhatIf` und echt.
+7. Schritt 6: Handshake. Das geänderte Template ist Stale, der Request erneuert die Beziehung.
 
-Beispiel: Eine Rolle mit Tier `0` landet in `<TenantGroup>-Tier0-<nn>` (erstes Template mit weniger als zehn Rollen), eine mit Tier `1` in `<TenantGroup>-Tier1-<nn>`. Ist ein Template voll, entsteht das nächste.
+Eine Rolle mit Tier `0` landet in `<TenantGroup>-Tier0-<nn>` (erstes Template mit weniger als zehn Rollen), eine mit Tier `1` in `<TenantGroup>-Tier1-<nn>`. Ist ein Template voll, entsteht das nächste.
 
 ## Rolle entfernen oder ändern
 
-- **Entfernen:** Eintrag aus `$roleFile` löschen, dann die Schritte 2 bis 5. Die Rolle verschwindet aus `CurrentDeployment` und per PATCH aus ihrem Template. Die Sicherheitsgruppe im Tenant wird **nicht** gelöscht. Ein leeres Template wird nicht gelöscht, sondern geleert und später wiederverwendet. Mindestens eine Rolle muss in der Datei bleiben.
-- **Wirkung beim Member:** erst nach dem Handshake und der Annahme des neuen Requests.
+- **Entfernen:** Eintrag aus `$roleFile` löschen, dann die Schritte 2 bis 5, danach der Handshake. Die Rolle verschwindet aus `CurrentDeployment` und aus ihrem Template; das Template erhält eine neue Version, und der Handshake erneuert die Beziehung mit dem neuen Stand.
+- **Gruppe bleibt:** Die Sicherheitsgruppe im Tenant wird **nicht** gelöscht. Ein leeres Template wird ebenfalls nicht gelöscht, sondern geleert und später wiederverwendet.
+- **Wirkung beim Member:** erst nach dem Handshake und der Annahme des neuen Requests. Eine Rolle, die mehrere Beziehungen tragen, bleibt beim Member bestehen, solange eine andere Beziehung sie trägt.
 - **Gruppenname ändern:** `Deploy-GdapPimGroups.ps1` benennt nicht um, sondern legt eine neue Gruppe an. Die alte bleibt bestehen.
 - **Tier ändern:** die Rolle wechselt in ein Template des neuen Tiers.
 
@@ -229,7 +234,7 @@ Beispiel: Eine Rolle mit Tier `0` landet in `<TenantGroup>-Tier0-<nn>` (erstes T
 | `roleName`, `roleTemplateId`, `roleAssignableSecurityGroupName` | von Hand | die drei Eingabefelder |
 | `eamTierLevelTagValue` | Schritt 2 | `0` oder `1`, einziges Kriterium für die Template-Aufteilung |
 | `eamTierLevelName`, `entraOpsCategories`, `primaryGovernanceCategory` | Schritt 2 | informativ |
-| `activeAssignmentSecurityGroupName`, `eligibleAssignmentSecurityGroupName`, `restrictedAdminUnitDisplayName` | Schritt 2 | im Skript als verworfen markiert, von keinem Folgeskript gelesen (`Eligble` ist die Schreibweise im Skript) |
+| `activeAssignmentSecurityGroupName`, `eligibleAssignmentSecurityGroupName`, `restrictedAdminUnitDisplayName` | Schritt 2 | von keinem Folgeskript gelesen (`Eligble` ist die Schreibweise im Skript) |
 | `roleAssignableSecurityGroupObjectId` | Schritt 3 | Object ID der Gruppe, Pflicht für Schritt 5 |
 
 ## Fehlersuche
@@ -238,22 +243,33 @@ Beispiel: Eine Rolle mit Tier `0` landet in `<TenantGroup>-Tier0-<nn>` (erstes T
 | --- | --- | --- |
 | Pfad-Validierung: Datei nicht gefunden | Ein Platzhalter wie `<TenantGroup>` steht noch im Pfad, oder die Datei heißt anders. | Variablen aus [Einmal festlegen](#einmal-festlegen) setzen und den echten Dateinamen prüfen. |
 | `Each configuration entry requires a nonempty string property 'roleAssignableSecurityGroupName'` | Die Datei nutzt das alte Feld `securityGroupName`. | Feld umbenennen. Alte Dateien, zum Beispiel die Atr-Datei im Atruvia-Ordner, sind nicht migriert und werden von den aktuellen Skripten nicht verarbeitet. |
-| `At least one category must be provided.` | Die `roleTemplateId` ist im EntraOps-Katalog nicht vorhanden, meist ein Tippfehler (falsche Zeichenzahl). | ID kopieren, GUID-Prüfung aus Schritt 1 ausführen. |
-| Viele `Sie können keinen Methodenaufruf für einen Ausdruck mit Nullwert ausführen` in Schritt 2 | `roleAssignableSecurityGroupName` fehlt, das Skript schreibt trotzdem eine unvollständige Ausgabe. | Ausgabedatei verwerfen, Feld ergänzen, erneut starten. |
+| `At least one category must be provided.` | Die `roleTemplateId` ist im EntraOps-Katalog nicht vorhanden, meist ein Tippfehler. | ID kopieren, GUID-Prüfung aus Schritt 1 ausführen. |
+| Viele Fehler `Sie können keinen Methodenaufruf für einen Ausdruck mit Nullwert ausführen` in Schritt 2 | `roleAssignableSecurityGroupName` fehlt, das Skript schreibt trotzdem eine unvollständige Ausgabe. | Ausgabedatei verwerfen, Feld ergänzen, erneut starten. |
 | `Input and output paths must be different.` | Eingabe und Ausgabe von Schritt 3 sind dieselbe Datei. | `$currentFile` als `-OutputPath` verwenden. |
 | `Output directory '...' does not exist.` | `current` oder das Template-Verzeichnis fehlt. | Ordner anlegen ([Einmal festlegen](#einmal-festlegen)). |
 | Gruppe „incompatible“, „must be a non-mail-enabled security group“ oder „Multiple groups have displayName“ | Im Tenant besteht schon eine gleichnamige Gruppe mit anderen Eigenschaften. | Gruppe bereinigen oder einen neuen Namen vergeben. |
 | `<Rolle>: roleAssignableSecurityGroupObjectId fehlt` in Schritt 5 | Schritt 3 lief nur mit `-WhatIf`, oder die falsche Datei wurde übergeben. | Schritt 3 echt ausführen, `$currentFile` übergeben. |
 | `Group <id> does not exist` in Schritt 5 | Eine neue Gruppe ist dem Governance-Dienst noch nicht bekannt. | Kurz warten, Schritt 5 wiederholen, denselben `-TenantFqdn` verwenden. |
+| `InvalidRoleAssignmentRequestSchedule` in Schritt 6 | Das Skript aktiviert die Rolle ohne Dauer. | `RoleActivationDurationMinutes` angeben. |
 
 ## Sicherheit
 
-- Schritt 3 legt Gruppen an, Schritt 5 ändert Templates, Schritt 6 ändert Beziehungen. Jeder dieser Schritte zuerst mit `-WhatIf` (Schritt 6: `-WhatIf` liest nur).
+- Schritt 3 legt Gruppen an, Schritt 5 ändert Templates, Schritt 6 ändert Beziehungen. Jeder dieser Schritte zuerst mit `-WhatIf` (Schritt 6: `-WhatIf` liest nur und aktiviert keine Rolle).
 - Die Mitgliedschaft der Gruppen `GDAP-...` verleiht nach dem Handshake delegierte Administratorrechte in den Member-Tenants. Mitglieder nur über den vorgesehenen ZIAM- und PIM-Prozess vergeben.
 - **Nie committen:** Lab-, Demo- und Testordner mit eigenen Tenant-Namen, Dateien mit Tenant- oder Object-IDs außerhalb der Atruvia-Ordner, Logdateien, Tokens und Geheimnisse. Die `.gitignore` schließt nur `tmp/` und `todo.md` aus. Vor jedem Commit `git status --short` prüfen. Bereits versionierte Dateien bleiben es, auch wenn ein Ausschluss eingetragen wird.
 - Tokens liegen nur im Prozess. Privilegierte Rollen nur so lange aktivieren, wie der Lauf dauert.
 
-## Nicht geprüft und offene Punkte
+## Getestet und nicht getestet
+
+**Live getestet** (Lab: ein Governance Tenant, ein Member, Gruppe Bank):
+
+- Schritte 2 bis 6 nacheinander mit mehreren Rollen und zwei Tiers: Tier 0 und Tier 1 ergeben zwei Templates, der Handshake legt je Template einen Request an, der Member nimmt ihn an, die Beziehungen sind aktiv.
+- Rolle hinzufügen: neue Gruppe angelegt, Template erhält die Rolle, der Handshake erneuert die Beziehung.
+- Rolle entfernen: Template erhält eine neue Version, der Handshake erneuert die Beziehung auf den neuen Stand.
+- Eingabefehler: überzähliges Zeichen in der `roleTemplateId` und Datei im alten Schema brechen mit den oben genannten Meldungen ab, ohne etwas im Tenant zu ändern.
+- Aktivierung der Rolle mit `RoleActivationDurationMinutes = 120`.
+
+**Nicht geprüft:**
 
 - **Atruvia-Bestand:** Die Datei `Atr_gdap_pimRoleAssignments.json` im Atruvia-Ordner (36 Rollen) nutzt `securityGroupName`. `Bnk_gdap_pimRoleAssignments.json` enthält eine Rolle, die zugehörige `CurrentDeployment` dagegen 30. Ein Deploy-Lauf mit der Bnk-Datei würde `CurrentDeployment` auf eine Rolle verkleinern. Beides ist mit Lennart zu klären.
 - **Bedeutung von `PIE` und `PIM`** im Gruppennamen ist aus dem Code nicht ableitbar.
@@ -262,3 +278,4 @@ Beispiel: Eine Rolle mit Tier `0` landet in `<TenantGroup>-Tier0-<nn>` (erstes T
 - **EntraOps-Abhängigkeit:** Schritt 2 lädt zur Laufzeit vom `main`-Branch. Proxy-Freigabe, Schemaänderungen und neue Rollen ohne Katalogeintrag sind nicht abgesichert.
 - **Zehn Rollen je Template** ist eine Vorgabe der Lösung, kein bestätigtes Plattformlimit. Das Template-Skript nutzt den Beta-Endpunkt.
 - **Rückbau:** Für entfernte oder umbenannte Rollen gibt es kein Skript, das die Gruppe in Entra oder ZIAM löscht.
+- Mehrere Gruppen (`Atr`, `Rss`), mehr als zehn Rollen je Tier und mehrere Member in einem Lauf.

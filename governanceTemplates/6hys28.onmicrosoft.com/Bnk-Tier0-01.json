@@ -1,11 +1,11 @@
 {
   "@context": "https://graph.microsoft.com/beta/$metadata#directory/tenantGovernance/governancePolicyTemplates/$entity",
-  "id": "8c9c6bae-601c-44a0-8361-ede4ec39ddea",
+  "id": "853c4f42-aa6f-4c20-ab3f-b96696ab2240",
   "displayName": "Bnk-Tier0-01",
   "description": "",
-  "createdDateTime": "2026-11-25T09:22:46.3722295Z",
-  "lastModifiedDateTime": "2026-11-25T09:37:17.9409686Z",
-  "version": "2",
+  "createdDateTime": "2026-11-25T15:17:50.3326772Z",
+  "lastModifiedDateTime": "2026-11-25T15:28:54.6439299Z",
+  "version": "3",
   "multiTenantApplicationsToProvision": [],
   "delegatedAdministrationRoleAssignments": [
     {
@@ -21,27 +21,15 @@
       }
     },
     {
-      "groupDisplayName": "GDAP-Bnk-PIE-AIReader",
+      "groupDisplayName": "GDAP-Bnk-PIE-CloudApplicationAdministrator",
       "roleTemplates": [
         {
-          "id": "1fe13547-53f6-408d-ac04-7f8eed167b38",
-          "name": "AI Reader"
+          "id": "158c047a-c907-4556-b7ef-446551a6b5f7",
+          "name": "Cloud Application Administrator"
         }
       ],
       "group": {
-        "id": "63ea899e-fed3-4644-bdf4-50c3d528f592"
-      }
-    },
-    {
-      "groupDisplayName": "GDAP-Bnk-PIE-AgentIDAdministrator",
-      "roleTemplates": [
-        {
-          "id": "db506228-d27e-4b7d-95e5-295956d6615f",
-          "name": "Agent ID Administrator"
-        }
-      ],
-      "group": {
-        "id": "71131663-8474-45e6-92ab-befe42908c8f"
+        "id": "3a4a9a35-4716-45d8-b681-7840015f07a9"
       }
     }
   ]
