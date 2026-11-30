@@ -1,0 +1,16 @@
+[
+  {
+    "roleName": "Power Platform Administrator",
+    "roleTemplateId": "11648597-926c-4cf3-9c36-bcebb0ba8dcc",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIE-PowerPlatformAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-PowerPlatformAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-PowerPlatformAdministrator-Eligble",
+    "eamTierLevelName": "ManagementPlane",
+    "eamTierLevelTagValue": "1",
+    "entraOpsCategories": [
+      "collaboration"
+    ],
+    "primaryGovernanceCategory": "collaboration",
+    "restrictedAdminUnitDisplayName": "T0-GDAP-IAM-SecurityGroups"
+  }
+]

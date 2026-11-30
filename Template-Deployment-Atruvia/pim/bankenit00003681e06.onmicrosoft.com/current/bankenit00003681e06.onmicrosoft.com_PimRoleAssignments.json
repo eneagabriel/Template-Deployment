@@ -1,0 +1,58 @@
+[
+  {
+    "roleName": "Global Administrator",
+    "roleTemplateId": "62e90394-69f5-4237-9190-012177145e10",
+    "securityGroupName": "GOV-PIE-GlobalAdministrator",
+    "assignmentType": "Eligible",
+    "roleAssignableSecurityGroupName": "GOV-PIE-GlobalAdministrator",
+    "roleAssignableSecurityGroupObjectId": "af05f31d-d02f-4dc0-a7ec-0ebc3947201c"
+  },
+  {
+    "roleName": "Global Reader",
+    "roleTemplateId": "f2ef992c-3afb-46b9-b7cf-a126ee74c451",
+    "securityGroupName": "GOV-PIM-GlobalReader",
+    "assignmentType": "Active",
+    "roleAssignableSecurityGroupName": "GOV-PIM-GlobalReader",
+    "roleAssignableSecurityGroupObjectId": "8c2d68af-ea90-4e22-85bb-d79705df9cf7"
+  },
+  {
+    "roleName": "AI Administrator",
+    "roleTemplateId": "d2562ede-74db-457e-a7b6-544e236ebb61",
+    "securityGroupName": "GOV-PIE-AIAdministrator",
+    "assignmentType": "Eligible",
+    "roleAssignableSecurityGroupName": "GOV-PIE-AIAdministrator",
+    "roleAssignableSecurityGroupObjectId": "12c38c23-1783-4e7b-b234-768aa17d3255"
+  },
+  {
+    "roleName": "Security Administrator",
+    "roleTemplateId": "194ae4cb-b126-40b2-bd5b-6091b380977d",
+    "securityGroupName": "GOV-PIE-SecurityAdministrator",
+    "assignmentType": "Eligible",
+    "roleAssignableSecurityGroupName": "GOV-PIE-SecurityAdministrator",
+    "roleAssignableSecurityGroupObjectId": "85e6ef23-062d-47e3-803b-3e078443ffa3"
+  },
+  {
+    "roleName": "Security Operator",
+    "roleTemplateId": "5f2222b1-57c3-48ba-8ad5-d4759f1fde6f",
+    "securityGroupName": "GOV-PIE-SecurityOperator",
+    "assignmentType": "Eligible",
+    "roleAssignableSecurityGroupName": "GOV-PIE-SecurityOperator",
+    "roleAssignableSecurityGroupObjectId": "087b3cdd-3778-4b67-9238-9ec2989e0671"
+  },
+  {
+    "roleName": "Security Reader",
+    "roleTemplateId": "5d6b6bb7-de71-4623-b4af-96380a352509",
+    "securityGroupName": "GOV-PIM-SecurityReader",
+    "assignmentType": "Active",
+    "roleAssignableSecurityGroupName": "GOV-PIM-SecurityReader",
+    "roleAssignableSecurityGroupObjectId": "017567c0-e72c-46a9-9a40-042eb16c307a"
+  },
+  {
+    "roleName": "Directory Readers",
+    "roleTemplateId": "88d8e3e3-8f55-4a1e-953a-9b9898b8876b",
+    "securityGroupName": "GOV-PIM-DirectoryReaders",
+    "assignmentType": "Active",
+    "roleAssignableSecurityGroupName": "GOV-PIM-DirectoryReaders",
+    "roleAssignableSecurityGroupObjectId": "593423cd-74cb-4100-9b72-42e076ba8b65"
+  }
+]

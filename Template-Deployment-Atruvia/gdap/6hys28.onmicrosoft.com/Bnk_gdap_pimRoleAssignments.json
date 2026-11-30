@@ -1,0 +1,7 @@
+[
+    {
+    "roleName": "Agent ID Administrator",
+    "roleTemplateId": "6db506228-d27e-4b7d-95e5-295956d6615f",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIE-AgentIDAdministrator"
+    }
+]

@@ -1,0 +1,18 @@
+{
+  "iamStage": "Entwicklung",
+  "governanceTenantPrimaryDomain": "6hys28.onmicrosoft.com",
+  "governanceTenantId": "",
+  "tenantGroupBank": [
+    {
+      "tenantPrimaryDomain": "m365x61557987.onmicrosoft.com",
+      "RelationshipId": "11111"
+      "TemplateId": ""
+    },
+    {
+      "tenantPrimaryDomain": "m365b494960.onmicrosoft.com",
+      "tenantId": ""
+    }
+  ],
+  "tenantGroupInhouse": [],
+  "tenantGroupResource": []
+}

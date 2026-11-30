@@ -1,0 +1,40 @@
+{
+  "scopeId": "/",
+  "scopeType": "DirectoryRole",
+  "defaults": {
+    "activationRule": {
+      "@odata.type": "#microsoft.graph.unifiedRoleManagementPolicyExpirationRule",
+      "id": "Expiration_EndUser_Assignment",
+      "isExpirationRequired": true,
+      "maximumDuration": "PT2H",
+      "target": {
+        "caller": "EndUser",
+        "operations": [
+          "all"
+        ],
+        "level": "Assignment",
+        "inheritableSettings": [],
+        "enforcedSettings": []
+      }
+    },
+    "enablementRule": {
+      "@odata.type": "#microsoft.graph.unifiedRoleManagementPolicyEnablementRule",
+      "id": "Enablement_EndUser_Assignment",
+      "enabledRules": [
+        "MultiFactorAuthentication",
+        "Justification"
+      ],
+      "target": {
+        "caller": "EndUser",
+        "operations": [
+          "all"
+        ],
+        "level": "Assignment",
+        "inheritableSettings": [],
+        "enforcedSettings": []
+      }
+    }
+  },
+  "roleOverrides": [
+  ]
+}
