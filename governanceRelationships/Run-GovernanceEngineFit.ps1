@@ -48,12 +48,6 @@
 .PARAMETER GovernedTenantFqdn
     One or more governed tenant FQDNs or GUIDs. Placeholder values are rejected by live stages.
 
-.PARAMETER GoverningLoginHint
-    Optional UPN to preselect for the governing-tenant sign-in.
-
-.PARAMETER GovernedLoginHint
-    Optional UPN to preselect for governed-tenant sign-ins.
-
 .PARAMETER ApproveActivation
     Mandatory for -Stage Activate. The fit script still performs an all-tenant preflight first and sends no PIM
     write if any tenant fails consent, role, MFA or governance readiness. The switch is intentionally separate
@@ -70,8 +64,6 @@
       -Stage ReadOnly `
       -GoverningTenantFqdn 'master.onmicrosoft.com' `
       -GovernedTenantFqdn 'member.onmicrosoft.com' `
-      -GoverningLoginHint 'governance.admin@master.onmicrosoft.com' `
-      -GovernedLoginHint 'governance.admin@member.onmicrosoft.com' `
       -Diagnostic
 
 .EXAMPLE
@@ -79,8 +71,6 @@
       -Stage ActivationWhatIf `
       -GoverningTenantFqdn 'master.onmicrosoft.com' `
       -GovernedTenantFqdn 'member.onmicrosoft.com' `
-      -GoverningLoginHint 'governance.admin@master.onmicrosoft.com' `
-      -GovernedLoginHint 'governance.admin@member.onmicrosoft.com' `
       -ActivationRole 'Tenant Governance Administrator'
 
 .EXAMPLE
@@ -89,8 +79,6 @@
       -ApproveActivation `
       -GoverningTenantFqdn 'master.onmicrosoft.com' `
       -GovernedTenantFqdn 'member.onmicrosoft.com' `
-      -GoverningLoginHint 'governance.admin@master.onmicrosoft.com' `
-      -GovernedLoginHint 'governance.admin@member.onmicrosoft.com' `
       -ActivationRole 'Tenant Governance Administrator'
 #>
 
@@ -126,12 +114,6 @@ param(
     [string[]] $GovernedTenantFqdn = @(
         '<governed-tenant>.onmicrosoft.com'
     ),
-
-    [Parameter()]
-    [string] $GoverningLoginHint = '',
-
-    [Parameter()]
-    [string] $GovernedLoginHint = '',
 
     [Parameter()]
     [ValidateSet(
@@ -180,8 +162,6 @@ $script:RunbookConfiguration = [pscustomobject]@{
     RebuildModule                  = [bool] $RebuildModule
     GoverningTenantFqdn            = $GoverningTenantFqdn
     GovernedTenantFqdn             = $GovernedTenantFqdn
-    GoverningLoginHint             = $GoverningLoginHint
-    GovernedLoginHint              = $GovernedLoginHint
     ActivationRole                 = $ActivationRole
     RoleActivationDurationMinutes  = $RoleActivationDurationMinutes
     RoleActivationJustification    = $RoleActivationJustification
@@ -887,8 +867,6 @@ function Invoke-FitScriptStage {
     $fitArguments = @{
         GoverningTenantFqdn           = $script:RunbookConfiguration.GoverningTenantFqdn
         GovernedTenantFqdn            = $script:RunbookConfiguration.GovernedTenantFqdn
-        GoverningLoginHint            = $script:RunbookConfiguration.GoverningLoginHint
-        GovernedLoginHint             = $script:RunbookConfiguration.GovernedLoginHint
         ActivationRole                = $script:RunbookConfiguration.ActivationRole
         RoleActivationDurationMinutes = $script:RunbookConfiguration.RoleActivationDurationMinutes
         RoleActivationJustification   = $script:RunbookConfiguration.RoleActivationJustification

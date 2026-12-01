@@ -1,362 +1,698 @@
 # Governance Relationships
 
-## Automatisierter Governance-Handshake (Phase 1)
-
-Das Skript `Invoke-GovernanceHandshake.ps1` automatisiert den ersten Schritt des Handshakes zwischen dem **Master** (Governing Tenant) und einem **Member** (Governed Tenant). Alle Begriffe und Aufrufe stehen in der Hilfe des Skripts (`Get-Help .\governanceRelationships\Invoke-GovernanceHandshake.ps1 -Full`).
+Das Skript `Invoke-GovernanceHandshake.ps1` baut den Handshake zwischen einem **Master** (Governing Tenant) und einem oder mehreren **Membern** (Governed Tenants) auf und hält ihn aktuell. Ein Skript, ein Terminal, eine Engine. Es gibt kein zweites Fenster und keine Statusdateien; Tokens bleiben im Arbeitsspeicher.
 
 ```text
-1. Member  -> Master   Governance-Einladung senden            (Phase 1, implementiert und offline geprüft)
-2. Master  -> Member   Governance Request mit Template senden  (Phase 2, nicht umgesetzt)
-3. Member              Request annehmen, Beziehung besteht     (Phase 2, nicht umgesetzt)
+1. Member -> Master   Governance-Einladung senden
+2. Master -> Member   je verwaltetem Template einen Governance Request senden
+3. Member             Requests annehmen, je Template besteht eine aktive Beziehung
 ```
 
-**Stand:** Phase 1 ist implementiert und offline geprüft. Eine Live-Validierung steht noch aus. Phase 1 endet vor dem Erzeugen des Governance Requests; Request, Annahme, Abgleich der Beziehungen und Terminierung fehlen. Die Konfiguration `governanceRelationships\<Master>\governanceRelationships.json` wird nur gelesen (Liste der Member). Beziehungs-IDs werden nicht dauerhaft gespeichert, sondern bei Bedarf aus Microsoft Graph ermittelt; ob sie sich bei einer Aktualisierung ändern, ist noch nicht live verifiziert. Der Zustand liegt in Microsoft Graph.
+Die Hilfe des Skripts ist die maßgebliche Beschreibung aller Parameter: `Get-Help .\governanceRelationships\Invoke-GovernanceHandshake.ps1 -Full`
 
-### Voraussetzungen
+## Inhalt
 
-- PowerShell 7.2 oder neuer und das Modul `Microsoft.Graph.Authentication`.
-- Die einmalige Administratoreinwilligung aus dem folgenden Abschnitt muss je Tenant bereits erteilt sein.
-- Aktive oder in PIM aktivierbare (`eligible`) Rolle **Tenant Governance Administrator** im Master und im jeweiligen Member (direkt oder über eine rollenzuweisbare Gruppe wie `GOV-PIE-*`). Ist die Rolle beim Anmelden noch nicht aktiv, aktiviert das Skript sie automatisch über PIM (`selfActivate`). Im Master wird ersatzweise auch **Tenant Governance Relationship Administrator** akzeptiert. Fehlt sowohl eine aktive als auch eine aktivierbare Zuweisung, bricht das Skript mit einem Fehler ab. Zuverlässiger ist es, die Rolle im Entra Admin Center zu aktivieren, **bevor** das Skript die erste Anmeldung durchführt: Ein Token enthält nur Rollen, die bei seiner Ausstellung aktiv waren (siehe [Rolle aktiv, aber HTTP 403](#rolle-aktiv-aber-http-403-insufficient-directory-role)). Auch das hilft nur, solange der Windows-Anmeldebroker kein älteres Token zwischengespeichert hat; mit `-UseDeviceCode` entfällt diese Einschränkung.
-- Im Master sind Einladungen aktiviert (`canReceiveInvitations = true`; Standard: aus). Das Skript liest die Einstellung nur und bricht ab, wenn sie aus ist.
-- Je Tenant ein Konto mit interaktiver Anmeldung (mit MFA, sofern die PIM-Richtlinie bei der Aktivierung MFA verlangt). Zur tatsächlichen Anzahl der Anmeldungen siehe den folgenden Hinweis.
+- [Grundregeln](#grundregeln)
+- [Voraussetzungen](#voraussetzungen)
+- [Schnellstart](#schnellstart)
+- [Parameter](#parameter)
+- [Konfigurationsdatei](#konfigurationsdatei)
+- [Ablauf](#ablauf)
+- [Anmeldungen und Rollen](#anmeldungen-und-rollen)
+- [Anmeldung mit einem Master-Konto (GDAP)](#anmeldung-mit-einem-master-konto-gdap)
+- [Beenden verwaister und leerer Beziehungen](#beenden-verwaister-und-leerer-beziehungen)
+- [Konsolenausgabe](#konsolenausgabe)
+- [Ergebnis lesen](#ergebnis-lesen)
+- [Prüfen in Microsoft Graph](#prüfen-in-microsoft-graph)
+- [Berechtigungen und API-Versionen](#berechtigungen-und-api-versionen)
+- [Fehlersuche](#fehlersuche)
+- [Grenzen](#grenzen)
+- [Getestet und nicht getestet](#getestet-und-nicht-getestet)
+- [Offene Entscheidungen](#offene-entscheidungen)
 
-### Einmalige Administratoreinwilligung (je Tenant)
+## Grundregeln
 
-Das Skript verwendet die delegierte Anwendung **Microsoft Graph Command Line Tools**. Für die angeforderten Berechtigungen ist im Master und in jedem Member-Tenant einmal eine Administratoreinwilligung erforderlich. Insbesondere betrifft das die `TenantGovernance-*`-Berechtigungen sowie `RoleEligibilitySchedule.Read.Directory` und `RoleAssignmentSchedule.ReadWrite.Directory`. Eine Person, deren berechtigende Rolle nur `eligible` und noch nicht aktiviert ist, kann die tenantweite Einwilligung nicht erteilen.
+Diese Regeln wurden live bestätigt und bestimmen den Abgleich.
 
-Empfehlung für den ersten Lauf in einem Tenant: Ein Konto mit aktiver, für die Administratoreinwilligung ausreichender Rolle führt den Anmeldedialog aus und aktiviert **Im Namen Ihrer Organisation zustimmen** (`Consent on behalf of your organization`). Danach entfällt dieser Consent-Dialog für weitere Benutzer des Tenants. Alternativ kann eine hierfür berechtigte Administratorperson eine ausstehende Anforderung unter **Entra Admin Center > Enterprise-Anwendungen > Administratoreinwilligungsanforderungen** genehmigen.
+| Regel | Folge für das Skript |
+| --- | --- |
+| Eine Einladung trägt mehrere Requests. | Ein Member sendet eine Einladung; der Master antwortet mit einem Request je Template. |
+| Pro Template gibt es zwischen zwei Tenants höchstens eine Beziehung. | Ein zweiter Request für dasselbe Template wird von Microsoft abgelehnt. |
+| Die `policyId` der Beziehung ist die ID des Templates. | Die Zuordnung läuft nur über die Template-ID. Nichts wird in JSON gespeichert. |
+| Ein Request ändert die Version des Templates nicht, nur eine Bearbeitung des Templates. | Version der Beziehung ungleich Version des Templates bedeutet: neuer Request. |
+| Die Beziehung speichert einen Snapshot des Templates. | Eine Änderung am Template wirkt im Member erst, wenn der neue Request angenommen wurde. Das gilt auch für entfernte Rollen. |
+| Ein Update erhält die Beziehungs-ID. | Die ID bleibt gleich, nur die Version im Snapshot steigt. |
+| Das Löschen eines Templates ändert die Beziehung nicht. | Eine Beziehung ohne Template ist verwaist (Orphan) und muss aktiv beendet werden. Das Skript bietet das Beenden an ([Beenden verwaister und leerer Beziehungen](#beenden-verwaister-und-leerer-beziehungen)). |
 
-Wichtig:
+## Voraussetzungen
 
-- Die Einwilligung erteilt keine Entra-Rolle. Das ausführende Konto braucht zusätzlich die aktive oder aktivierbare Rolle **Tenant Governance Administrator** (im Master ersatzweise **Tenant Governance Relationship Administrator**).
-- Kann ein Konto nur die Administratoreinwilligung erteilen, aber besitzt keine für den Handshake akzeptierte Rolle, beendet das Skript die Ausführung nach erfolgreicher Anmeldung beim Rollencheck. Das ist kein fehlgeschlagener Consent.
-- Die Einwilligung gilt für die Anwendung **Microsoft Graph Command Line Tools** und für alle im Skript angeforderten Berechtigungen, auch für Berechtigungen der späteren Phase 2.
-- Die Berechtigungen sind delegiert. Jeder Benutzer kann nur Vorgänge ausführen, die seine eigene aktive Rolle und seine eigene Zuweisung erlauben.
-- Die Einwilligung ist je Tenant erforderlich, auch im Master.
+- **PowerShell 7.6 oder neuer in `pwsh`, nicht in `powershell.exe`.** Windows PowerShell 5.1 lehnt das Skript sofort mit `ScriptRequiresUnmatchedPSVersion` ab. Version prüfen: `$PSVersionTable.PSVersion`.
+- **Ein Arbeitsplatz mit Browser.** Jede Anmeldung öffnet den Systembrowser. Eine unbeaufsichtigte Ausführung gibt es nicht.
+- **Das gebaute Modul der AzureApiEngine.** Lennart stellt es bereit; das Skript baut und lädt nichts herunter. Der Ordner muss `AzureApiEngine.psd1`, `AzureApiEngine.dll`, `Microsoft.Identity.Client.dll` und `Microsoft.IdentityModel.Abstractions.dll` enthalten. Standardort: `governanceRelationships\AzureApiEngine` neben dem Skript (anderer Ort: `-EngineModulePath`). Der Ordner gehört nicht ins Repository. Heruntergeladene Dateien einmal freigeben: `Get-ChildItem .\governanceRelationships\AzureApiEngine -Recurse -File | Unblock-File`
+- **Administratoreinwilligung.** Atruvia erteilt sie je Tenant vorab für die Anwendung *Microsoft Graph Command Line Tools* (siehe [Scopes](#berechtigungen-und-api-versionen)). Das Skript fordert sie nicht an und erteilt sie nicht. Fehlt ein Scope, stoppt es mit Tenant, Konto und Scope.
+- **Rollen.** Je Tenant ein Konto mit **Tenant Governance Administrator** oder **Global Administrator**, aktiv oder in PIM berechtigt (eligible). Das Skript wählt die Rolle selbst (siehe [Anmeldungen und Rollen](#anmeldungen-und-rollen)). Es gibt keinen Rollen-Parameter. Eine bald ablaufende, per PIM aktivierte Rolle erneuert das Skript nur mit `-RenewExpiringRole`; eine direkt zugewiesene aktive Rolle nie. Im Member kann ein **Master-Konto** die Rolle stattdessen über eine Delegation tragen (siehe [Anmeldung mit einem Master-Konto (GDAP)](#anmeldung-mit-einem-master-konto-gdap)); dann gibt es nichts zu aktivieren.
+- **Rolle zum Beenden.** Beenden braucht in jedem Member die Rolle **Tenant Governance Relationship Administrator**, ersatzweise **Global Administrator**; **Tenant Governance Administrator genügt nicht** (Lennart: keine Alternative). Dazu der Scope `TenantGovernance-Relationship.ReadWrite.All` im Member: optional im Token, nur das Beenden braucht ihn. Beides braucht nur, wer Beziehungen beenden will; fehlt etwas, wird nichts gefragt und nichts beendet, und der Member bleibt Ready ([Beenden verwaister und leerer Beziehungen](#beenden-verwaister-und-leerer-beziehungen)).
+- **Aktivierungsdauer.** Das Skript liest die PIM-Richtlinie einer Rolle nie. Ohne `-RoleActivationDurationMinutes` sendet es keine Dauer, und der Tenant legt sie fest (siehe [Anmeldungen und Rollen](#anmeldungen-und-rollen)).
+- **Einladungen im Master.** `canReceiveInvitations` muss `true` sein (Standard: aus). Das Skript liest die Einstellung und ändert sie nicht. Nötig für Member im Modus onboarding.
+- **Templates im Master.** Je Tenant-Gruppe mindestens ein Template `<Präfix>-Tier<n>-<nn>`. Sie entstehen mit `New-GovernancePolicyTemplate.ps1 -TenantGroup <Präfix>` (siehe [governanceTemplates](../governanceTemplates/README.md)). Ohne Template ist der Member Failed. Eine Ausnahme: Hat ein Member aktive Beziehungen und bestätigt der Operator das Beenden verwaister Beziehungen, läuft er trotzdem; sind alle Beendigungen erfolgreich, ist er Ready (mit einer WARNING, dass die Gruppe keine Templates hat).
 
-### Hinweis zur Anzahl der Anmeldungen
+## Schnellstart
 
-Sind alle benötigten Rollen bereits aktiv, ist pro Tenant im Zielablauf eine interaktive Anmeldung vorgesehen (`N + 1` für einen Master und `N` Member). Aktiviert das **Skript** eine Rolle selbst, enthält das zuvor ausgestellte Token sie nicht, und der Windows-Anmeldebroker liefert bei einer erneuten Anmeldung dasselbe Token zurück (im Lab beobachtet). Es gibt zwei Wege:
-
-- **Ohne `-UseDeviceCode`** bricht das Skript nach einer eigenen Aktivierung mit einer Anweisung ab (nächster Abschnitt). Die Rolle sollte deshalb **vor dem Start** im Entra Admin Center aktiviert werden. Das genügt allerdings nur, solange der Windows-Broker kein vor der Aktivierung ausgestelltes Token zwischengespeichert hat (im Lab war das Token etwa 24 Stunden gültig). Nur wenn das Token die Rolle enthält, bleibt es bei einer Anmeldung je Tenant.
-- **Mit `-UseDeviceCode`** meldet das Skript per Gerätecode am Broker vorbei an und erhält immer ein neues Token. Aktiviert es eine Rolle selbst, folgt in diesem Tenant genau **eine** weitere Gerätecode-Anmeldung; im ungünstigsten Fall sind das `2 × (N + 1)` Anmeldungen.
-
-Der Anmeldedialog (WAM-Fenster oder, bei `-UseDeviceCode`, der Browser für den Gerätecode) kann hinter anderen Fenstern liegen. Er muss in den Vordergrund geholt und vollständig abgeschlossen werden; wird er abgebrochen, endet der Vorgang. Innerhalb des Aktivierungszeitraums kann derselbe Lauf erneut gestartet werden: Ist die Rolle dann bereits aktiv, entfällt die PIM-Aktivierung. Ob der erneute Lauf ein Token mit der Rolle erhält, hängt ohne `-UseDeviceCode` davon ab, ob der Windows-Anmeldebroker noch ein älteres Token zwischengespeichert hat (nächster Abschnitt).
-
-### Rolle aktiv, aber HTTP 403 (`Insufficient directory role`)
-
-Zeigt PIM die Rolle als aktiv, der Tenant-Governance-Dienst lehnt den Aufruf aber mit `HTTP 403`, `error.code = forbidden` und `Insufficient directory role. One of the following roles is required: ...` ab, enthält das Zugriffstoken die Rolle nicht. Rollen stehen im Claim `wids` und werden nur bei der Ausstellung eines Tokens übernommen. Die PIM-Aufrufe des Skripts (aktive und aktivierbare Rollen, `selfActivate`) funktionieren trotzdem, weil sie den aktuellen PIM-Zustand lesen; daher meldet das Skript die Rolle als aktiv und scheitert erst beim ersten Tenant-Governance-Aufruf.
-
-Der Windows-Broker (WAM) liefert bei einer erneuten Anmeldung das zwischengespeicherte Token zurück. Mit der Standardanwendung **Microsoft Graph Command Line Tools** ist WAM nicht abschaltbar: `Set-MgGraphOption -DisableLoginByWAM` wirkt nur mit eigener `ClientId`. `Disconnect-MgGraph` leert nach der Microsoft-Dokumentation nur den Cache des Prozesses (bei `CurrentUser` zusätzlich den persistierten MSAL-Cache), nicht den Broker.
-
-**Live beobachtet (Lab, SDK 2.41.1):** Der Broker lieferte über mehrere Läufe und drei PIM-Aktivierungen hinweg dasselbe Token. Es war etwa 24 Stunden gültig und vor der ersten Aktivierung ausgestellt (`iat` 11:33 UTC, `exp` am nächsten Tag 11:38 UTC); `wids` enthielt die Rolle nicht, obwohl PIM sie als aktiv zeigte. Dass der Claim über `OutputType HttpResponseMessage` lesbar ist, ist damit ebenfalls belegt. Aktivierte das Skript die Rolle selbst, brach es wie vorgesehen mit der Anweisung ab (Token 11:33 UTC, Rolle ab 15:29 UTC).
-
-**`Disconnect-MgGraph -SignOutFromBroker` ist keine verlässliche Abhilfe** (aus Quelltext und installierten DLLs abgeleitet, nicht live bestätigt): Der SDK (2.41.1) fragt zum Entfernen der Konten `GetAccountsAsync()` eines MSAL-Clients mit Standard-`BrokerOptions` ab. Der Windows-Broker von MSAL (4.90) liefert Konten nur, wenn `ListOperatingSystemAccounts` aktiviert ist; sonst gibt er sofort eine leere Liste zurück (Protokollzeile „ListWindowsWorkAndSchoolAccounts option was not enabled“). `Microsoft.Graph.Authentication.Core.dll` setzt diese Option nicht. Es wird dann kein Konto entfernt, und der Befehl bleibt folgenlos. Das Skript empfiehlt ihn deshalb nicht mehr und führt ihn nie aus.
-
-Verhalten des Skripts:
-
-- Nach der Rollenprüfung (bereits aktiv oder frisch aktiviert) liest das Skript den Claim `wids` lokal und vergleicht den Ausstellungszeitpunkt `iat` des Tokens sekundengenau mit dem Beginn der Rolleninstanz. Dafür genügt ein zusätzlicher `GET /me`; der Tokenwert wird nie ausgegeben oder gespeichert.
-- Enthält das Token die Rolle, geht der Lauf normal weiter.
-- Fehlt die Rolle und wurde das Token **nachweislich vor der Rolle ausgestellt** (nach einer Aktivierung durch das Skript immer; sonst liegt `iat` vor dem Beginn der Rolle):
-  - **Mit `-UseDeviceCode`** meldet das Skript einmalig per Gerätecode neu an und prüft das neue Token erneut. Es enthält die inzwischen aktive Rolle (erwartet, live noch nicht gesehen); der Lauf geht weiter. Bleibt die Rolle trotzdem aus, ohne dass das neue Token nachweislich zu alt wäre, gibt es nur eine Warnung.
-  - **Ohne `-UseDeviceCode`** **bricht das Skript ab**, bevor ein Tenant-Governance-Aufruf gesendet wird. Im Member-Fenster steht dann `status = failed`. Die Meldung nennt Ausstellungs- und Ablaufzeit des Tokens sowie den Aktivierungszeitraum der Rolle (jeweils UTC und Ortszeit), ob Abwarten hilft (nur wenn das Token bald und vor dem Ende der Rolle abläuft) und die Abhilfe. Die Rolle bleibt aktiv; nach der Abhilfe genügt ein erneuter Start. Eine automatische Erneuerung über den Broker gibt es nicht, weil er dasselbe Token liefern würde und der Abbruch des zusätzlichen Fensters den Lauf beendet.
-- Fehlt die Rolle, ohne dass das Token nachweislich älter ist (etwa bei einer Zuweisung über eine Gruppe, deren Beginn nicht dem Zeitpunkt der Aktivierung entspricht), gibt das Skript nur eine Warnung aus und läuft weiter. Die Antwort des Dienstes entscheidet; eine spätere 403-Meldung beginnt mit dem echten `error.code` und `error.message` und ergänzt die Diagnose.
-- Ist der Claim mit dem installierten SDK nicht lesbar, bleibt es beim früheren Verhalten: einmalige Tokenerneuerung und Wiederholungen mit Backoff bei einem 403 direkt nach einer Aktivierung.
-- Die Prüfung ist lokal; maßgeblich bleibt die Antwort des Dienstes.
-
-Abhilfe, in der Reihenfolge der Empfehlung:
-
-1. **`-UseDeviceCode`** (Lab): Das Skript, gegebenenfalls erneut, mit dem Schalter starten. Die Rolle bleibt nach dem Abbruch aktiv, solange der Aktivierungszeitraum läuft.
-
-   ```powershell
-   .\governanceRelationships\Invoke-GovernanceHandshake.ps1 @params -UseDeviceCode
-   ```
-
-   Die Anmeldung läuft im Master und in jedem Member-Fenster per Gerätecode: Der Code erscheint im jeweiligen Fenster, wird im Browser unter `https://microsoft.com/devicelogin` eingegeben, und dort wird das Konto gewählt. Die Kontohinweise (`-GoverningLoginHint`, `-GovernedLoginHint`) wirken dabei nicht; das Skript vergleicht das angemeldete Konto mit dem Hinweis und warnt bei Abweichung. Das Token kommt am Broker vorbei und ist immer neu. **Grenze:** Sperrt Conditional Access den Gerätecode-Flow (in produktiven Tenants häufig), steht diese Anmeldeart nicht zur Verfügung; die Meldung nennt das.
-2. Das Ablaufen des alten Tokens abwarten. Das ist nur sinnvoll, wenn die Meldung es ausdrücklich nennt; bei einem etwa 24 Stunden gültigen Token hilft es nicht.
-3. Die Rolle im Entra Admin Center aktivieren, bevor die erste Anmeldung erfolgt. Das genügt nur, solange der Windows-Broker kein vor der Aktivierung ausgestelltes Token zwischengespeichert hat.
-4. Eine eigene Anwendungsregistrierung ohne WAM (`Set-MgGraphOption -DisableLoginByWAM`, nur mit eigener `ClientId`): Der Browser-Flow stellt dann immer ein neues Token aus. Das Skript unterstützt das nicht; es widerspricht der bisherigen Vorgabe „keine App-Registrierung“ und ist eine Entscheidung vor Phase 2.
-
-**Test von Null im Lab:** Die Enterprise-Anwendung mit der Anwendungs-ID `14d82eec-204b-4c2f-b7e8-296a70dab67e` im Entra Admin Center unter Enterprise-Anwendungen über die Anwendungs-ID suchen und die Administratoreinwilligung widerrufen oder die Enterprise-Anwendung auf der Seite Eigenschaften löschen; offene Anfragen unter Administratoreinwilligungsanforderungen löschen. Ein Widerruf macht bereits ausgestellte Tokens nicht ungültig, und ein im Windows-Broker zwischengespeichertes Token bliebe bis zum Ablauf gültig; daher den nächsten Lauf mit `-UseDeviceCode` starten. Eine aktivierte PIM-Rolle bleibt bis zum Ablauf aktiv. In jedem beteiligten Tenant wiederholen.
-
-### Aufruf
-
-Ein Member, mit Konto-Hinweis für beide Anmeldungen:
+Alles in `pwsh`, im Repository-Root.
 
 ```powershell
-$params = @{
-    GoverningTenantFqdn = 'master001.onmicrosoft.com'
-    GoverningLoginHint  = 'admin@master001.onmicrosoft.com'
-    GovernedTenantFqdn  = 'member001.onmicrosoft.com'
-    GovernedLoginHint   = 'admin@member001.onmicrosoft.com'
-}
+$PSVersionTable.PSVersion            # 7.6 oder neuer
+Set-Location '<Pfad zum Repository>'
 
-.\governanceRelationships\Invoke-GovernanceHandshake.ps1 @params
+$params = @{
+    GoverningTenantFqdn = '<master>.onmicrosoft.com'
+    ConfigurationPath   = '.\governanceRelationships\<master>.onmicrosoft.com\governanceRelationships.json'
+}
 ```
 
-Das Skript meldet sich zuerst nur am Master an (`GoverningLoginHint`). Erst wenn die Master-Prüfungen bestanden sind, öffnet es je Member ein zweites PowerShell-Fenster, das sich mit `GovernedLoginHint` am Member anmeldet. Das ist ein eigener Prozess, weil ein Prozess nur einen Graph-Kontext hält und der Master-Kontext für die spätere Bestätigung der Einladung bestehen bleiben muss. Das Master-Token wird nie für Member verwendet: Auch Aufrufe, die den Member nennen, etwa die Beziehungsliste mit `governedTenantId`, gehen an den **Master**; der Member ist dort nur ein Filterwert, und ohne Beziehung wird eine leere Liste erwartet (noch nicht live gesehen, da der Aufruf bisher an der Rolle scheiterte). Ein HTTP 403 in diesem Schritt betrifft daher die Rolle des Master-Kontos und nicht eine fehlende Beziehung oder Berechtigung im Member.
-
-Mehrere Member mit unterschiedlichen Konten: `GovernedLoginHint` weglassen; das Konto wird dann im Anmeldefenster je Member gewählt.
-
-Mit Gerätecode-Anmeldung (immer ein neues Token, auch wenn der Windows-Broker ein älteres zwischengespeichert hat):
+Vorschau (nur Anmeldungen und lesende Aufrufe, nichts wird geschrieben):
 
 ```powershell
-$params = @{
-    GoverningTenantFqdn = 'master001.onmicrosoft.com'
-    GoverningLoginHint  = 'admin@master001.onmicrosoft.com'
-    GovernedTenantFqdn  = 'member001.onmicrosoft.com'
-    GovernedLoginHint   = 'admin@member001.onmicrosoft.com'
-    UseDeviceCode       = $true
-}
-
-.\governanceRelationships\Invoke-GovernanceHandshake.ps1 @params
-```
-
-```powershell
-$params = @{
-    GoverningTenantFqdn = 'master001.onmicrosoft.com'
-    GovernedTenantFqdn  = 'member001.onmicrosoft.com', 'member002.onmicrosoft.com'
-    GoverningLoginHint  = 'admin@master001.onmicrosoft.com'
-}
-
-.\governanceRelationships\Invoke-GovernanceHandshake.ps1 @params
-```
-
-Member aus der Konfiguration (alle `tenantPrimaryDomain`-Einträge der Gruppen `tenantGroup*`, ohne Doppelte), zuerst als Vorschau:
-
-```powershell
-$params = @{
-    GoverningTenantFqdn = 'bankenit00003681e06.onmicrosoft.com'
-    ConfigurationPath   = '.\governanceRelationships\bankenit00003681e06.onmicrosoft.com\governanceRelationships.json'
-}
-
 .\governanceRelationships\Invoke-GovernanceHandshake.ps1 @params -WhatIf
 ```
+
+Lauf (vor jeder Annahme eines Requests fragt das Skript nach; erst nach Requests, Annahme und Prüfung fragt es am Ende je Orphan oder Empty nach einer getippten Bestätigung):
+
+```powershell
+$results = .\governanceRelationships\Invoke-GovernanceHandshake.ps1 @params
+$results | Format-Table Member, Status, Mode, RoleUsed, Created, Renewed, Current, Pending, Orphans, Empty, Terminated, TerminationFailed, TerminationSkipped, TerminationDeclined
+$results | Where-Object Status -eq 'Failed' | Format-List Member, Message
+```
+
+Exitcode (frischer Prozess; in einer laufenden Sitzung ist `$LASTEXITCODE` nicht verlässlich, dort entscheidet `Status`):
+
+```powershell
+pwsh -NoProfile -File .\governanceRelationships\Invoke-GovernanceHandshake.ps1 @params
+$LASTEXITCODE                        # 0: kein Member Failed; 1: mindestens ein Member Failed oder Fehler im Master
+```
+
+Hinweise:
+
+- **Eine Vorschau mit nur berechtigter Master-Rolle sagt wenig.** Das Skript aktiviert unter `-WhatIf` keine Rolle und kann dann weder Modus noch Templates lesen. Für eine aussagekräftige Vorschau die Rolle vorher im Entra Admin Center aktivieren.
+- **Jeder Lauf meldet neu an.** Die Engine entsteht beim Start und endet mit dem Lauf; es bleibt kein Token zurück. Mehrere Member gehören deshalb in einen Lauf.
+- **Ein Lauf je Terminal-Sitzung.** Nach einem Modul-Austausch ein neues `pwsh` starten, weil .NET eine geladene DLL nicht freigibt.
+
+Erwartete Ausgabe bei einem neuen Member (gekürzt; Einzelheiten und Farben siehe [Konsolenausgabe](#konsolenausgabe)):
+
+```text
+╔══ VORBEREITUNG ═══════════════════════════════════════════
+  ● Governance-Handshake: Master <master>, 1 Member.
+  ✔ AzureApiEngine gestartet (eine Engine für alle Tenants; Tokens nur im Arbeitsspeicher).
+
+╔══ PHASE 1 · MASTER ═══════════════════════════════════════
+  ? Anmeldung am Master <master>: Bitte das Konto des Master-Tenants wählen. Das Anmeldefenster kann hinter anderen Fenstern liegen.
+  ✔ Angemeldet <konto> · Tenant geprüft · 8 Scopes
+  ✔ Rolle 'Tenant Governance Administrator' (bereits aktiv): Restlaufzeit 59 min (begrenzt durch: Token)
+  ● <member>: Tenant-ID <id>, Modus onboarding.
+
+╔══ PHASE 2 · TEMPLATES ════════════════════════════════════
+  ● Template-Plan <member> · Gruppe tenantGroupBank · Präfix Bnk · 1 verwaltet
+      Bnk-Tier1-01  v1  1 Zuweisung
+
+╔══ MEMBER 1 von 1 · <member> (onboarding) ═════════════════
+    ? Anmeldung am Member <member>: Bitte ein Konto des Members oder ein Master-Konto (Delegation, GDAP) wählen. ...
+    ✔ Angemeldet <konto> · Tenant geprüft · 5 Scopes
+    ✔ Rolle 'Tenant Governance Administrator' (bereits aktiv): Restlaufzeit 59 min (begrenzt durch: Token)
+    → <member>: Sende die Governance-Einladung an den Master <master>.
+    ✔ <member>: Einladung <id> im Master bestätigt (gültig bis ..., wiederverwendet: False).
+    ╔═ ABGLEICH ════════════════════════════════════════════
+    ● Abgleich für <member>: Missing 1, Stale 0, Current 0, PendingRequest 0, Orphan 0, Empty 0, OtherGroup 0.
+    ╔═ REQUESTS ════════════════════════════════════════════
+      → Template 1 von 1 · <member>: Lege den Request für das Template 'Bnk-Tier1-01' (Version 1, Missing) an.
+      ✔ <member>: Request <id> für 'Bnk-Tier1-01' angelegt (API v1.0).
+    ╔═ ANNAHME ═════════════════════════════════════════════
+      ┌─ Annahme · Template 1 von 1 ────────────────────────
+      │ Template Bnk-Tier1-01 · Version 1
+      │ Rolle    Global Administrator · Gruppe GDAP-Bnk-GlobalAdministrator
+      │ Wirkung  Die Annahme gewährt dem Master diese Rollen im Member-Tenant <member>.
+      └─────────────────────────────────────────────────────
+      <Rückfrage des Hosts: Möchten Sie diese Aktion wirklich ausführen? ...>
+      ✔ <member>: Request <id> für 'Bnk-Tier1-01' angenommen.
+    ╔═ PRÜFUNG ═════════════════════════════════════════════
+      ✔ Template 1 von 1 · <member>: Beziehung zum Template 'Bnk-Tier1-01' ist aktiv (Version 1, Missing).
+
+╔══ ZUSAMMENFASSUNG ════════════════════════════════════════
+  ● Phasen abgeschlossen: Abgleich, Requests, Annahme. Ergebnis: 1 Ready.
+  Member   Status  Created Renewed Current Orphans Terminated TerminationSkipped Abgelehnt Dauer
+  ──────── ─────── ─────── ─────── ─────── ─────── ────────── ────────────────── ───────── ────────
+  <member> Ready         1       0       0       0          0                  0         0 00:00:54
+  ● Anmeldungen: 2 (Master 1, Member 1)
+
+Member   Status  InvitationId  Duration
+------   ------  ------------  --------
+<member> Ready   <id>          00:00:54
+```
+
+Die Tabelle am Ende ist die Standardansicht der Ergebnisobjekte, die das Skript unverändert liefert.
+
+## Parameter
 
 | Parameter | Pflicht | Bedeutung |
 | --- | --- | --- |
 | `-GoverningTenantFqdn` | ja | Master (FQDN oder Tenant-GUID). |
-| `-GovernedTenantFqdn` | ja, ohne `-ConfigurationPath` | Ein oder mehrere Member. Zusammen mit `-ConfigurationPath` wählt der Parameter Member aus der Konfiguration; sie müssen dort stehen. |
-| `-ConfigurationPath` | nein | `governanceRelationships.json` des Masters; `governanceTenantPrimaryDomain` muss zu `-GoverningTenantFqdn` passen. |
-| `-GoverningLoginHint`, `-GovernedLoginHint` | nein | Konto (UPN) für `-LoginHint`, damit der Windows-Broker kein falsches Konto vorschlägt. `-GoverningLoginHint` gilt für die Anmeldung am Master, `-GovernedLoginHint` für die Anmeldung im jeweiligen Member-Fenster (derselbe Hinweis für alle Member; bei unterschiedlichen Konten weglassen). |
-| `-UseDeviceCode` | nein | Meldet im Master und in jedem Member-Fenster per Gerätecode an (`Connect-MgGraph -UseDeviceCode`) statt über den Windows-Broker. Immer ein neues Token am Broker vorbei; nach einer Rollenaktivierung durch das Skript folgt genau eine weitere Anmeldung statt eines Abbruchs. Die Kontohinweise wirken dabei nicht (Abgleich mit Warnung). Nicht nutzbar, wenn Conditional Access den Gerätecode-Flow sperrt. Siehe [Rolle aktiv, aber HTTP 403](#rolle-aktiv-aber-http-403-insufficient-directory-role). |
-| `-RoleActivationDurationMinutes` | nein | Standard 60 (Bereich 15 bis 1440). Dauer in Minuten bei automatischer PIM-Aktivierung. Die angeforderte Dauer muss die `ExpirationRule` des jeweiligen Tenants erfüllen. |
-| `-RoleActivationJustification` | nein | Begründungstext für die automatische PIM-Aktivierung (Pflicht bei aktivierter `Justification`-Regel). |
-| `-RoleActivationTicketNumber`, `-RoleActivationTicketSystem` | nein | Ticketangaben für die PIM-Aktivierung, falls die PIM-Richtlinie eines Tenants `Ticketing` verlangt. |
-| `-TimeoutMinutes` | nein | Standard 10. Wartezeit je Wartevorgang (Meldung des Member-Terminals, Sichtbarkeit der Einladung im Master). |
-| `-LogPath` | nein | Logdatei (UTF-8, wird fortgeschrieben); Master und Member schreiben in dieselbe Datei. Der tatsächliche Schutz bei parallelen Schreibvorgängen ist unter [Logging](#logging) beschrieben. |
-| `-Diagnostic` oder `-Verbose` | nein | Strukturierte Diagnose mit UTC-Zeitstempel, Phase und Prozess-ID. Schreibt Kontext-, Claim-, Graph-, Retry-, PIM-, Modus- und Prozessdaten; lässt den Laufordner bestehen und erzeugt `member-transcript.txt`. Tokenwerte und Bearer-Header werden nie geschrieben. |
-| `-WhatIf`, `-Confirm` | nein | Mit `-WhatIf` erfolgen nur die Master-Anmeldung und lesende Aufrufe (inklusive Prüfung der aktiven und aktivierbaren PIM-Rollen); es entstehen weder PIM-Aktivierung noch Member-Terminal, Laufordner oder Einladung. |
+| `-GovernedTenantFqdn` | ja, ohne `-ConfigurationPath` | Ein oder mehrere Member. Zusammen mit `-ConfigurationPath` wählt er Member aus der Konfiguration aus; sie müssen dort stehen. |
+| `-ConfigurationPath` | nein | Konfigurationsdatei des Masters (siehe [Konfigurationsdatei](#konfigurationsdatei)). **Ohne sie läuft nur Phase 1**, weil die Tenant-Gruppe eines Members nicht bestimmbar ist. |
+| `-EngineModulePath` | nein | Ordner oder `.psd1` der AzureApiEngine. Standard: `governanceRelationships\AzureApiEngine` neben dem Skript. |
+| `-RoleActivationDurationMinutes` | nein | Optionale Vorgabe für die Dauer einer **vom Skript** ausgelösten PIM-Aktivierung oder Erneuerung, 1 bis 1440 Minuten. **Kein Standardwert.** Ohne Angabe sendet `selfActivate` keine eigene Dauer (kein `scheduleInfo`); der Tenant legt sie fest, und das Ende der entstehenden aktiven Zuweisung ergibt die Restlaufzeit. Verlangt der Tenant eine Dauer (HTTP 400 wegen der Dauer), stoppt er mit `Das Tenant verlangt eine Aktivierungsdauer; -RoleActivationDurationMinutes angeben`; das Skript rät keinen Wert. Mit Angabe sendet das Skript genau diese Dauer. Lehnt der Tenant sie mit `ExpirationRule` ab, nennt die Fehlermeldung seine Antwort, und der Tenant ist Failed. Das Skript liest die PIM-Richtlinie nie. Je Tenant müssen nach Anmeldung und Rolle mindestens 15 Minuten bleiben; eine Vorgabe von höchstens 15 Minuten stoppt den Tenant, bevor etwas aktiviert oder deaktiviert wird. Ohne Wirkung, wenn die Rolle schon aktiv ist und genügend Zeit hat. |
+| `-RoleActivationJustification` | nein | Begründung für die PIM-Aktivierung, nur nötig bei aktivierter Justification-Regel. |
+| `-RoleActivationTicketNumber`, `-RoleActivationTicketSystem` | nein | Ticketangaben, nur nötig bei aktivierter Ticketing-Regel. |
+| `-RenewExpiringRole` | nein | Schalter, Standard: aus. Erlaubt dem Skript, eine aktive, per PIM aktivierte Rolle mit weniger als 15 Minuten Restlaufzeit selbst zu erneuern (`selfDeactivate`, warten, `selfActivate`). **Ohne den Schalter deaktiviert das Skript nie eine Rolle:** Es stoppt mit dem Hinweis, die Rolle im Entra Admin Center zu deaktivieren und das Skript erneut zu starten. Die Neuaktivierung nutzt `-RoleActivationDurationMinutes`, falls angegeben; verlangt der Tenant ohne Angabe eine Dauer, scheitert sie erst nach dem Deaktivieren, deshalb die Dauer besser mitgeben. Ohne Wirkung, wenn die Rolle nicht oder noch lange aktiv ist. |
+| `-TimeoutMinutes` | nein | Standard 10 (1 bis 240). Wartezeit je Wartevorgang, etwa bis die Einladung im Master oder ein Request im Member sichtbar ist. Verlängert keine Token. |
+| `-LogPath` | nein | UTF-8-Logdatei, wird fortgeschrieben (UTC). Klartext ohne Farb-, Rahmen- und Symbolzeichen. Enthält Tenants, IDs und Konten, nie Tokens. Das Verzeichnis muss existieren. |
+| `-Diagnostic` | nein | Schalter, Standard: aus. Zeigt auf der Konsole auch die Detailzeilen, die sonst nur in der Logdatei stehen (gedämpft; siehe [Konsolenausgabe](#konsolenausgabe)). Ändert weder den Ablauf noch die Logdatei noch die Ergebnisse. |
+| `-WhatIf`, `-Confirm` | nein | `-WhatIf`: nur Anmeldungen und lesende Aufrufe; die Fragen zum Beenden werden nur aufgelistet. `-Confirm:$false` unterdrückt die Rückfrage vor jeder Annahme. **Zum Beenden gibt es dann keine Rückfrage, und nichts wird beendet** (eine WARNING nennt die Kandidaten): Dort heißt `-Confirm:$false` nie „ja“. |
 
-### Ablauf
+Es gibt keinen Parameter für Rolle, Login-Hint oder Gerätecode.
 
-**Master-Terminal** (das Fenster, in dem das Skript gestartet wird, meldet sich einmal an):
+## Konfigurationsdatei
 
-1. Parameter prüfen, Member-Liste bilden.
-2. `Connect-MgGraph` am Master (`-ContextScope Process`, `-LoginHint`; mit `-UseDeviceCode` stattdessen `-UseDeviceCode` ohne Kontohinweis), danach Kontext prüfen: Tenant-GUID, delegierte Anmeldung, alle Scopes im Token. Bei Abweichung Abbruch.
-3. Rolle **Tenant Governance Administrator** (ersatzweise **Tenant Governance Relationship Administrator**) prüfen: Ist sie noch nicht aktiv, aber in PIM als `eligible` zugewiesen, aktiviert das Skript sie automatisch per `selfActivate` und wartet auf die Bereitstellung. Ist weder eine aktive noch eine aktivierbare Zuweisung vorhanden, bricht das Skript sofort ab. Danach prüft es, ob das Zugriffstoken die Rolle im Claim `wids` enthält. Ein nachweislich vor der Rolle ausgestelltes Token (nach einer Aktivierung durch das Skript immer) enthält sie nicht. Mit `-UseDeviceCode` meldet das Skript dann einmalig per Gerätecode neu an; sonst bricht es mit einer Anweisung ab, statt Aufrufe zu senden, die der Dienst ablehnen würde (siehe [Rolle aktiv, aber HTTP 403](#rolle-aktiv-aber-http-403-insufficient-directory-role)).
-4. Je Member Tenant-ID auflösen und den **Modus** bestimmen (nur lesend, vor der ersten Member-Anmeldung). Die richtige Grenze ist: Das Vorhandensein einer aktiven Beziehung entscheidet über `onboarding` oder `reconciliation`; die Zuordnung zu einem vom Skript verwalteten Template entscheidet erst über den Abgleichsumfang. Die aktuelle Implementierung filtert diese beiden Fragen noch vor der Modusentscheidung gemeinsam; die erforderliche Trennung ist unter [Offene Code-Korrekturen](#offene-code-korrekturen) dokumentiert.
-5. Gibt es Member im Modus `onboarding`, die Einstellung `canReceiveInvitations` prüfen; ist sie aus, bricht das Skript vor dem ersten Member-Terminal ab.
-6. Je Member: Laufordner anlegen, Member-Terminal starten, auf den Status warten, die Einladung in Graph bestätigen und den Laufordner aufräumen. Mit `-Diagnostic`/`-Verbose` bleibt der Ordner für die Auswertung erhalten.
+Pro Master eine Datei `governanceRelationships\<master>\governanceRelationships.json`. Sie liefert, was Microsoft Graph nicht liefern kann: **welche Member** es gibt und **zu welcher Tenant-Gruppe** jeder gehört. Atruvia pflegt sie.
 
-**Member-Terminal** (eigener PowerShell-Prozess mit eigenem Anmeldekontext, Fenstertitel nennt den Member):
+```json
+{
+    "iamStage": "Entwicklung",
+    "governanceTenantPrimaryDomain": "<master>.onmicrosoft.com",
+    "governanceTenantId": "",
+    "tenantGroupBank": [
+        { "tenantPrimaryDomain": "<member-a>.onmicrosoft.com", "tenantId": "" }
+    ],
+    "tenantGroupInhouse": [],
+    "tenantGroupResource": []
+}
+```
 
-1. `master-context.json` lesen; die `runId` muss zum Parameter passen.
-2. Am Member anmelden; Kontext prüfen. Ist das Konto im Master-Tenant angemeldet, bricht der Member ab.
-3. Rolle **Tenant Governance Administrator** prüfen und, falls noch nicht aktiv, automatisch per PIM (`selfActivate`) aktivieren. Fehlt sowohl eine aktive als auch eine aktivierbare Zuweisung, schreibt das Member-Terminal `status = failed` und bricht ab. Wie im Master wird anschließend der Claim `wids` des Tokens geprüft; ein nachweislich zu altes Token führt ohne `-UseDeviceCode` ebenfalls zu `status = failed` mit der Anweisung, bevor eine Einladung angefragt wird. Mit `-UseDeviceCode` (das Member-Terminal übernimmt den Schalter aus `master-context.json`) meldet es stattdessen einmalig per Gerätecode neu an.
-4. Modus `onboarding`: Besteht eine gültige Einladung an den Master (`expirationDateTime` in der Zukunft), wird sie wiederverwendet, sonst wird eine neue gesendet.
-5. Status in `member-status.json` schreiben (`started`, danach im Onboarding `invited` oder bei Fehler `failed`). Im Reconciliation-Modus wird aktuell nur `started` geschrieben und vom Master als Ergebnis `Ready` interpretiert.
-6. **Aktuelles Phase-1-Verhalten:** Der Member beendet seine Graph-Sitzung, sobald die Einladung gemeldet ist. Das Fenster bleibt danach lediglich zur lesbaren Ausgabe bis zur Eingabetaste offen; die Authentifizierung wird dadurch nicht beibehalten. **Für Phase 2 müssen Member-Prozess, Graph-Sitzung und Laufordner bis zur Annahme des Requests bestehen bleiben; erst danach darf der Master den Laufordner löschen.**
+| Feld | Bedeutung |
+| --- | --- |
+| `governanceTenantPrimaryDomain` | Der Master. Muss zu `-GoverningTenantFqdn` passen, sonst endet der Lauf vor jeder Anmeldung. |
+| `tenantGroupBank`, `tenantGroupInhouse`, `tenantGroupResource` | Die drei Gruppen mit ihren Membern. Alle drei Schlüssel müssen vorhanden sein, Listen dürfen leer sein. |
+| `tenantPrimaryDomain` | Domain des Members, ohne Beachtung der Groß-/Kleinschreibung. |
+| `tenantId`, `governanceTenantId`, `iamStage` | Werden nicht benötigt. IDs ermittelt das Skript zur Laufzeit. |
 
-**Modi**
+Die Gruppe bestimmt das Template-Präfix:
 
-| Modus | Bedingung | Member-Terminal | Ergebnis `Status` |
-| --- | --- | --- | --- |
-| `onboarding` | Es besteht keine aktive Beziehung zwischen diesem Master und Member; unabhängig davon, ob die Beziehung in den Abgleichsumfang fällt | sendet oder verwendet die Einladung | `Invited` nach Bestätigung im Master |
-| `reconciliation` | Eine aktive Beziehung zwischen diesem Master und Member besteht bereits | nur Anmeldung, keine Einladung | `Ready` |
+| Gruppe | Präfix | Beispiel-Template |
+| --- | --- | --- |
+| `tenantGroupBank` | `Bnk` | `Bnk-Tier0-01` |
+| `tenantGroupInhouse` | `Atr` | `Atr-Tier1-02` |
+| `tenantGroupResource` | `Rss` | `Rss-Tier0-01` |
 
-Die Zuordnung einer Beziehung zu diesem Skript (`createdType = addOnTenant`, Template `default`, passendes Template) ist eine getrennte Frage für den späteren Abgleich. Eine nicht verwaltete Beziehung darf nicht als Beleg für fehlendes Onboarding gelten. **Die aktuelle Phase-1-Implementierung erfüllt diese Trennung noch nicht:** `Get-MemberPlan` wendet `Test-ManagedRelationship` bereits bei der Modusentscheidung an. Dadurch kann eine vorhandene, aber ausgefilterte Beziehung derzeit fälschlich zu `onboarding` führen. Diese Logik muss vor Phase 2 korrigiert und live validiert werden.
+Ein Member gehört genau einer Gruppe an. Steht er in mehreren oder in keiner, ist er Failed; die Gruppe wird nie geraten. Das Template-Skript legt standardmäßig nur `Bnk` an; `Atr` und `Rss` entstehen nur mit `-TenantGroup`.
 
-Weitere Ergebniswerte: `Failed` (Fehler, Zeitüberschreitung, Fenster geschlossen) und `Planned` (nur `-WhatIf`). Ein Fehler bei einem Member stoppt den Stapel nicht; die Ausgabe ist je Member ein Objekt (`Member`, `Status`, `InvitationId`, `Duration`; weitere: `Mode`, `InvitationReused`, `DurationSeconds`, `Message`). Der Exitcode ist 1, wenn mindestens ein Member `Failed` ist.
+## Ablauf
 
-### Laufzustand (JSON-Dateien)
+Alle Schritte laufen in einem Prozess. Die Sitzung des Members bleibt bis zum Ende seiner Phase offen, damit Request und Annahme keine zweite Anmeldung brauchen.
 
-Master und Member tauschen betriebliche Parameter, Konto-Hinweise und Status aus, jedoch **keine Tokens, Passwörter, App-/Client-Secrets oder privaten Schlüssel**. Je Member gilt eine neue `RunId`:
+**Master**
+
+1. Parameter und Konfiguration prüfen, Tenant-IDs auflösen, Engine starten.
+2. Am Master anmelden. Vor dem Browserfenster steht eine hervorgehobene Zeile mit Tenant und Kontoart. Vor dem ersten Graph-Aufruf prüft das Skript Tenant, delegierten Tokentyp und Scopes und gibt `Angemeldet <konto> · Tenant geprüft · <n> Scopes` aus (die Logdatei nennt außerdem `Signed in as <konto> in <tenant-id>`).
+3. Rolle wählen und bei Bedarf aktivieren oder (mit `-RenewExpiringRole`) erneuern (siehe unten).
+4. Je Member den Modus bestimmen (nur lesend): besteht mindestens eine aktive Beziehung (ohne `addOnTenant`), ist es **reconciliation**, sonst **onboarding**.
+5. Im Modus onboarding `canReceiveInvitations` prüfen; ist es aus, endet der Lauf vor dem ersten Member.
+6. Mit `-ConfigurationPath`: Gruppe und Präfix je Member bestimmen und die verwalteten Templates aus Graph lesen. Die Konsole zeigt je Member eine Zeile mit Gruppe, Präfix und Zählung und je Template eine Zeile (Name, Version, Zuweisungen); die Logdatei bekommt die ausführliche Tabelle. Ein Member ohne eindeutige Gruppe ist Failed und wird nie angemeldet. Ein Member ohne verwaltete Templates, aber mit aktiven Beziehungen, wird im Modus reconciliation angemeldet, damit Orphan/Empty ermittelt und in der abschließenden Phase BEENDEN bestätigt werden können.
+
+**Je Member** (nacheinander, Fehler stoppen den Stapel nicht)
+
+1. Am Member anmelden, prüfen, Rolle wählen und bei Bedarf aktivieren oder (mit `-RenewExpiringRole`) erneuern. Bei einem Master-Konto (Delegation) wird die Rolle stattdessen aus dem Token übernommen, ohne PIM.
+3. Onboarding: eine gültige Einladung wiederverwenden, sonst senden. Der Master bestätigt sie in Graph (Backoff bei Propagation).
+4. **Abgleich** je verwaltetem Template:
+
+| Klasse | Bedingung | Aktion |
+| --- | --- | --- |
+| Missing | keine aktive Beziehung mit dieser `policyId` | Request anlegen |
+| Stale | Beziehung vorhanden, Version ungleich Version des Templates (als Zahlen) | neuen Request anlegen |
+| Current | gleiche Version | nichts |
+| PendingRequest | für das Template liegt schon ein offener Request vor | keinen weiteren anlegen, Member ist Failed |
+
+Beim Abgleich gemeldet, ohne Frage. Nur die in der späteren Phase BEENDEN nach erneutem Lesen weiterhin passenden Fälle werden gefragt:
+
+| Klasse | Bedingung | Ausgabe |
+| --- | --- | --- |
+| Orphan | aktive Beziehung (`createdType = approvedByAdmin`), deren `policyId` zu keinem Template des Masters passt | WARNING in Konsole und Log, kann später in BEENDEN angeboten werden |
+| Empty | aktive Beziehung (`createdType = approvedByAdmin`) zu einem verwalteten Template ohne Rollenzuweisungen und Anwendungen | WARNING in Konsole und Log; nie ein Request zur Erneuerung, auch bei anderer Version; kann später in BEENDEN angeboten werden (Grund `leeres Template <Name>`) |
+
+Nur gemeldet, nie bearbeitet:
+
+| Klasse | Bedingung | Ausgabe |
+| --- | --- | --- |
+| OtherGroup | Beziehung zu einem Template einer anderen Gruppe oder mit nicht verwaltetem Namen | Hinweis ohne Warnung |
+
+Die Beziehung zum Template `default` und Beziehungen mit `createdType = addOnTenant` zählen nie. Ein leeres Template ohne Beziehung bekommt weder einen Request noch eine Frage.
+
+5. **Requests anlegen (Master).** Ein `POST governanceRequests` je Missing oder Stale Template, nacheinander. Der Schlüssel für das Template ist in v1.0 `tenantGovernancePolicyTemplate@odata.bind`. **Live lehnte v1.0 ihn ab** (`Invalid bind property name`); der einmalige Rückfall auf beta mit `governancePolicyTemplate@odata.bind` funktionierte. Die Logdatei nennt den Rückfall als WARN, mit der Antwort von v1.0; die Konsole zeigt einmal je Lauf die kurze Zeile `Request über beta angelegt` (die Einzelheiten dort nur mit `-Diagnostic`). Lehnt Graph ab, weil für das Template schon eine aktive Beziehung besteht, zählt das Template als Current.
+6. **Annehmen (Member).** Das Skript wartet, bis die angelegten Requests im Member sichtbar sind, ordnet sie über die Request-ID und die `policyId` zu, zeigt den Snapshot in einem Rahmen (Template mit Version, je Rollenzuweisung Gruppe und Rolle, Anwendungen, der Hinweis auf die Wirkung) und sendet `PATCH status = accepted`. Es fragt vor **jeder** Annahme nach (`ConfirmImpact High`): Die Annahme gewährt dem Master Rollen im Member-Tenant. Im Menü bedeutet `A` „Ja, alle“ und gilt für alle weiteren Rückfragen des Laufs; bei mehreren Requests deshalb mit `J` einzeln bestätigen. Angenommen werden nur Requests, die dieser Lauf angelegt hat.
+7. **Prüfen (Master).** Das Skript liest die Beziehungen mit Backoff, bis zu jedem angenommenen Request eine aktive Beziehung mit erwarteter `policyId` und Version besteht. Erst dann zählt sie als Created (war Missing) oder Renewed (war Stale).
+8. **Beenden (Member), zuletzt.** Nur nach expliziter Eingabe der ersten 8 Zeichen der Beziehungs-ID: je bestätigter Beziehung `PATCH status = terminated`, danach prüft der Master mit Backoff, dass sie nicht mehr aktiv ist ([Beenden verwaister und leerer Beziehungen](#beenden-verwaister-und-leerer-beziehungen)).
+
+Der Member ist **Ready**, wenn alles gelang, sonst **Failed**. Vor dem ersten Schreibzugriff müssen beide Tokens noch mindestens 5 Minuten gelten.
+
+Das Skript sendet nur GET sowie POST (Einladung, PIM-Aktivierung, PIM-Deaktivierung nur bei der Erneuerung einer Rolle mit `-RenewExpiringRole`, Request) und PATCH (Annahme eines Requests; Beenden einer Beziehung nur nach einem ausdrücklichen Ja).
+
+## Anmeldungen und Rollen
+
+Das Skript gibt kein Konto vor. Im Browser das Konto des genannten Tenants wählen und die Anmeldung vollständig abschließen (MFA). Am Member ist auch ein Konto des Masters möglich, das dort per Delegation (GDAP) eine Rolle trägt ([Anmeldung mit einem Master-Konto (GDAP)](#anmeldung-mit-einem-master-konto-gdap)). Das Fenster kann hinter anderen Fenstern liegen. Ein Konto im falschen Tenant stoppt diesen Tenant vor dem ersten Graph-Aufruf. Bei einer zweiten Anmeldung muss dasselbe Konto verwendet werden.
+
+**Rollenwahl, je Tenant in fester Reihenfolge** (Master und Member gleich):
+
+1. Tenant Governance Administrator, bereits aktiv: wird verwendet.
+2. Tenant Governance Administrator, eligible: wird aktiviert.
+3. Global Administrator, bereits aktiv: wird verwendet, mit WARNING.
+4. Global Administrator, eligible: wird aktiviert, mit WARNING.
+5. Keine davon: Abbruch mit Konto, Tenant und beiden Rollennamen.
+
+Global Administrator ist nur der Rückfall. Dass er die Schreibaufrufe (Einladung, Annahme) ohne Tenant-Governance-Rolle ausführen darf, ist nicht live belegt.
+
+**Rolle zum Beenden** (nur im Member, wenn Kandidaten vorhanden sind; geprüft wird sie vor der ersten Frage, aktiviert, erneuert oder per Anmeldung ins Token übernommen erst nach der ersten richtig getippten Bestätigung). Beenden braucht in jedem Member die Rolle Tenant Governance Relationship Administrator, ersatzweise Global Administrator; Tenant Governance Administrator genügt nicht; Lennart: keine Alternative. Dieselbe feste Reihenfolge:
+
+1. Tenant Governance Relationship Administrator, bereits aktiv: wird verwendet.
+2. Tenant Governance Relationship Administrator, eligible: wird aktiviert.
+3. Global Administrator, bereits aktiv: wird verwendet, mit WARNING.
+4. Global Administrator, eligible: wird aktiviert, mit WARNING.
+5. Keine davon: Es wird nichts gefragt und nichts beendet (eine Meldung mit Konto, Tenant und beiden Rollen; die Kandidaten zählen als `TerminationSkipped`); alles andere läuft weiter.
+
+Die Rolle des Members wird vor Phase 2 vorbereitet, weil Requests und Annahme sie brauchen. Die Rolle zum Beenden wird erst nach der ersten richtig getippten Bestätigung in BEENDEN aktiviert; danach folgt **genau eine** weitere Anmeldung, deren Token beide Rollen trägt. Sind beide Rollen nur berechtigt und bestätigt der Operator ein Beenden, gibt es deshalb zwei frische Anmeldungen im Member (eine vor Phase 2, eine in BEENDEN). Lehnt er alle Kandidaten ab, wird die Rolle zum Beenden nicht aktiviert, und es gibt keine weitere Anmeldung. Dient Global Administrator für beide Zwecke, wird er nur einmal aktiviert. Läuft eine aktive Rolle zum Beenden in weniger als 15 Minuten ab, gelten die Regeln der Erneuerung (unten): Nur eine PIM-Aktivierung, frühestens 5 Minuten nach ihrem Beginn und nur mit `-RenewExpiringRole` wird sie erneuert, ebenfalls erst nach der ersten Bestätigung. Ohne den Schalter wird nichts gefragt und nichts beendet (eine Meldung, die Kandidaten zählen als `TerminationSkipped`); die Meldung nennt, die Rolle im Entra Admin Center zu deaktivieren und das Skript erneut zu starten oder es mit `-RenewExpiringRole` zu starten. Bei einem Master-Konto (Delegation) steht die Rolle zum Beenden im Token; es gibt keine PIM-Abfrage und keine Aktivierung ([Beenden verwaister und leerer Beziehungen](#beenden-verwaister-und-leerer-beziehungen)).
+
+**Aktivierungsdauer.** Das Skript liest die PIM-Richtlinie einer Rolle nie und hat keine feste Dauer. Ohne `-RoleActivationDurationMinutes` sendet `selfActivate` keine eigene Dauer (kein `scheduleInfo`): Der Tenant legt sie fest, und das Skript rechnet die Restlaufzeit aus dem Ende der entstehenden aktiven Zuweisung (`endDateTime`), wie bei jeder aktiven Rolle. Mit `-RoleActivationDurationMinutes` sendet es genau diese Dauer (`scheduleInfo` mit `expiration` `AfterDuration`). Dass der Tenant einen Request ohne `scheduleInfo` annimmt, ist **nur live zu klären** (siehe [Nicht getestet](#getestet-und-nicht-getestet)).
+
+| Lage | Gesendet | Log und Ergebnis |
+| --- | --- | --- |
+| keine Angabe, Tenant nimmt an | kein `scheduleInfo` | `Aktivierungsdauer: keine Vorgabe; der Tenant legt sie fest ...`, danach `... aktiviert (Status ..., gültig bis ..., vom Tenant festgelegte Dauer: N Minuten)` |
+| Angabe, Tenant nimmt an | `scheduleInfo` mit der Dauer | `Aktivierungsdauer: N Minuten (Vorgabe des Operators)` |
+| keine Angabe, Tenant verlangt eine Dauer (HTTP 400 wegen der Dauer) | nur dieser eine Request | Stopp: `Das Tenant verlangt eine Aktivierungsdauer; -RoleActivationDurationMinutes angeben`, mit der Antwort des Tenants. Kein zweiter Versuch, kein geratener Wert. |
+| Angabe, Tenant lehnt sie ab (`ExpirationRule`) | nur dieser eine Request | Der Tenant ist Failed; die Meldung nennt die Antwort des Tenants. Kein zweiter Versuch, keine gekürzte Dauer. |
+
+Eine Vorgabe von höchstens 15 Minuten stoppt den Tenant, bevor etwas aktiviert oder deaktiviert wird: Nach der Aktivierung kommt die zweite Anmeldung, und danach müssen noch mindestens 15 Minuten bleiben, die Prüfung der Restlaufzeit bestünde also nie. Bleibt nach der Aktivierung ohne Vorgabe weniger als 15 Minuten (der Tenant hat eine kurze Dauer festgelegt), stoppt der Tenant mit `Restlaufzeit ... nur N Minuten`.
+
+**Rolle läuft bald ab (Erneuerung).** Das Log nennt die Restlaufzeit einer aktiven Rolle (`bereits aktiv, Restlaufzeit N Minuten`); die Konsole zeigt nach jeder Rollenauflösung `Restlaufzeit N min (begrenzt durch: Rolle|Token)`. Sie ergibt sich aus dem spätesten Ende aller aktiven Zuweisungen der Rolle; eine Zuweisung ohne Ende macht die Rolle unbefristet (`Restlaufzeit unbefristet`). Bleiben weniger als 15 Minuten, kann das Skript die Rolle vor dem ersten Governance-Aufruf erneuern, für Master und Member gleich, **aber nur mit `-RenewExpiringRole`**:
+
+1. **Nur eine PIM-Aktivierung wird erneuert.** Die aktiven Zuweisungen der Rolle müssen `assignmentType = Activated` tragen. `Assigned` (direkt als aktiv zugewiesen) oder ein fehlender oder unbekannter Wert stoppt mit einer klaren Meldung, und nichts wird deaktiviert; dann muss ein Administrator die Zuweisung verlängern.
+2. **Frühestens 5 Minuten nach dem Beginn der Aktivierung.** PIM erlaubt das Deaktivieren früher nicht. Liegt der Beginn weniger als 5 Minuten zurück, stoppt das Skript, nennt die Wartezeit und deaktiviert nichts.
+3. **Nur mit `-RenewExpiringRole`.** Ohne den Schalter (Standard) deaktiviert das Skript nie eine Rolle. Es stoppt mit dem Hinweis, die Rolle im Entra Admin Center (Privileged Identity Management, Meine Rollen, Aktive Zuweisungen) zu deaktivieren und das Skript erneut zu starten; es aktiviert die Rolle dann selbst, ohne eigene Dauer oder mit `-RoleActivationDurationMinutes`. Die Meldung nennt auch `-RenewExpiringRole` als Alternative, und es wurde nichts deaktiviert.
+4. **Deaktivieren, warten, neu aktivieren.** `selfDeactivate`, warten, bis die aktive Zuweisung verschwunden ist, dann `selfActivate` ohne eigene Dauer oder mit `-RoleActivationDurationMinutes` (siehe oben), mit der Begründung und den Ticketangaben. Eine Ablehnung durch die Richtlinie des Tenants (ExpirationRule, MfaRule, Genehmigung, Ticket), eine verlangte Dauer oder eine abgelaufene Berechtigung (eligible) zeigt sich erst hier, denn das Skript liest die Richtlinie nicht und prüft die Berechtigung vorher nicht; sie führt zu `Rolle deaktiviert, Neuaktivierung fehlgeschlagen`. Wer eine verlangte Dauer ausschließen will, gibt `-RoleActivationDurationMinutes` mit an. `selfExtend` wird nicht verwendet: Das Verlängern einer aktivierten Rolle braucht einen Administrator.
+5. **Zweite Anmeldung.** Sie folgt nach jeder Erneuerung, auch wenn das gehaltene Token die Rolle noch trägt, mit demselben Konto; die Rolle muss im Claim `wids` des neuen Tokens stehen. Das Log nennt `Rolle erneuert: Restlaufzeit vorher N Minuten, aktiviert für M Minuten`; M ergibt sich aus der neuen aktiven Zuweisung.
+6. **Scheitert die Neuaktivierung**, nachdem `selfDeactivate` gelang, ist der Tenant Failed (`Rolle deaktiviert, Neuaktivierung fehlgeschlagen`), und die Rolle ist nicht mehr aktiv. Bei einem Member läuft der Stapel mit dem nächsten weiter; beim Master endet der Lauf wie bei jedem Master-Fehler vor dem ersten Member.
+7. **Unter `-WhatIf`** nennt das Log nur, was geschehen würde. Der Member ist Planned; ist es der Master, sind alle Member Planned. Fehlt `-RenewExpiringRole`, stoppt auch `-WhatIf` mit dem Hinweis aus Punkt 3, denn der echte Lauf würde ebenso stoppen.
+
+**Anzahl der Anmeldungen je Tenant**
+
+| Ausgangslage | Anmeldungen |
+| --- | --- |
+| Rolle ist schon aktiv, im Token und hat mindestens 15 Minuten | 1 |
+| Rolle ist nur berechtigt (eligible) | 2 |
+| Rolle ist aktiv, läuft in weniger als 15 Minuten ab und wird mit `-RenewExpiringRole` erneuert | 2 |
+| Master-Konto im Member (Delegation): die Rolle steht schon im Token, nichts wird aktiviert | 1 |
+| Member-Rolle und Beendigungsrolle sind beide nur berechtigt, ein Beenden wird bestätigt: drei Anmeldungen (initial, nach Aktivierung der Member-Rolle, nach der Aktivierung der Beendigungsrolle im Anschluss an die erste Bestätigung) | 3 |
+| Member-Rolle ist schon aktiv, Beendigungsrolle nur berechtigt, ein Beenden wird bestätigt: eine zweite Anmeldung nach der Aktivierung | 2 |
+| Beendigungsrolle nur berechtigt, der Operator lehnt alle Kandidaten ab: keine Aktivierung, keine weitere Anmeldung | wie ohne Beenden |
+| Ein bestätigtes Beenden mit einem Master-Konto (Delegation): die Rolle zum Beenden steht im Token | 1 |
+
+Ein Token enthält nur Rollen, die bei seiner Ausstellung aktiv waren (Claim `wids`). Nach einer Aktivierung durch das Skript fehlt die Rolle im gehaltenen Token. Das Skript meldet dann erneut an und prüft, dass `wids` die Rolle enthält. Die Beendigungsrolle wird erst in der letzten Member-Phase aktiviert, nach der ersten richtig getippten Bestätigung; danach folgt genau eine weitere Anmeldung, deren Token beide Rollen trägt. Wenn sowohl die Member-Rolle als auch die Beendigungsrolle nur berechtigt sind, gibt es also zwei frische Anmeldungen. Nach einer Erneuerung stammt das gehaltene Token aus der alten Aktivierung; die neue Anmeldung liefert ein Token für die neue Laufzeit. Beispiel: Ein Master und ein Member, beide nur berechtigt: 4 Anmeldungen. Wer die Rolle vorher im Entra Admin Center aktiviert, braucht je Tenant eine.
+
+**Laufzeit.** Tokens halten 60 bis 90 Minuten und werden nicht erneuert. Je Tenant müssen nach Anmeldung und Rolle mindestens 15 Minuten bleiben; maßgeblich ist das frühere Ende von Token und aktiver Rolle. Eine aktivierte Rolle wird am Ende nicht deaktiviert; deaktiviert wird nur bei der Erneuerung mit `-RenewExpiringRole`. Höchstens 20 Member je Lauf; mehr stoppt vor jeder Anmeldung.
+
+## Anmeldung mit einem Master-Konto (GDAP)
+
+Am Member kann sich ein Operator mit einem **Konto des Masters** anmelden (Delegation, GDAP). Ein solches Konto hat im Member **kein Benutzerobjekt**: Es ist weder Mitglied noch Gast des Member-Tenants. Seine Rolle kommt über eine **Gruppe des Masters**, der das Template der Beziehung die Rolle im Member gewährt (`delegatedAdministrationRoleAssignments` im Snapshot der Beziehung). Graph beantwortet `/me` und die PIM-Abfragen für ein solches Konto mit HTTP 400 (`Current authenticated context is not valid for this request ... /me requires a signed-in user`). PIM gibt es für das Konto nicht, und es gibt nichts zu aktivieren.
+
+**Voraussetzungen**
+
+1. **Gruppenmitgliedschaft im Master.** Das Konto ist Mitglied der Master-Gruppe, die im Template die Rolle für den Member erhält (etwa `GDAP-Bnk-PIE-GlobalAdministrator`). Die Mitgliedschaft wird über ZIAM vergeben.
+2. **Die Rolle steht im Template.** Das Template der Beziehung gewährt dieser Gruppe `Tenant Governance Administrator` oder `Global Administrator` (`roleTemplates` in `delegatedAdministrationRoleAssignments`). Eine andere Rolle erkennt das Skript für Requests und Annahme nicht. Zum Beenden gilt `Tenant Governance Relationship Administrator`, ersatzweise `Global Administrator` ([Beenden verwaister und leerer Beziehungen](#beenden-verwaister-und-leerer-beziehungen)).
+3. **Angenommene Beziehung.** Master und Member haben eine aktive Beziehung zu diesem Template (Request angenommen). Eine Änderung am Template wirkt im Member erst nach einem angenommenen neuen Request ([Grundregeln](#grundregeln)).
+4. **Frisches Token.** Eine Rolle steht nur in Tokens, die nach der Zuweisung ausgestellt wurden (Claim `wids`). Entstand die Mitgliedschaft oder die Beziehung erst vor Kurzem, neu anmelden.
+
+**Was das Skript tut**
+
+1. Nach der Anmeldung und den üblichen Prüfungen (Tenant, delegiertes Token, Scopes) prüft das Skript das Token, **bevor** irgendein Aufruf folgt (`/me`, PIM, `selfActivate`).
+2. Stammt das Konto laut Claim `idp` aus dem **Master-Tenant**, und enthält der Claim `wids` die ID von **Tenant Governance Administrator**, wird diese Rolle verwendet. Sonst, enthält `wids` die ID von **Global Administrator**, wird diese verwendet, mit WARNING (feste Reihenfolge wie bei jeder Rolle).
+3. Auf diesem Weg über das Token gibt es **kein `/me`, keine PIM-Abfrage, keine Aktivierung, keine zweite Anmeldung und kein Rollenende**. Die Restlaufzeit ist die des Tokens (Claim `exp`); die Regel von mindestens 15 Minuten gilt weiter (`begrenzt durch: Token`). `RoleActivated` ist `false`, `RoleUsed` nennt `<Rolle> (Delegation)`.
+4. Danach folgt wie bei jeder Rolle genau ein Lesezugriff auf die Tenant-Governance-API, der HTTP 200 liefern muss. Unter `-WhatIf` läuft derselbe Weg; er enthält nur lesende Aufrufe.
 
 ```text
-%LOCALAPPDATA%\GovernanceHandshake\<RunId>\
-    master-context.json   Master an Member
-    member-status.json    Member an Master
-    member-transcript.txt nur mit -Diagnostic/-Verbose
+Rolle über Delegation im Token, Restlaufzeit 58 Minuten (begrenzt durch: Token)
 ```
 
-- `master-context.json`: `runId`, `createdUtc`, `masterTenantId`, `masterTenantFqdn`, `masterTenantName`, `governedTenantFqdn`, `governedTenantId`, `governedLoginHint`, `mode`, `roleActivationDurationMinutes`, `roleActivationJustification`, `roleActivationTicketNumber`, `roleActivationTicketSystem`, `useDeviceCode`.
-- `member-status.json`: `runId`, `updatedUtc`, `status`, `memberTenantId`, `memberTenantName`, `roleActivated`, `invitationId`, `expirationDateTime`, `invitationReused`, `error`.
-- **Aktuelles Protokoll:** `started`, `invited`, `failed`. Im Reconciliation-Modus akzeptiert der Master derzeit `started` als Bereitschaft und gibt als Ergebnis `Ready` aus. **Ziel für den vollständigen Ablauf:** `started`, `invited`, `ready`, `failed`; der Member schreibt `ready` erst nach erfolgreicher Anmeldung und Rollenprüfung, und der Master wartet im Reconciliation-Modus ausdrücklich auf `ready`. Diese Erweiterung ist noch nicht implementiert.
-- Die Dateien werden atomar geschrieben (Temp-Datei, dann Move), UTF-8 ohne BOM. Dateien mit abweichender `runId` werden ignoriert.
-- Im Onboarding ist die Datei nur ein Signal: Der Master bestätigt die Einladung in Graph und verlässt sich nicht auf `member-status.json`.
-- Die JSON-Dateien können Tenant-FQDNs, Tenant-IDs, den Member-`LoginHint`, eine PIM-Begründung und Ticketangaben enthalten. Konto-, Tenant- und Einladungsdaten können zusätzlich in der optionalen Logdatei, im Transkript oder in der Konsole erscheinen. Diagnoseartefakte sind daher wie Betriebsprotokolle zu behandeln.
-- Ohne `-Diagnostic`/`-Verbose` wird der Laufordner im `finally`-Block gelöscht, auch nach Fehlern; nur Pfade der Form `<Basis>\<RunId>` werden gelöscht. In der Diagnose bleibt er bestehen und der Pfad wird ausgegeben.
-- Nach einer Zeitüberschreitung beendet der Master das Member-Terminal, damit es später keine Einladung mehr erzeugt. Nach einem gemeldeten Fehler bleibt das Fenster offen, damit die Meldung lesbar ist.
+**Jedes andere Konto** nimmt unverändert den Weg über PIM (Rolle wählen, aktivieren oder erneuern, zweite Anmeldung), auch wenn seine Rolle schon im Token steht; dann zählt auch das Ende der Rolle. Das gilt für Konten des Tenants wie für Gäste anderer Tenants und Microsoft-Konten. Im Master gilt die Regel für das Token nie. Eine Grenze: Ein **Gast des Masters mit Benutzerobjekt** lässt sich am Token nicht von einem delegierten Administrator unterscheiden. Hat er die Rolle schon im Token, gilt er als Master-Konto, also ohne Rollenende und ohne Erneuerung.
 
-### Logging
+**Woher kennt das Skript die Rollen-IDs?** Aus den Abfragen, die die Master-Sitzung ohnehin ausführt, per Anzeigename; fest hinterlegte IDs gibt es nicht. Die Tabelle wird zu Beginn jedes Laufs geleert. Quellen: die PIM-Zuweisungen des Master-Kontos (aktiv und, soweit gelesen, berechtigt), die Snapshots der Beziehungen der Member und die Policy Templates (`roleTemplates` mit Name und ID). Das Skript erkennt eine Rolle also nur, wenn eine dieser Abfragen ihre ID gezeigt hat. Hält das Master-Konto Global Administrator nicht selbst, stammt dessen ID aus dem Snapshot der Beziehung oder, mit `-ConfigurationPath`, aus dem Template.
 
-Master und Member erhalten bei `-LogPath` denselben Dateipfad. `Write-Log` verwendet für jeden Eintrag `Add-Content` und wiederholt den Schreibversuch bei einem Fehler bis zu dreimal mit 100 beziehungsweise 200 Millisekunden Pause. Es gibt **keinen prozessübergreifenden Mutex, kein Lock-Objekt und keine globale Sequenzierung**. Ein dauerhafter Schreibfehler wird nur als Warnung ausgegeben und beendet den Handshake nicht. Parallele Einträge können daher nicht als vollständig geordnet oder verlustfrei garantiert werden. Soll die Protokolldatei als belastbarer Nachweis dienen, muss die Implementierung vor Phase 2 entweder prozessspezifische Dateien verwenden oder gemeinsame Schreibzugriffe explizit synchronisieren.
+**Erkennt das Skript das Konto nicht am Token** (kein Claim `idp` des Masters) **oder kennt die Master-Sitzung die ID der Rolle nicht**, beginnt die PIM-Abfrage wie üblich, und `/me` ist der erste Aufruf. Lehnt Graph ihn mit HTTP 400 ab (`Current authenticated context is not valid` oder `requires a signed-in user`), gilt die Rolle aus `wids`, falls sie dort steht; das kostet genau einen abgelehnten Aufruf mehr, danach folgt der Lesezugriff. Steht sie nicht dort, stoppt der Member mit der Meldung aus der Tabelle unten.
 
-`-Diagnostic` und `-Verbose` ergänzen jeden Diagnoseeintrag um UTC-Zeitstempel, Phase (`Master`/`Member`) und Prozess-ID. Erfasst werden der Graph-Kontext (`Account`, `TenantId`, `ClientId`, `AuthType`, `TokenCredentialType`, `ContextScope`, `AppName`, `Scopes`), ausgewählte JWT-Claims (`tid`, `upn`, `appid`, `scp`, `wids`, `amr`, `iat`, `exp`), Graph-Methode/-URI/-Status/-Request-IDs/-Laufzeit, Retry-Grund und -Wartezeit, PIM-Instanzen und Aktivierungsstatus, Modusfilter sowie Member-Prozessstart. Die Ausgabe unterscheidet nicht zuverlässig zwischen einer stillen Broker-Anmeldung und einem interaktiven Dialog; deshalb steht zusätzlich ein als Heuristik gekennzeichneter `PromptHint` mit der Sign-in-Dauer in der Diagnose. Der installierte Microsoft.Graph.Authentication-Build unterstützt `OutputType=HttpResponseMessage`, `SkipHttpErrorCheck`, `StatusCodeVariable` und `ResponseHeadersVariable`. Wenn der SDK-Response keine lesbare Authorization-Zeile enthält, wird die lokale Claims-Auswertung als Grenze protokolliert und der Handshake fortgesetzt. Tokenwerte und Bearer-Header werden in Console, Log, Transkript, Laufordner und Fehlertext redigiert.
+**Global Administrator.** Er ist nur der Rückfall: Das Log warnt (`Rückfall auf 'Global Administrator' ...`), weil die Rolle weitreichender ist als für den Handshake nötig. Dass ein delegierter Global Administrator die Tenant-Governance-Aufrufe ausführen darf, ist nicht belegt (siehe unten).
 
-### Berechtigungen und API-Versionen
+| Meldung | Bedeutung | Maßnahme |
+| --- | --- | --- |
+| `Rolle über Delegation im Token, Restlaufzeit N Minuten (begrenzt durch: Token)` (Logdatei; die Konsole zeigt `Rolle '<Rolle>' (Delegation): Restlaufzeit N min (begrenzt durch: Token)`) | Die Rolle kommt aus `wids`; das Token trägt noch N Minuten. | Keine. |
+| `Das Konto ist ein delegierter Administrator ohne Benutzerobjekt und hat die Rolle nicht im Token. Gruppenmitgliedschaft im Master und die Rolle im Template prüfen.` | Graph lehnt die PIM-Abfrage ab (kein Benutzerobjekt), und `wids` enthält keine der beiden Rollen, deren ID die Master-Sitzung kennt. Der Member ist Failed; die übrigen laufen weiter. Das Log nennt die Rollen-IDs im Token und die IDs, die die Master-Sitzung ermittelt hat. | Mitgliedschaft in der Master-Gruppe, die Rolle im Template und die angenommene Beziehung prüfen, dann neu anmelden. Steht im Log `nicht aus der Master-Sitzung ermittelt` bei der erwarteten Rolle, hat keine Abfrage des Masters ihre ID gezeigt: Dann muss das Template der Beziehung die Rolle nennen, und der Lauf braucht eine bestehende Beziehung des Members (Snapshot) oder `-ConfigurationPath` (Template). |
+| `Der Governance-Lesezugriff ... mit der Rolle '...' aus dem Token (Delegation) fehlgeschlagen` | Die Tenant-Governance-API lehnt die Rolle aus dem Token ab. | Meldung und Rolle prüfen; bei Global Administrator ist offen, ob die API ihn zulässt. |
+| `Restlaufzeit ... nur N Minuten ... Rolle über Delegation im Token (ohne eigenes Ende)` | Das Token endet in unter 15 Minuten; das Skript kennt kein Rollenende. | Neu anmelden (neuer Lauf). |
 
-Alle Berechtigungen sind delegiert; es gibt keine App-Registrierung und kein Secret. Alle Aufrufe nutzen ausschließlich Microsoft Graph **v1.0** (keine Beta-Endpunkte):
+**Nicht getestet** (nur live zu klären; offline getestet ist das Verhalten des Skripts gegen nachgebildete Antworten):
 
-| Aufruf | Version | Tenant | Berechtigung |
-| --- | --- | --- | --- |
-| `GET /me` | v1.0 | Master, Member | `User.Read` |
-| `GET /roleManagement/directory/roleAssignmentScheduleInstances/filterByCurrentUser(on='principal')` | v1.0 | Master, Member | `RoleAssignmentSchedule.ReadWrite.Directory` |
-| `GET /roleManagement/directory/roleEligibilityScheduleInstances/filterByCurrentUser(on='principal')` | v1.0 | Master, Member | `RoleEligibilitySchedule.Read.Directory` |
-| `POST /roleManagement/directory/roleAssignmentScheduleRequests` (`selfActivate`) | v1.0 | Master, Member | `RoleAssignmentSchedule.ReadWrite.Directory` |
-| `GET /directory/tenantGovernance/settings` | v1.0 | Master | `TenantGovernance-Setting.Read.All` |
-| `GET /directory/tenantGovernance/governanceRelationships` | v1.0 | Master | `TenantGovernance-Relationship.Read.All` |
-| `GET /directory/tenantGovernance/governanceInvitations` | v1.0 | Master, Member | `TenantGovernance-Invitation.Read.All` (Member: `...ReadWrite.All`) |
-| `POST /directory/tenantGovernance/governanceInvitations` | v1.0 | Member | `TenantGovernance-Invitation.ReadWrite.All` |
+- **Inhalt von `wids` eines delegierten Tokens.** Ob das Token die Rolle der Master-Gruppe als Rollen-ID enthält und ob diese ID der ID aus Snapshot, Template und PIM-Abfrage entspricht.
+- **Der Claim `idp`.** Die Erkennung als Master-Konto setzt `idp` mit der Tenant-ID des Masters voraus. Fehlt er, greift der Weg über die HTTP-400-Antwort (ein zusätzlicher, abgelehnter Aufruf). Auch der Wortlaut dieser Antwort ist nur aus einem Lauf bekannt.
+- **Tenant-Governance-Lesezugriff, Einladung und Annahme (`PATCH`) mit einem delegierten Global Administrator.** Das Skript führt sie wie mit jeder Rolle aus; ob die API sie für diese Rolle zulässt, ist offen.
+- Eine Delegation, die inzwischen beendet wurde: Das gehaltene Token trägt die Rolle bis zu seinem Ablauf, und das Skript prüft sie nicht erneut.
 
-Zusätzlich fordert der Master `TenantGovernance-Request.ReadWrite.All` und `TenantGovernance-PolicyTemplate.Read.All` sowie der Member `TenantGovernance-Request.ReadWrite.All` an. Sie werden erst in Phase 2 genutzt. Dass dieselbe Sitzung für Request und Annahme wiederverwendet werden kann und keine zweite Member-Anmeldung nötig ist, ist das Ziel der Phase-2-Architektur; Broker-, MFA-, Conditional-Access- und Tokenverhalten bleiben live zu prüfen.
+## Beenden verwaister und leerer Beziehungen
 
-Die vorgezogene Phase-2-Berechtigung vergrößert den Consent-Dialog. Insbesondere wird `RoleAssignmentSchedule.ReadWrite.Directory` von Entra ID als Lesen, Aktualisieren und Löschen aktiver Rollenzuweisungen beschrieben, obwohl das Skript sie hier für Prüfung und `selfActivate` verwendet. Vor dem Customer-Rollout ist mit Lennart zu entscheiden, ob dieser Umfang akzeptabel ist oder Phase 1 zunächst nur die Berechtigungen der ersten Phase anfordern soll.
+Ein Lauf macht alles: **suchen, Requests anlegen, annehmen, prüfen, zuletzt nachfragen und beenden.** Das Skript beendet nie ohne eine passende getippte Bestätigung des Operators. Die Funktion setzt `-ConfigurationPath` voraus, weil nur dann die Templates des Masters bekannt sind. Das Beenden löscht, was bei der Erstellung der Beziehung bereitgestellt wurde, und ist nicht umkehrbar.
 
-Die Listen filtern serverseitig nur nach `governedTenantId` (ein dokumentiertes Prädikat); Master, Member, Status und Ablauf werden clientseitig geprüft. `Invoke-Graph` ist die einzige Stelle mit `Invoke-MgGraphRequest` und wiederholt bei HTTP 429, bei der Fehlermeldung `Group <id> does not exist`, bei HTTP 404 auf Lesezugriffe der Ressourcen `governanceInvitations` und `governanceRequests` (Propagation) sowie kurzzeitig bei HTTP 403 auf `/tenantGovernance/` unmittelbar nach einer PIM-Aktivierung (Wartezeit auf die Verzeichnisreplikation; bei nicht lesbarem `wids`-Claim zusätzlich eine einmalige Sitzungserneuerung) höchstens siebenmal. Das bedeutet maximal **7 Versuche und 6 Wiederholungen** mit 4, 8, 16, 30, 30 und 30 Sekunden. Die Meldung `4/6` ist daher kein verkürzter Gesamtzähler, sondern die vierte Wiederholung von sechs; Diagnoseausgaben enthalten zusätzlich `Attempt=.../7`. Endet die Schleife früher, wird `GraphRetryStop` mit einem Grund wie `NotRetryable`, `SessionRenewalFailed`, `PostActivationPropagationWindowExpired` oder `MaximumAttemptsReached` geschrieben. `Retry-After` wird nicht ausgewertet.
+**Voraussetzung.** Beenden braucht in jedem Member die Rolle **Tenant Governance Relationship Administrator**, ersatzweise **Global Administrator**; **Tenant Governance Administrator genügt nicht**; Lennart: keine Alternative. Dazu der Scope `TenantGovernance-Relationship.ReadWrite.All` im Member:
 
-### Fehlerbehandlung
+- **Optional im Token.** Fehlt er, schlägt die Anmeldung nicht fehl, und Abgleich, Requests, Annahme und Prüfung laufen wie sonst.
+- **Nur das Beenden braucht ihn.** Liegen Kandidaten vor und fehlt er, gibt es vor jeder Frage genau eine WARNING mit Tenant, Konto, Scope und Kandidatenliste. Es wird nichts gefragt und nichts beendet; das Skript fordert die Einwilligung nicht an.
+- **Die vollständige Scope-Liste gemeinsam einwilligen.** Das Skript meldet sich mit `https://graph.microsoft.com/.default` an; das Token trägt genau die Scopes, für die im Tenant eine Einwilligung besteht. Die Einwilligung für den Member muss deshalb die ganze Liste in einem Schritt enthalten: `TenantGovernance-Invitation.ReadWrite.All`, `TenantGovernance-Request.ReadWrite.All`, `TenantGovernance-Relationship.ReadWrite.All`, `RoleEligibilitySchedule.Read.Directory`, `RoleAssignmentSchedule.ReadWrite.Directory`, `User.Read` (siehe [Berechtigungen und API-Versionen](#berechtigungen-und-api-versionen)).
 
-| Situation | Verhalten |
+**Was angeboten wird.** Nur aktive Beziehungen mit `createdType = approvedByAdmin`:
+
+| Klasse | Bedingung |
 | --- | --- |
-| Anmeldung wird ausdrücklich abgebrochen | Das Skript meldet Benutzerabbruch, weist auf ein möglicherweise verdecktes WAM-/Browserfenster hin, verwirft den nicht verwendbaren Prozesskontext und behält den ursprünglichen SDK-Fehler. Ein solcher Fehler wird nicht als Beleg für fehlende Administratoreinwilligung ausgegeben. |
-| Interaktive Anmeldung endet mit einem mehrdeutigen Fehler | `Connect-MgGraph` wird mit `ErrorAction = Stop` behandelt. Das Skript prüft in der Meldung zuerst Abbruch/verdeckt, MFA, Conditional Access und Broker. Nur falls der Dialog tatsächlich eine Freigabe verlangt, ist anschließend ausstehende oder abgelehnte Administratoreinwilligung zu prüfen; der ursprüngliche SDK-Fehler bleibt erhalten. |
-| Rolle weder aktiv noch in PIM aktivierbar (`eligible`) | Sofortiger Abbruch (Master) bzw. `Failed` (Member) mit Angabe von Konto, Tenant und benötigter Rolle. |
-| Erforderliche Administratoreinwilligung fehlt | Anmeldung oder Graph-Aufruf bricht ab (Master) bzw. meldet `Failed` (Member). Die Einwilligung muss vor dem Lauf durch eine hierfür berechtigte Administratorperson erteilt werden; das Skript erteilt oder erfindet sie nicht. |
-| PIM-Richtlinie lehnt Aktivierung ab (`ExpirationRule`, `MfaRule`, `TicketingRule`, `PendingApproval`) | Abbruch bzw. `Failed` mit gezieltem Hinweis auf den auslösenden Parameter oder die ausstehende Freigabe. |
-| HTTP 403 direkt nach PIM-Aktivierung | Das Skript prüft vorher den Claim `wids`. Fehlt die Rolle, weil das Token vor der Aktivierung ausgestellt wurde (nach einer Aktivierung durch das Skript immer), meldet es mit `-UseDeviceCode` einmalig per Gerätecode neu an; ohne den Schalter bricht es ab, denn über den Broker käme dasselbe Token zurück. Ist das Token in Ordnung, folgen bei einem 403 Wiederholungen mit Backoff nur für die Rollenreplikation; ist der Claim nicht lesbar, zusätzlich eine einmalige Tokenerneuerung. |
-| HTTP 403 `Insufficient directory role`, Rolle laut PIM aktiv | Das Zugriffstoken enthält die Rolle nicht (ausgestellt vor der Aktivierung, vermutlich vom Windows-Anmeldebroker zwischengespeichert). Ist das nachweisbar, meldet das Skript mit `-UseDeviceCode` neu an, sonst bricht es vor dem ersten Aufruf ab und nennt Ausstellungs- und Ablaufzeit des Tokens, den Aktivierungszeitraum der Rolle und die Abhilfe; ist das Alter nicht nachweisbar, warnt es nur, und die 403-Meldung ergänzt die Diagnose. Wiederholungen mit demselben Token gibt es nicht. Abhilfe siehe [Rolle aktiv, aber HTTP 403](#rolle-aktiv-aber-http-403-insufficient-directory-role). |
-| Gerätecode-Anmeldung scheitert (`-UseDeviceCode`) | Die Meldung nennt den Gerätecode (Code rechtzeitig und vollständig eingeben), MFA, Administratoreinwilligung und Conditional Access, der den Gerätecode-Flow sperren kann, sowie den ursprünglichen SDK-Fehler. Sie verweist nicht auf ein verdecktes WAM-Fenster. Ein abweichendes Konto wird nur gewarnt. |
-| HTTP 403 bleibt nach Wiederholungen bestehen | Die Meldung beginnt mit dem realen Graph-`error.code` und `error.message`; mögliche Ursachen folgen nur noch als Hinweise. Es ist keine automatische Diagnose für fehlende Administratoreinwilligung. Zu prüfen sind mindestens Token-Scopes/Consent, angemeldeter Tenant und Benutzer, aktive oder replizierte PIM-Zuweisung und Conditional Access. |
-| Fenster geschlossen oder Prozess beendet | Member `Failed`; vorher wird `member-status.json` ein letztes Mal gelesen. |
-| Zeitüberschreitung | Member `Failed`, Member-Terminal wird beendet, nächster Member. |
-| Einladung im Master nicht sichtbar | Nach Backoff (2, 4, 8, 16, 30 s) `Failed` (Propagation-Timeout); es wird kein Request erzeugt. |
-| Anmeldung im falschen Tenant (z. B. Master-Konto) | Member-Terminal bricht ab, Master meldet `Failed`. |
-| Einstellung `canReceiveInvitations` aus | Abbruch mit Hinweis vor dem ersten Member-Terminal. |
-| Bestehende gültige Einladung | Kein Fehler; sie wird wiederverwendet (`InvitationReused`). |
+| Orphan | Die `policyId` passt zu **keinem** Template des Masters (in keiner Gruppe). |
+| Empty | Das verwaltete Template der Beziehung hat weder Rollenzuweisungen noch Anwendungen. |
 
-### Grenzen
+Nie angeboten werden OtherGroup (Template einer anderen Gruppe), das Template `default`, `addOnTenant`, Beziehungen anderer `createdType` oder Status und Beziehungen ohne lesbare `policyId`. Die Prüfung läuft auch, wenn die Gruppe keine verwalteten Templates hat. Hat der Master keine Template-Liste geliefert (Lesefehler, oder kein einziges Template, auch nicht `default`), wird **nichts** angeboten: Eine leere Liste nach einem Fehler darf nie jede Beziehung zu einer verwaisten machen. Bei einem Lesefehler endet der Lauf ohnehin vor dem ersten Member.
 
-- **Interne Parameter:** `-Phase`, `-RunDirectory` und `-RunId` werden vom Master-Terminal beim Start des Member-Terminals gesetzt und sind nicht für den manuellen Aufruf gedacht. Sie sind mit `DontShow` markiert und nicht in der Hilfe beschrieben. PowerShell blendet solche Parameter nur in der Tab-Vervollständigung aus; `Get-Help` und `Get-Command -Syntax` nennen sie trotzdem.
-- **Dot-Sourcing:** Wird das Skript per `.` geladen (`. .\Invoke-GovernanceHandshake.ps1 -GoverningTenantFqdn <FQDN>`), stellt es nur seine Funktionen bereit und startet nichts. Das dient Tests und der Wartung.
-- **PIM-Aktivierung:** Unterstützt direkte und gruppenbasierte Entra-Rollenberechtigungen (`GOV-PIE-*`, `unifiedRoleAssignmentScheduleRequest` mit `selfActivate`). Verlangt eine PIM-Richtlinie eine menschliche Genehmigung (`PendingApproval`) oder einen separaten Conditional-Access-Authentifizierungskontext beim Aktivieren, muss die Rolle vorab im Entra Admin Center aktiviert werden. Eine Deaktivierung beim Skriptende erfolgt nicht, da Entra PIM `selfDeactivate` in den ersten fünf Minuten nach der Aktivierung sperrt.
-- **Aktueller Member-Prozess:** In Phase 1 wird die Member-Graph-Sitzung in `finally` getrennt; nur das sichtbare Fenster wartet anschließend auf Enter. Diese Pause erhält keinen Authentifizierungskontext.
-- **Vorgesehene Phase 2:** Das Member-Terminal, die Graph-Sitzung und der per `RunId` angelegte Laufordner bleiben bestehen, bis der Request vom Master empfangen und angenommen wurde. Ob Broker, Conditional Access oder MFA eine zusätzliche Authentifizierung auslösen, muss live geprüft werden.
-- Jede Anmeldung ist interaktiv; die Operatoren brauchen je Tenant ein Konto. Ist der Administrator eines Members eine andere Person, muss ihr das Member-Terminal übergeben werden.
-- **`-UseDeviceCode`:** Die Gerätecode-Anmeldung kennt keinen Kontohinweis; das Konto wird im Browser gewählt (Abgleich nur mit Warnung). Der Code ist kurzlebig und kein Token; er erscheint im Fenster, wird nicht in die Logdatei geschrieben, kann aber im Member-Transkript (`-Diagnostic`) stehen. Conditional Access kann den Gerätecode-Flow sperren; dann bleibt nur der Weg ohne den Schalter.
-- Die Master-Sitzung muss den ganzen Stapel überdauern. Bei vielen Membern `-RoleActivationDurationMinutes` im Rahmen der `ExpirationRule` erhöhen (z. B. `120`) oder den Lauf aufteilen.
+**Ablauf: erst entdecken, am Ende ausdrücklich fragen.** Beim Abgleich meldet das Skript Orphan und Empty samt Snapshot-Informationen, stellt aber **keine Frage** und sammelt keine Antworten. Pro Member folgen Anmeldung und Rolle, Abgleich, Requests, Annahme und Prüfung. Erst danach beginnt im selben Member-Fenster die Phase **BEENDEN**.
 
-### Abgleich der Beziehungen (für Phase 2 vorbereitet, nicht eingebunden)
+Vor der ersten Frage liest das Skript die aktiven Beziehungen im Master erneut und klassifiziert sie frisch. Angeboten werden nur Beziehungen, die dann noch Orphan oder Empty sind. Eine Beziehung, die dieser Lauf erneuert oder angelegt hat, wird ausgeschlossen. Bei einer fehlenden Voraussetzung wird **vor jeder Frage** eine einzelne WARNING mit Tenant, Konto, fehlender Voraussetzung und der Liste der Kandidaten ausgegeben; nichts wird beendet und `TerminationSkipped` zählt die Kandidaten. Das Member bleibt deswegen Ready.
 
-Die Funktionen `Get-ReconciliationPlan`, `Compare-RelationshipWithTemplate`, `Get-PolicySignature` und `Compare-GovernanceVersion` sind implementiert und getestet, aber nicht in den Ablauf eingebunden.
+**Leere Beziehungen (Empty).** Für eine Beziehung, deren verwaltetes Template existiert, aber weder Rollenzuweisungen noch Anwendungen hat, legt das Skript **nie** einen Request zur Erneuerung an, auch wenn ihre Version veraltet ist. Sie wird in BEENDEN mit dem Grund `leeres Template <Name>` angeboten, mit derselben getippten Bestätigung und denselben Zeilen zu Abdeckung und Selbstaussperrung wie ein Orphan. Ein leeres Template **ohne** Beziehung bekommt weder einen Request noch eine Frage.
 
-- Beziehungen werden über `policySnapshot.policyId` dem Template zugeordnet, Templates ohne Beziehung gelten als `Missing`.
-- Verglichen werden `policySnapshot.version` und die Version des Templates (`1`, `1.0` und `2` werden tolerant gelesen). Gleiche Version bedeutet aktuell, jede Abweichung `Stale`. Fehlt eine Version, entscheidet eine Signatur aus Gruppen, Rollen und Anwendungen. `policySnapshot.version` ist in Microsoft Learn nicht dokumentiert, steht aber in echten Antworten.
-- Beziehungen ohne Template (`Orphans`) werden **nur gemeldet**, nie automatisch beendet. Eine Beziehung kann nicht gelöscht werden: Der Master kann nur `terminationRequestedByGoverningTenant` setzen, und erst der Member setzt `terminated`. Mit `terminated` werden laut Dokumentation die Ressourcen gelöscht, die bei der Erstellung der Beziehung im Member bereitgestellt wurden. Eine Terminierung braucht später einen eigenen Schalter (`-RequestTermination`) und `TenantGovernance-Relationship.ReadWrite.All`.
-- Beziehungen mit `createdType = addOnTenant` oder dem Template `default` werden für den verwalteten Abgleichsbereich übersprungen. Das Überspringen darf nicht mit der Entscheidung gleichgesetzt werden, ob der Tenant bereits onboarded ist.
+**Rückfrage** (einzeln je Beziehung, erst in der Phase **BEENDEN**; Vorgabe **Nein**). Konsole, offline mit Beispielwerten erzeugt:
 
-### Getestet und offen
-
-**Offline geprüft** (93 Prüfungen, alle bestanden; Parser, vollständig gestubbte Anmeldung/PIM/Graph-Aufrufe sowie Ende-zu-Ende mit echtem Skripteinstieg und einem echten zweiten PowerShell-Prozess je Member): Onboarding, vorhandene Einladung, aktueller Reconciliation-Ablauf, expliziter Benutzerabbruch und mehrdeutiger Browserfehler, exakte Graph-Status/-Fehlerkörper, lokale JWT-Claim-Auswertung ohne Tokenwert, Token ohne Rolle nach eigener PIM-Aktivierung und bei bereits aktiver Rolle (Abbruch mit Anweisung in Master und Member, ohne erneute Anmeldung und ohne Tenant-Governance-Aufruf; Wartehinweis nur bei kurzer Restlaufzeit, "Abwarten hilft nicht" bei einem 24-Stunden-Token; sekundengenauer Vergleich von `iat` und Rollenbeginn; Anweisung bleibt von der 403-Umschreibung unberührt), nur Warnung samt Diagnose in der 403-Meldung, wenn das Alter des Tokens nicht nachweisbar ist, Gerätecode-Anmeldung `-UseDeviceCode` (Parameter und Kontohinweis, Anzeige des Gerätecodes statt Verwerfen, kein Gerätecode in der Logdatei, Kontoabweichung nur als Warnung, Fehlermeldung ohne WAM-Hinweis, einmalige erneute Anmeldung nach einer Aktivierung durch das Skript sowie bei einem älteren Token, Weitergabe an das Member-Terminal über `master-context.json`, Ende-zu-Ende mit je einer Erneuerung in Master und Member), nicht lesbarer Claim, PIM- und Modusdiagnose, `-Diagnostic` und `-Verbose`, retained Member-Transkript und Laufordner, automatische PIM-Rollenaktivierung (direkt und gruppenbasiert `GOV-PIE-*`, `RoleAssignmentExists`, `PendingApproval`, Richtlinienfehler, bei nicht lesbarem Claim Tokenerneuerung bei HTTP 403 nach der Aktivierung), fehlende Rollenberechtigung in Master und Member, ausgeschaltete Einstellung, Zeitüberschreitung samt Beenden des Prozesses, HTTP 403, falsche `runId`, falsches Konto, `-WhatIf`, Stapel, Propagation, Konfigurationsdatei und Quoting von Pfaden mit Leerzeichen. Die Testumgebung gehört nicht zum Repository. Diese Simulationen belegen den implementierten Kontrollfluss, aber keine vollständige Live-Freigabe-, Annahme- oder Beziehungslifecycle-Folge.
-
-**Teilweise live beobachtet, Handshake noch nicht abgeschlossen:** Im Master wurde der Consent-Dialog ausgelöst und eine Administratoreinwilligung erteilt. Ein Konto mit Consent-Recht, aber ohne aktive oder aktivierbare Tenant-Governance-Rolle, wurde anschließend erwartungsgemäß abgelehnt. Bei einem zweiten Konto erschien kein Consent-Dialog mehr; die aktivierbare Rolle wurde per PIM auf `Provisioned` gesetzt. Der folgende Tenant-Governance-Aufruf ergab HTTP 403, worauf das Skript (in einer früheren Fassung) eine erneute interaktive Anmeldung einleitete. Diese wurde mit `User canceled authentication` beendet; dadurch gab es kein neues Token und der Member-Plan wurde als `Failed` ausgegeben. Das Verhalten wiederholte sich mit einer späteren Fassung, die bei fehlender Rolle im Token die Anmeldung einmalig erneuerte: Das zusätzliche Fenster wurde abgebrochen und beendete den gesamten Lauf. Die automatische Erneuerung wurde deshalb entfernt. Der vollständige Handshake ist weiterhin nicht live validiert.
-
-**Weitere Live-Beobachtung (Master, Rolle bereits aktiv):** Ein erneuter Lauf innerhalb des Aktivierungszeitraums erkannte die Rolle als aktiv, PIM-Aufrufe und `GET /me` funktionierten. Der erste Tenant-Governance-Aufruf (`GET governanceRelationships` mit dem Master-Token und `governedTenantId` als Filter) lieferte `HTTP 403`, `error.code = forbidden`, `Insufficient directory role` und nannte als akzeptierte Rollen: Global Administrator, Global Reader, Security Reader, Security Operator, Security Administrator, Tenant Governance Administrator, Tenant Governance Reader, Tenant Governance Relationship Administrator und Tenant Governance Relationship Reader. Der Member war an diesem Schritt nicht beteiligt.
-
-**Live-Beobachtung der Token-Claims (Master):** Das Skript las den Claim `wids` lokal. Die Rolle fehlte, obwohl PIM sie als aktiv meldete. Das Token war etwa 24 Stunden gültig und lag vor allen Aktivierungen dieses Tages; der Windows-Anmeldebroker hatte es über mehrere Läufe und drei Aktivierungen hinweg zurückgegeben. Damit ist ein vor der Aktivierung ausgestelltes, zwischengespeichertes Token als Ursache des HTTP 403 sehr wahrscheinlich (siehe [Rolle aktiv, aber HTTP 403](#rolle-aktiv-aber-http-403-insufficient-directory-role)). Nach einer Aktivierung durch das Skript brach der nächste Lauf wie vorgesehen mit der Anweisung ab (Token 11:33 UTC, Rolle ab 15:29 UTC, Token weiterhin unverändert). Dass ein frisch ausgestelltes Token vom Dienst akzeptiert wird, wurde noch nicht gesehen (offener Punkt 4).
-
-**Nicht live geprüft** (vor Phase 2 testen):
-
-1. Ein Request ohne vorherige Einladung.
-2. Was mit der alten Beziehung passiert, wenn ein aktualisiertes Template angenommen wird.
-3. Vollständige Wiederanmeldung über den Windows-Anmeldebroker bei mehreren Konten, insbesondere wenn das erneute Fenster sichtbar in den Vordergrund gebracht werden muss.
-4. Ein vollständiger Lauf mit `-UseDeviceCode`: Erwartet werden ein neues Token mit der Rolle in `wids`, erfolgreiche Tenant-Governance-Aufrufe im Master und, bei einer Aktivierung durch das Skript, die einmalige erneute Gerätecode-Anmeldung in Master und Member. Offen ist außerdem, ob Conditional Access den Gerätecode-Flow in den beteiligten Tenants zulässt. Beobachtet ist bisher nur der Fall mit dem alten Broker-Token.
-5. Erfolgreiche Anmeldung und vollständiger Ablauf **nach erteilter** Administratoreinwilligung in Master und jedem Member-Tenant. Der Consent- und Aktivierungsablauf im Master sowie das Ausbleiben eines Tokens nach Benutzerabbruch wurden beobachtet; die darauf folgende erfolgreiche Wiederanmeldung ist offen.
-6. Das Feld `policySnapshot.version`.
-7. Die serverseitigen Filter auf `governedTenantId` sowie die Form der Antwort auf `POST governanceInvitations`.
-8. Das Verhalten des sichtbaren Fensters (`Start-Process`, `-File`) in der verwendeten Konsole, etwa Windows Terminal.
-9. Das Verhalten des Governance-Dienstes, wenn zwischen Master und Member bereits eine Beziehung mit `createdType = addOnTenant`, Template `default` oder einem nicht verwalteten Template besteht.
-10. Ob ein Konto mit aktiver **Global Administrator**-Rolle die Tenant-Governance-Aufrufe ohne Tenant-Governance-Rollenzuweisung ausführen darf. Die aktuelle Implementierung akzeptiert im Rollencheck nur `Tenant Governance Administrator` und im Master zusätzlich `Tenant Governance Relationship Administrator`. Für den lesenden Aufruf `GET governanceRelationships` nennt der Dienst selbst in der 403-Antwort auch Global Administrator, Global Reader und weitere Rollen als zulässig (siehe Live-Beobachtung oben); für Schreibaufrufe wie das Senden einer Einladung oder die Annahme eines Requests ist das nicht belegt.
-11. Ob Rollen aus einer Gruppenzuweisung (`GOV-PIE-*`) im Claim `wids` stehen und welchen Beginn die Rolleninstanz dann hat. Davon hängt ab, ob ein altes Token nachweisbar ist (Abbruch bzw. Gerätecode-Erneuerung) oder nur gewarnt wird. Zu prüfen mit `-Diagnostic` (`RoleClaimCheck`, `TokenClaims`, `PimInstance`). Belegt ist dagegen: `OutputType HttpResponseMessage` stellt im installierten SDK den Authorization-Header bereit, und der Windows-Anmeldebroker liefert das alte, etwa 24 Stunden gültige Token auch nach einer Aktivierung weiter.
-12. Dass `Disconnect-MgGraph -SignOutFromBroker` im installierten SDK (2.41.1) kein Konto aus dem Broker entfernt. Die Aussage ist aus dem SDK-Quelltext und den installierten DLLs abgeleitet (`GetAccountsAsync` ohne `ListOperatingSystemAccounts` liefert eine leere Liste), aber nicht live bestätigt.
-
-**Offene Entscheidungen für Phase 2:** Zuordnung der Gruppen `tenantGroupBank`, `tenantGroupInhouse` und `tenantGroupResource` zu den Template-Präfixen (`Bnk`, `Atr`, `Res`; das Haupt-README nennt `Rss`); Phase 1 liest alle Gruppen und braucht die Zuordnung nicht. Außerdem: ob ein geändertes Template die bestehende Beziehung aktualisiert oder eine neue anlegt (siehe Live-Test 2), ob der vorgezogene Consent für Phase-2-/PIM-Schreibberechtigungen in Member-Tenants akzeptiert wird und ob eine aktive Global-Administrator-Rolle nach erfolgreichem Live-Test als Fallback akzeptiert werden soll.
-
-### Offene Code-Korrekturen
-
-Diese Punkte sind bewusst noch nicht als umgesetzt dokumentiert. Die vorgeschlagenen, kleinen Änderungen betreffen das Skript und müssen vor Phase 2 separat geprüft werden:
-
-1. In `member-status.json` den Wert `ready` ergänzen, im Reconciliation-Modus nach erfolgreicher Anmeldung und Rollenprüfung schreiben und im Master als erwarteten Endstatus anerkennen; Tests für `started`, `ready`, `failed` und Timeout ergänzen.
-2. Die Prüfung in `Get-MemberPlan` trennen: Aktive Beziehungen bestimmen die Existenz und damit `onboarding`/`reconciliation`; `createdType` und Template für den Abgleichsumfang werden erst danach ausgewertet. Bestehende, aber nicht verwaltete aktive Beziehungen dürfen keine neue Einladung auslösen.
-3. Vor Phase 2 einen verbindlichen Logging-Ansatz festlegen: entweder ein gemeinsamer prozessübergreifender Mutex mit dokumentiertem Fehlerverhalten oder getrennte Master-/Member-Logdateien.
-4. Die automatische PIM-Aktivierung nur auf ausdrücklichen Wunsch ausführen (etwa über einen Schalter `-ActivateRole`) und sonst bei einer nur aktivierbaren Rolle mit einer Anweisung abbrechen. Ohne `-UseDeviceCode` lässt sich der Lauf nach einer Aktivierung durch das Skript unter Windows ohnehin nicht mit demselben Token fortsetzen.
-
-### Evaluation: AzureApiEngine statt Zwei-Fenster-Betrieb
-
-Vor Phase 2 ist zu entscheiden, ob die interne AzureApiEngine die Anmeldung mit `Connect-MgGraph` und den zweiten Prozess je Member ersetzt. Die Auswertung der Engine und des Skripts `Set-EntraDomainFederation` samt kombinierter Ablauflogik steht in [AzureApiEngine-Evaluation.md](./AzureApiEngine-Evaluation.md). [Test-GovernanceEngineFit.ps1](./Test-GovernanceEngineFit.ps1) liefert im Lab die fehlenden Messwerte: zwei Tokens in einem Prozess, Consent über den Standard-Scope, MFA-Claim `amr` und die Rolle im Token nach der Aktivierung. Es sendet keine Einladung und ändert nur mit `-Activate` etwas (PIM-Aktivierung). `Invoke-GovernanceHandshake.ps1` bleibt bis zur Entscheidung unverändert.
-
-**Live-Gate am 19. November 2026 bestanden:** Je ein Master- und Member-Konto wurden über explizite Login-Hints angemeldet, beide Tokens enthielten die vorab erteilten Scopes und MFA, TGA war in beiden Tenants eligible, beide Aktivierungen wurden mit Status `Provisioned` angenommen, die jeweils zweite Anmeldung brachte die Rolle in `wids`, beide Tenant-Governance-Folgenaufrufe lieferten HTTP 200 und die parallele Zwei-Tenant-Prüfung ordnete beide Antworten korrekt zu. Das belegt die Engine-/Token-Architektur; Einladung, Request, Annahme und Terminierung sind damit weiterhin nicht live getestet.
-
-Alle Installations-, Modul-, Variablen-, Smoke-Test- und Laufbefehle stehen gesammelt in [Run-GovernanceEngineFit.ps1](./Run-GovernanceEngineFit.ps1). Das Runbook unterstützt die Phasen `InstallPrerequisites`, `PrepareModule`, `SmokeTest`, `ReadOnly`, `ActivationWhatIf` und `Activate`. Die Reihenfolge ist:
-
-```powershell
-# Ab Repository-Root
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File `
-    .\governanceRelationships\Run-GovernanceEngineFit.ps1 `
-    -Stage InstallPrerequisites
-
-pwsh.exe -NoProfile -File .\governanceRelationships\Run-GovernanceEngineFit.ps1 `
-    -Stage PrepareModule
-
-pwsh.exe -NoProfile -File .\governanceRelationships\Run-GovernanceEngineFit.ps1 `
-    -Stage SmokeTest
-
-pwsh.exe -NoProfile -File .\governanceRelationships\Run-GovernanceEngineFit.ps1 -Stage ReadOnly `
-    -GoverningTenantFqdn '<governing>.onmicrosoft.com' `
-    -GovernedTenantFqdn '<member>.onmicrosoft.com' `
-    -GoverningLoginHint '<governing-account>@<governing-domain>' `
-    -GovernedLoginHint '<member-account>@<member-domain>' `
-    -Diagnostic
-
-pwsh.exe -NoProfile -File .\governanceRelationships\Run-GovernanceEngineFit.ps1 -Stage ActivationWhatIf `
-    -GoverningTenantFqdn '<governing>.onmicrosoft.com' `
-    -GovernedTenantFqdn '<member>.onmicrosoft.com' `
-    -GoverningLoginHint '<governing-account>@<governing-domain>' `
-    -GovernedLoginHint '<member-account>@<member-domain>' `
-    -ActivationRole 'Tenant Governance Administrator'
-
-pwsh.exe -NoProfile -File .\governanceRelationships\Run-GovernanceEngineFit.ps1 -Stage Activate `
-    -ApproveActivation `
-    -GoverningTenantFqdn '<governing>.onmicrosoft.com' `
-    -GovernedTenantFqdn '<member>.onmicrosoft.com' `
-    -GoverningLoginHint '<governing-account>@<governing-domain>' `
-    -GovernedLoginHint '<member-account>@<member-domain>' `
-    -ActivationRole 'Tenant Governance Administrator'
+```text
+      ┌─ Beenden 1 von 2 ───────────────────────────────────
+      │ Beziehung 2b65f85f-1111-2222-3333-444455556666
+      │ Tenant    member.onmicrosoft.com (00000000-0000-0000-0000-0000000000b2)
+      │ Grund     kein zugehöriges Template (fehlende Template-ID: b8ea4146-aaaa-bbbb-cccc-ddddeeeeffff)
+      │ Snapshot  policyId b8ea4146-aaaa-bbbb-cccc-ddddeeeeffff · Version 2 · erstellt 2025-11-20 09:15 UTC (10:15 Ortszeit)
+      │ Rollen    Global Administrator
+      │ Anwendung keine
+      │ Folge     Beenden entfernt, was diese Beziehung im Member-Tenant bereitgestellt hat (Global Administrator). Das ist nicht umkehrbar.
+      │ Abdeckung Diese Rollen entfallen vollständig.
+      │ Warnung   Dies ist die letzte aktive Beziehung außer 'default'; danach besteht im Member keine aktive Beziehung mehr außer 'default'.
+      └─────────────────────────────────────────────────────
+      ? member.onmicrosoft.com: Beenden 1 von 2: Zum Beenden der Beziehung 2b65f85f-1111-2222-3333-444455556666 die ersten 8 Zeichen der Beziehungs-ID eingeben ('2b65f85f'); jede andere Eingabe oder Leerzeile bedeutet Nein (Vorgabe: Nein):
 ```
 
-Sind Sie bereits im Ordner `governanceRelationships`, verwenden Sie `-File .\Run-GovernanceEngineFit.ps1` statt `.\governanceRelationships\Run-GovernanceEngineFit.ps1`. Jeder `pwsh.exe -File`-Aufruf startet bewusst einen neuen Prozess; das ist nach einem Modul-Rebuild erforderlich, damit .NET keine alte `AzureApiEngine.dll` weiterverwendet.
+- **Grund.** Orphan: `kein zugehöriges Template (fehlende Template-ID: <policyId>)`. Empty: `leeres Template <Name>`.
+- **Erstellt.** `creationDateTime` der Beziehung in UTC und Ortszeit. Nur wenn das Feld wirklich fehlt, steht `erstellt: nicht verfügbar`.
+- **Abdeckung.** Gewährt eine andere aktive Beziehung (Snapshot) eine der Rollen ebenfalls, steht `Eine weitere aktive Beziehung gewährt ebenfalls: <Rollen>`, sonst `Diese Rollen entfallen vollständig.`
+- **Warnung.** Nur wenn im Member danach **keine aktive Beziehung außer `default`** bliebe.
+- **Hinweis.** Nur wenn die Beziehung eine Rolle der aktuellen Delegationssitzung trägt: `Hinweis  Diese Beziehung trägt die Rolle der aktuellen Sitzung (<Rolle>, Delegation) und wird zuletzt beendet.` Das Wort `Hinweis` steht einmal, als Bezeichnung der Zeile.
+- **Zähler.** `Beenden n von m` steht einmal je Zeile: im Titel des Rahmens und in der Eingabezeile.
 
-`-Stage Activate` ist die einzige Phase, die den PIM-Zustand ändert und verlangt zusätzlich `-ApproveActivation`. Tenant-Platzhalter werden vor einem Sign-in abgewiesen. Mit `-GoverningLoginHint` und `-GovernedLoginHint` wird das gewünschte Konto vor der Anmeldung protokolliert und der interaktive MSAL-Flow eingeschränkt. Nach dem Sign-in muss das tatsächlich ausgewählte Konto mit dem Hinweis übereinstimmen; andernfalls endet der Tenant-Preflight mit `account-selection = fail`. Bei bereits installiertem Engine-Modul kann `-EngineModulePath '<pfad>\AzureApiEngine.psd1'` übergeben werden; sonst baut das Runbook die mitgelieferte Quelle in `%LOCALAPPDATA%\AzureApiEngine-Lab\1.0.0`.
+Die Logdatei enthält dieselben Angaben als Klartextzeilen ohne Rahmen (`Beenden 1 von 2: Beziehung (ID: ...) mit dem Tenant ... — Grund: ...`, `Snapshot der Beziehung: ..., erstellt am ... UTC (... Ortszeit), ...`).
 
-Nach einem Quell-Update das Runbook mit `pwsh.exe -NoProfile -File ...` in einem neuen Prozess starten. .NET kann eine bereits geladene DLL nicht aus einem laufenden PowerShell-Prozess entladen. Das Runbook bricht deshalb gezielt ab, wenn es einen anderen `AzureApiEngine.dll`-Pfad im Prozess erkennt, anstatt den alten Code mit neuer Konfiguration auszuführen. `-Stage PrepareModule` baut aktuell immer neu, erstellt bei einem gesperrten Altmodul ein frisches, zeitgestempeltes Modulverzeichnis und merkt sich den aktuellen Pfad.
+Die Bestätigung ist getippt: Nur die **ersten 8 Zeichen der Beziehungs-ID** gelten als Ja. Alles andere, einschließlich leerer Eingabe, ist Nein. Jede Beziehung wird einzeln und nacheinander gefragt; es gibt kein „Ja zu allen“.
 
-Der erste Live-`ActivationWhatIf` zeigte zunächst drei fehlende delegierte Berechtigungen im Member-Tenant. Nach der zentralen Erteilung bestanden der erneute `ReadOnly`-Lauf und der anschließende `Activate`-Lauf vollständig. Die fehlenden Berechtigungen waren `RoleEligibilitySchedule.Read.Directory`, `RoleAssignmentSchedule.ReadWrite.Directory` und `User.Read` für **Microsoft Graph Command Line Tools** (`14d82eec-204b-4c2f-b7e8-296a70dab67e`).
+| Lage | Verhalten |
+| --- | --- |
+| Gewöhnlicher Lauf in einer interaktiven Sitzung | Rückfrage je Beziehung. |
+| `-WhatIf` | Die Fragen werden als Liste angezeigt; es wird nichts gefragt, gesendet oder beendet. |
+| `-Confirm:$false` oder nicht interaktive Sitzung | Keine Rückfrage, **nichts wird beendet**, eine WARNING nennt die Kandidaten. `-Confirm:$false` heißt hier nie „ja“. |
+| Falsche oder leere Eingabe | Nein; die Beziehung bleibt unverändert. |
 
-`Test-GovernanceEngineFit.ps1` prüft inzwischen alle Tenants vollständig, bevor überhaupt ein PIM-Schreibzugriff erlaubt wird. Fehlt bei einem Tenant Consent, die Rolle oder ein MFA-Claim für eine noch notwendige Aktivierung, bleibt die Phase für **alle** Tenants bei `activation-gate = skipped/fail`. Abhängige `pim-state`-/`role-in-token`-/`governance-api`-Prüfungen werden als `skipped` statt als weitere primäre Fehler ausgegeben; der Paralleltest läuft nur mit Tenants, deren `/me`-Prerequisite erfolgreich war.
+**Ausführung** (im selben Member-Fenster, eine Beziehung nach der anderen: direkt nach der jeweiligen Bestätigung; Beziehungen, die eine Rolle der aktuellen Delegationssitzung tragen, erst nach der letzten Frage):
 
-Die Offline-Sicherheitsfälle werden mit Pester ausgeführt:
+1. Voraussetzung: `TenantGovernance-Relationship.ReadWrite.All` im Member-Token, die Rolle zum Beenden und mindestens 5 Minuten Restlaufzeit in beiden Sitzungen. Bei Delegation muss `wids` Tenant Governance Relationship Administrator oder Global Administrator enthalten; bei einem Member-Konto muss PIM eine der beiden Rollen aktiv oder berechtigt zeigen. Fehlt etwas, wird nichts gefragt. Der Member bleibt Ready, es erscheint eine WARNING, und die Kandidaten zählen als `TerminationSkipped`. Muss die Rolle eines Member-Kontos erst aktiviert werden, geschieht das nach der ersten richtig getippten Bestätigung (siehe [Rolle zum Beenden](#beenden-verwaister-und-leerer-beziehungen)).
+2. Erneute Prüfung nach dem Ja: Vor dem PATCH liest der Master die Templates der Tenant-Gruppe und die Beziehungen des Members **erneut** und ordnet die Beziehung neu ein. Ist sie nicht mehr derselbe Fall (etwa hat ein leeres Template inzwischen Rollen, das Template einer verwaisten Beziehung ist wieder da oder die `policyId` hat sich geändert), wird sie **nicht** beendet und zählt als `TerminationSkipped`; der Member bleibt Ready. Liefert das erneute Lesen einen Fehler oder kein einziges Template, wird ebenfalls nichts beendet. Nach einem Nein wird nichts erneut gelesen.
+3. `PATCH /directory/tenantGovernance/governanceRelationships/{id}` (v1.0) mit `{ "status": "terminated" }` über `Invoke-Graph`, im Member. **Kein Rückfall auf beta.** Lehnt Graph ab, stehen HTTP-Status, `error.code` und `error.message` im Log; die Beendigung schlägt fehl und weitere Kandidaten werden versucht (außer nach einem Fehler ohne HTTP-Antwort, etwa einem offenen Schutzschalter).
+4. Der Master liest die Beziehungen mit Backoff (Zeitlimit `-TimeoutMinutes`), bis die Beziehung nicht mehr `active` ist.
+5. Schutz vor Selbstaussperrung: Vor jedem PATCH wird geprüft, ob verbleibende aktive Beziehungen (einschließlich der in diesem Lauf erneuerten) jede Delegationsrolle der Sitzung weiter gewähren. Träger der Sitzungsrolle werden zuletzt beendet; würde eine Rolle vollständig entfallen, wird die Beziehung übersprungen.
 
-```powershell
-Invoke-Pester .\governanceRelationships\Test-GovernanceEngineFit.Tests.ps1 -Output Detailed
+Das Log nennt jede Entscheidung und jeden Aufruf mit Beziehungs-ID, `policyId` und Template (bei Orphan `(keines)`), nie Tokens. Auch wenn für alle bestätigten Beziehungen zugleich nichts beendet wird (Voraussetzung fehlt, Phase 2 mit Problemen, Master nicht lesbar), steht je Beziehung eine WARNING mit diesen Angaben im Log; der Grund steht in der Meldung davor.
+
+**Rolle zum Beenden.** Liegen nach dem erneuten Lesen Kandidaten vor, prüft das Skript vor der ersten Frage, ob die Rolle bereitsteht oder bereitgestellt werden kann (Delegation: allein `wids`; Member-Konto: PIM nur lesend). **Aktiviert, erneuert oder neu angemeldet wird erst nach der ersten richtig getippten Bestätigung.** Lehnt der Operator alle Kandidaten ab, aktiviert das Skript nichts.
+
+- **Hauptweg: Master-Konto per Delegation (GDAP).** Das Konto ist Mitglied der Master-Gruppe, der das Template der Beziehung die Rolle im Member gewährt; die Mitgliedschaft in dieser Gruppe wird über ZIAM vergeben. Das Konto trägt die Rolle deshalb im Claim `wids`. Der bestehende Weg ([Anmeldung mit einem Master-Konto (GDAP)](#anmeldung-mit-einem-master-konto-gdap)) bleibt unverändert; zusätzlich liest das Skript aus `wids`:
+  1. **Tenant Governance Relationship Administrator** enthalten: Diese Rolle gilt, **ohne** WARNING, auch wenn `wids` zusätzlich Global Administrator enthält.
+  2. Sonst **Global Administrator** enthalten: Diese Rolle gilt, mit WARNING (einmal je Rolle und Tenant; war Global Administrator schon die Rolle des Members, erscheint keine zweite WARNING).
+  3. Sonst wird nichts beendet; eine Meldung nennt Konto, Tenant und beide Rollen (das Log nennt die Rollen-IDs im Token).
+
+  Es gibt keine PIM-Abfrage, keine Aktivierung und keine zweite Anmeldung. Die Rollen-IDs stammen per Anzeigename aus den Abfragen der Master-Sitzung (Snapshots, Templates, PIM-Zuweisungen); fest hinterlegte IDs gibt es nicht. **Kennt die Master-Sitzung die ID von Tenant Governance Relationship Administrator nicht** (kein Template, kein Snapshot und keine PIM-Zuweisung des Master-Kontos nennt die Rolle), lässt sich die Rolle im Token nicht erkennen: Eine eigene WARNING sagt das, und das Skript greift auf Global Administrator zurück, falls `wids` ihn enthält. **Damit der Hauptweg ohne Rückfall gelingt, muss das Template der Beziehung die Rolle `Tenant Governance Relationship Administrator` (`roleTemplates`) der Master-Gruppe gewähren, in der das Konto Mitglied ist.**
+- **Member-Konto mit Benutzerobjekt (PIM).** Reihenfolge: Tenant Governance Relationship Administrator aktiv; berechtigt, dann aktivieren; Global Administrator aktiv; berechtigt, dann aktivieren, beide mit WARNING (einmal je Rolle und Tenant). Hat das Konto keine davon, entfallen alle Beendigungen mit **einer** Meldung, und die Kandidaten zählen als `TerminationSkipped`. Vor den Fragen liest das Skript nur PIM. Nach der ersten richtig getippten Bestätigung aktiviert es die Rolle (oder erneuert sie, siehe unten) und meldet sich **genau einmal** neu an; das neue Token trägt die Rolle des Members und die Rolle zum Beenden. Die Rolle des Members ist zu diesem Zeitpunkt schon aktiv, weil Requests und Annahme sie vorher brauchen. Waren beide Rollen nur berechtigt, meldet sich der Member deshalb insgesamt zweimal neu an: einmal vor Phase 2 für die Rolle des Members, einmal in BEENDEN für die Rolle zum Beenden. Dauer und Erneuerung folgen denselben Regeln wie bei der Rolle des Members: ohne eigene Dauer oder mit `-RoleActivationDurationMinutes`; eine bald ablaufende PIM-Aktivierung nur mit `-RenewExpiringRole`. Ist Global Administrator schon die Rolle des Members, wird er nur einmal aktiviert, und es erscheint keine zweite WARNING. Scheitert die Aktivierung oder die Anmeldung, wird nichts beendet; der Member bleibt Ready, die bestätigte und alle folgenden Beziehungen zählen als `TerminationSkipped`, und eine WARNING nennt die fehlende Voraussetzung. Scheitert nach einem `selfDeactivate` die Neuaktivierung, ist der Member **Failed** (`Rolle deaktiviert, Neuaktivierung fehlgeschlagen`), und es wird nichts mehr gefragt. `RoleActivated` zeigt weiterhin eine in PIM vorgenommene Aktivierung.
+
+**Schutz vor Selbstaussperrung** (Weg über Delegation: Die Rolle kommt aus einer Beziehung). Vor jedem Beenden prüft das Skript an den Snapshots der **verbleibenden aktiven Beziehungen** (auch der in diesem Lauf angelegten oder erneuerten), ob sie jede Rolle des Kontos noch gewähren: die Rolle des Members und die Rolle zum Beenden. Täte das keine, wird diese Beziehung **nicht** beendet, und die Meldung nennt den Grund. Beziehungen, die eine solche Rolle gewähren, kommen zuletzt; die letzte davon bleibt, wenn keine andere Beziehung die Rolle gewährt. Ob das Konto Mitglied der Gruppe ist, die die Rolle erhält, sieht das Skript nicht: Der Schutz rechnet nur mit den Snapshots. Für das Konto aus PIM gibt es keinen solchen Schutz, denn seine Rolle kommt nicht aus einer Beziehung.
+
+**Ergebnis.** `Terminated` zählt beendete Beziehungen, `TerminationFailed` nur tatsächlich versuchte Beendigungen, deren PATCH oder Master-Prüfung fehlschlug. `TerminationSkipped` zählt Kandidaten, die wegen fehlender Voraussetzung, Selbstaussperrung oder einer bei der erneuten Prüfung geänderten Lage nicht versucht wurden. `TerminationDeclined` zählt Kandidaten, bei denen der Operator nicht die richtigen 8 Zeichen eingegeben hat (Antwort Nein). Eine abgelehnte Beziehung bleibt aktiv, der Member bleibt **Ready**, und die Zusammenfassung nennt sie als `<Member>: nicht beendet (Antwort Nein): <Beziehung>`. Ein fehlgeschlagenes PATCH oder eine fehlgeschlagene Prüfung macht den Member **Failed**; fehlende Scope/Rolle und Selbstaussperrung sind eine WARNING und lassen ihn **Ready**. Angelegte und angenommene Requests bleiben bestehen. Hat die Tenant-Gruppe keine Templates und wurden Kandidaten erfolgreich beendet oder übersprungen, ist der Member **Ready**, mit einer WARNING, dass die Gruppe keine Templates hat. Wurde dort nichts beendet und nichts übersprungen (etwa weil der Operator alle Kandidaten abgelehnt hat), bleibt der Member wie bisher **Failed** mit dem Hinweis auf fehlende Templates.
+
+**Prüfung nach dem Beenden.** Nach der letzten Beendigung liest das Skript die aktiven Beziehungen des Members im Master erneut und schreibt je beendeter Beziehung eine Zeile:
+
+```text
+<Member>: Nach dem Beenden von Beziehung <id> (policyId '<policyId>', Template (keines)) (Prüfung anhand der Snapshots der verbleibenden aktiven Beziehungen, keine Abfrage der Rollenzuweisungen im Member): Rollen, die weiterhin über aktive Beziehungen gewährt werden: <Liste|keine>. Rollen, die entfallen sind: <Liste|keine>.
 ```
+
+Die Prüfung vergleicht nur die **Snapshots** (`roleTemplates`) der beendeten Beziehung mit denen der verbleibenden aktiven Beziehungen. Sie liest **nicht** die Rollenzuweisungen im Member und belegt nicht, dass eine Rolle dort tatsächlich entfernt wurde. Scheitert das Lesen, erscheint nur eine WARNING; das Ergebnis des Members ändert sich nicht.
+
+| Meldung (Auszug) | Bedeutung | Maßnahme |
+| --- | --- | --- |
+| `Voraussetzung zum Beenden nicht erfüllt im Tenant ...` | Scope, Rolle oder Sitzungsrestlaufzeit fehlt; es wurde nichts gefragt und nichts beendet. Der Member bleibt Ready, Kandidaten werden als `TerminationSkipped` gezählt. | Ursache beheben, Lauf wiederholen. |
+| `Beziehungen werden in '<tenant>' ... nicht beendet: Das Token des Kontos ... enthält weder 'Tenant Governance Relationship Administrator' noch 'Global Administrator' (Claim wids)` | Delegation: keine der beiden Rollen im Token. | Das Template der Beziehung muss die Rolle der Master-Gruppe gewähren; Mitgliedschaft prüfen, neu anmelden. |
+| `... besitzt dort weder eine aktive noch eine in PIM aktivierbare Zuweisung für 'Tenant Governance Relationship Administrator' oder 'Global Administrator'` | PIM-Weg: keine der beiden Rollen. | Rolle zuweisen oder als berechtigt vergeben. |
+| `Selbstaussperrung: Nach dem Beenden gewährt keine verbleibende aktive Beziehung (Snapshot) mehr die Rolle ...` | Der Schutz verhinderte das Beenden. Die Beziehung zählt als `TerminationSkipped`; der Member bleibt Ready. | Erst eine andere Beziehung herstellen, die die Rolle gewährt, oder bewusst im Portal beenden. |
+| `PATCH abgelehnt: HTTP ..., error.code='...', error.message='...'` | Graph lehnte `status = terminated` ab. Kein Rückfall auf beta. | Meldung prüfen (Rolle, Scope, Zustand der Beziehung). |
+| `PATCH gesendet, aber die Beziehung ist nach N Sekunden im Master noch aktiv (Propagation-Timeout)` | Der Master zeigt den neuen Status noch nicht. | Im Master prüfen (`GET governanceRelationships`), notfalls `-TimeoutMinutes` erhöhen. |
+| `Phase 2 meldet Probleme beim Anlegen, bei der Annahme oder bei der Prüfung der Requests; es wird nichts gefragt und nichts beendet.` | Vorherige Requests sind fehlgeschlagen; Kandidaten zählen als `TerminationSkipped`. | Probleme beheben, Lauf wiederholen. |
+| `Die aktiven Beziehungen konnten in der Phase BEENDEN im Master nicht erneut gelesen werden ...` | Lesefehler vor der Frage; es wird nichts beendet. | Ursache beheben, Lauf wiederholen. |
+| `<Member>: <Beziehung>: Antwort '...', Ergebnis: übersprungen (Nach dem erneuten Lesen der Templates im Master ist die Beziehung kein Fall '...' mehr ...)` | Erneute Prüfung nach dem Ja: Ein Template oder die Beziehung hat sich seit der Frage geändert. Zählt als `TerminationSkipped`; der Member bleibt Ready. | Lage im Master prüfen; bei Bedarf Lauf wiederholen. |
+| `<Member>: <Beziehung>: Antwort '...', Ergebnis: übersprungen (Die Templates und Beziehungen konnten nach der Bestätigung im Master nicht erneut gelesen werden ...)` | Lesefehler bei der erneuten Prüfung nach dem Ja; es wird nichts beendet (`TerminationSkipped`). | Ursache beheben, Lauf wiederholen. |
+| `Voraussetzung zum Beenden nicht erfüllt ... Es fehlt: zweite Anmeldung für die Rolle zum Beenden '...' fehlgeschlagen; das gehaltene Token bleibt in Gebrauch (...). Es wird nichts mehr gefragt und nichts beendet (Ergebnis: TerminationSkipped = N). Nicht beendet: ...` | Member-Konto: Die Rolle zum Beenden wurde nach der ersten Bestätigung aktiviert, aber die Anmeldung danach scheiterte. Phase 2 lief, es wurde nichts beendet; die Rolle bleibt in PIM aktiv. Der Member bleibt Ready. | Lauf wiederholen und die Anmeldung mit demselben Konto abschließen. |
+| `<Member>: Rolle deaktiviert, Neuaktivierung fehlgeschlagen: ... Es wird nichts mehr gefragt und nichts beendet (Ergebnis: TerminationSkipped = N). Nicht beendet: ...` | Member-Konto mit `-RenewExpiringRole`: Die bald ablaufende Rolle zum Beenden wurde deaktiviert, die Neuaktivierung scheiterte. Der Member ist **Failed**. | Rolle im Entra Admin Center aktivieren, Lauf wiederholen. |
+| `Die Rollen-ID von 'Tenant Governance Relationship Administrator' ist aus den Abfragen der Master-Sitzung nicht bekannt ... Zum Beenden wird ersatzweise 'Global Administrator' aus dem Token verwendet.` | Delegation: Keine Abfrage des Masters (Template, Snapshot, PIM) nennt die Rolle; ob `wids` sie enthält, lässt sich nicht prüfen. Das Skript nimmt Global Administrator aus dem Token (WARNING). | Die Rolle in ein Template aufnehmen, das der Master-Gruppe gewährt wird, und die Beziehung erneuern. |
+| `<Member>: <Beziehung>: Eingabe '...' (erwartet: '...') — Antwort: Nein, Ergebnis: nicht beendet; die Beziehung bleibt aktiv.` | Falsche oder leere Eingabe; zählt als `TerminationDeclined`. Der Member bleibt Ready. | Keine; zum Beenden den Lauf wiederholen und die 8 Zeichen eingeben. |
+| `<Member>: Nach dem Beenden von ... (Prüfung anhand der Snapshots ...): Rollen, die weiterhin ... gewährt werden: ... Rollen, die entfallen sind: ...` | Prüfung nach dem Beenden, nur anhand der Snapshots. | Bei Bedarf die Rollenzuweisungen im Member im Portal prüfen. |
+| `Prüfung nach dem Beenden: Die aktiven Beziehungen konnten im Master nicht erneut gelesen werden ...` | Die Prüfung nach dem Beenden entfällt; das Ergebnis bleibt. | Im Master prüfen ([Prüfen in Microsoft Graph](#prüfen-in-microsoft-graph)). |
+
+**Live getestet** (ein Lauf des Benutzers; ein Member, zwei Orphans): Ein **Master-Konto per Delegation** mit **Global Administrator** aus `wids` (Rückfall, WARNING) hat zwei verwaiste Beziehungen beendet. Geprüft sind dabei:
+
+- die **getippte Bestätigung** (erste 8 Zeichen der Beziehungs-ID) je Beziehung;
+- `PATCH /directory/tenantGovernance/governanceRelationships/{id}` mit `{ "status": "terminated" }` auf **v1.0**, ausgeführt im Member von einem **delegierten Global Administrator**;
+- die **Prüfung im Master**: Die Beziehungen waren danach nicht mehr `active`;
+- die **Reihenfolge des Schutzes vor Selbstaussperrung**: Die Beziehung, die die Rolle der Sitzung trug, kam zuletzt.
+
+Ergebnis: `Terminated = 2`, Status Ready. Den Statuscode der Antwort wertet das Skript nicht aus, und die Propagationszeit wurde nicht gemessen.
+
+**Nicht getestet** (nur live zu klären; offline getestet ist das Verhalten des Skripts gegen nachgebildete Antworten):
+
+- **Tenant Governance Relationship Administrator aus einem Template.** Ob die Rolle über die Delegation in `wids` erscheint, wenn das Template der Beziehung sie der Master-Gruppe gewährt, und ob sie für `PATCH status = terminated` genügt. Die Rollen-ID kennt das Skript nur, wenn ein Template, ein Snapshot oder eine PIM-Zuweisung des Master-Kontos die Rolle nennt; sonst erscheint die WARNING zur unbekannten Rollen-ID, und es bleibt beim Rückfall auf Global Administrator.
+- **Ein Member-Konto, das die Rolle zum Beenden in PIM aktiviert.** Die Aktivierung nach der ersten Bestätigung, die einzige weitere Anmeldung danach, ob deren Token beide Rollen trägt, und die Erneuerung einer bald ablaufenden Rolle zum Beenden.
+- **Werden die Rollen im Member tatsächlich entfernt?** Die Prüfung nach dem Beenden rechnet nur mit den Snapshots; die Rollenzuweisungen im Member liest das Skript nicht.
+- **Leere Beziehungen (Empty) live**: Klassifizierung, Rückfrage und Beenden gegen einen echten Tenant.
+- **Statuscode und Antwort** von `PATCH`. Die Dokumentation zu `Update governanceRelationship` (v1.0) nennt `200 OK` mit der aktualisierten Beziehung; das Skript wertet die Antwort nicht aus und prüft den Status im Master.
+- **Propagationszeit** bis der Master die Beziehung nicht mehr als `active` zeigt, und welcher Status dann steht.
+- **Genügt Tenant Governance Administrator zum Beenden?** Die Dokumentation zu `Update governanceRelationship` (v1.0) nennt neben dem Relationship Administrator auch ihn als unterstützte Rolle. Die Vorgabe (Lennart) lautet: genügt nicht, keine Alternative; das Skript folgt der Vorgabe. Stammt sie aus einer Ablehnung im Live-Betrieb, ist nichts zu tun; sonst wäre zu prüfen, ob die Rolle des Members zum Beenden ausreicht.
+- **Die zusätzliche Rollen-ID** `08372b87-7d02-482a-9e02-fb03ea5fe193` im delegierten Token: Das Skript kennt sie nicht (keine festen IDs). Das Log nennt die Rollen-IDs im Token und die der Master-Sitzung; steht sie dort neben der erwarteten Rolle, ist zu klären, welche Rolle das ist.
+- Ob die Liste der Beziehungen die `roleTemplates` im `policySnapshot` immer liefert (Grundlage des Schutzes vor Selbstaussperrung, der Zeilen zur Abdeckung und der Prüfung nach dem Beenden). Dass die Reihenfolge im Live-Lauf stimmte, deutet darauf hin; einzeln geprüft ist das Feld nicht.
+- **`creationDateTime`** der Beziehung auf v1.0: Name und Format des Feldes. Fehlt es, steht `erstellt: nicht verfügbar`.
+- Die Rückfrage in jeder Konsole (VS Code, Windows Terminal, ISE) und die Erkennung einer nicht interaktiven Sitzung dort; die Erkennung selbst ist offline mit nachgebildeten Werten der Sitzung geprüft (Benutzeroberfläche, `-NonInteractive`, umgeleitete Eingabe), nicht in den echten Konsolen.
+
+## Konsolenausgabe
+
+Die Ausgabe ist reine Darstellung: Abläufe, Meldungen der Logdatei und Ergebnisobjekte sind dieselben. Nur `Write-Log` schreibt auf die Konsole; jede Zeile läuft durch den Filter, der Bearer- und JWT-Werte entfernt.
+
+**Banner.** Jede Phase beginnt mit einer Zeile `╔══ TITEL ═══`. Innerhalb eines Members stehen leichtere Zeilen `╔═ TITEL ═══`:
+
+| Banner | Inhalt |
+| --- | --- |
+| `VORBEREITUNG` | Parameter, Konfiguration, Tenant-IDs, Engine |
+| `PHASE 1 · MASTER` | Anmeldung und Rolle im Master, Modus der Member |
+| `PHASE 2 · TEMPLATES` | Templates der Tenant-Gruppen (nur mit `-ConfigurationPath`) |
+| `MEMBER n von N · <FQDN> (<Modus>)` | ein Member |
+| `ABGLEICH`, `REQUESTS`, `ANNAHME`, `PRÜFUNG`, `BEENDEN` | die Schritte eines Members (nur wenn der Schritt läuft) |
+| `ZUSAMMENFASSUNG` | Status je Member, Zahl der Anmeldungen |
+
+**Symbole.** Jede Zeile trägt ein Symbol und gehört zu einem Level der Logdatei:
+
+| Symbol | ASCII | Bedeutung | Level |
+| --- | --- | --- | --- |
+| ✔ | `[OK]` | erledigt | INFO |
+| ✖ | `[FEHLER]` | Fehler | ERROR |
+| ▲ | `[WARN]` | Warnung (gelb) | WARN |
+| ● | `[INFO]` | Information | INFO |
+| → | `[>]` | Aktion läuft | INFO |
+| ? | `[?]` | wartet auf den Operator | INFO |
+
+Eine WARN-Zeile erscheint als Zeile mit ▲, nicht mehr im Warnstrom von PowerShell (`3>` fängt sie nicht ab; dafür gibt es `-LogPath`).
+
+**Ohne Unicode und Farben.** Das Skript wählt den ASCII-Rückfall (Kürzel statt Symbole, `+ = - |` statt der Rahmenzeichen, keine Farben), wenn
+
+- die Ausgabe der Konsole umgeleitet ist (in `pwsh.exe`; der Visual Studio Code Host leitet seine Ausgabe selbst um und zählt nicht),
+- die Umgebungsvariable `NO_COLOR` gesetzt und nicht leer ist,
+- `TERM` den Wert `dumb` hat,
+- der Host nicht `ConsoleHost` oder `Visual Studio Code Host` ist, oder
+- unter Linux und macOS die Ausgabekodierung die Zeichen nicht abbildet.
+
+```text
++== MEMBER 1 von 1 · <member> (reconciliation) ==============
+    [?]      Anmeldung am Member <member>: ... Das Anmeldefenster kann hinter anderen Fenstern liegen.
+    [OK]     Angemeldet <konto> · Tenant geprüft · 5 Scopes
+    += ANNAHME =============================================
+      +- Annahme · Template 1 von 1 ------------------------
+      | Template Bnk-Tier1-01 · Version 5
+      | Rolle    Rolle 1 · Gruppe GDAP-PIE-1
+      | Wirkung  Die Annahme gewährt dem Master diese Rollen im Member-Tenant <member>.
+      +-----------------------------------------------------
+```
+
+**Einrückung und Zähler.** Die Einrückung folgt der Ebene: Master 0, Member 1, je Template 2. Zähler stehen im Banner (`Member 2 von 5`) und je Template in den Zeilen (`Template 1 von 3`).
+
+**Hinweis vor der Anmeldung.** Vor jedem Browserfenster steht eine hervorgehobene Zeile (schwarz auf gelb): welcher Tenant, welche Kontoart (Master: Konto des Master-Tenants; Member: Konto des Members oder Master-Konto per Delegation; zweite Anmeldung: dasselbe Konto wie zuvor) und dass das Fenster hinter anderen Fenstern liegen kann. Das Skript gibt weiterhin kein Konto vor.
+
+**Snapshot vor der Annahme.** Ein Rahmen zeigt Template mit Version, je Rollenzuweisung die Rollen und die Gruppe, die Anwendungen und eine Zeile zur Wirkung: Die Annahme gewährt dem Master diese Rollen im Member-Tenant. Den Namen der Gruppe liefert `groupDisplayName` der Rollenzuweisung im Snapshot, sonst `group.displayName`; fehlt er, steht die Gruppen-ID, sonst `(unbekannt)`, nie eine leere Gruppe. Danach folgt die Rückfrage von `ShouldProcess`. Text und Menü der Rückfrage erzeugt der Host (`[J] Ja [A] Ja, alle ...`); das Skript enthält keinen eigenen Rückfragetext und ändert ihn nicht.
+
+**Restlaufzeit.** Nach jeder Rollenauflösung steht `Rolle '<Rolle>' (bereits aktiv|neu aktiviert|erneuert|Delegation): Restlaufzeit N min (begrenzt durch: Rolle|Token)`.
+
+**Zusammenfassung.** Eine Tabelle je Member (`Status`, `Created`, `Renewed`, `Current`, `Orphans`, `Terminated`, `TerminationSkipped`, `Abgelehnt`, `Dauer`; `Failed` rot, `Planned` gelb, `Ready` grün). `Abgelehnt` ist `TerminationDeclined`. Darunter steht je abgelehnter Beziehung `<Member>: nicht beendet (Antwort Nein): Beziehung <id> (policyId '...', Template ...)` und die Zeile `Anmeldungen: N (Master a, Member b)`. Die Schlusszeile nennt nur die Schritte, die tatsächlich liefen (`Abgleich`, `Requests`, `Annahme`, `Beenden`), und die Zahl der Member je Status, etwa `Phasen abgeschlossen: Abgleich, Requests, Annahme, Beenden. Ergebnis: 1 Ready.` Ohne `-ConfigurationPath` bleibt sie `Phase 1 abgeschlossen: ...`. Danach liefert das Skript dieselben Ergebnisobjekte wie zuvor, ergänzt um `TerminationDeclined` ([Ergebnis lesen](#ergebnis-lesen)).
+
+**Einzelheiten und `-Diagnostic`.** Wo eine kürzere Zeile eine ausführliche ersetzt, steht die ausführliche nur in der Logdatei, auf der Konsole nur mit `-Diagnostic` (gedämpft grau): die Lesezugriffe (`Governance-Lesezugriff ...: HTTP 200`, der erwartete `HTTP 403` vor der Aktivierung), die Rollen im Token, die Aktivierungsdauer, die Tabelle des Template-Plans, `Signed in as ...` und die lange Zeile zum Rückfall auf beta. Der Rückfall auf beta erscheint auf der Konsole einmal je Lauf als eine kurze Zeile (`Request über beta angelegt`).
+
+**Logdatei.** Klartext in UTF-8, ohne Farb-, Rahmen- und Symbolzeichen. Sie enthält dieselben Zeilen wie zuvor und die neuen. Ein Banner steht als `=== TITEL ===` (Schritt: `--- TITEL ---`), Zähler und Einrückung stehen nur auf der Konsole.
+
+## Ergebnis lesen
+
+| Status | Bedeutung | Nächster Schritt |
+| --- | --- | --- |
+| Invited | Einladung im Master bestätigt. Nur ohne `-ConfigurationPath`; Phase 2 lief nicht. | Lauf mit `-ConfigurationPath`. |
+| Ready | Mit `-ConfigurationPath`: alle verwalteten Templates sind hergestellt oder aktuell. Ohne: eine aktive Beziehung besteht, Anmeldung und Rolle sind bestätigt. | Keiner. |
+| Planned | Nur mit `-WhatIf`: hier würde das Skript schreiben. | Lauf ohne `-WhatIf`. |
+| Failed | Fehler bei genau diesem Member. Meldung in der Konsole und in `Message`. | Ursache beheben, Member erneut starten. |
+
+Zählwerte je Member: `Created` und `Renewed` (erst nach der Prüfung; sie zählen Beziehungen, nicht Rollen), `Current`, `Pending` (offene Requests), `Orphans`, `Empty`, `Terminated`, `TerminationFailed` (versuchte, aber fehlgeschlagene Beendigungen), `TerminationSkipped` (wegen fehlender Voraussetzung oder Selbstaussperrung nicht versucht) und `TerminationDeclined` (vom Operator abgelehnt, Antwort Nein). `Templates` und `TemplateCount` zeigen die ermittelten Templates. `RoleUsed` und `RoleActivated` nennen die verwendete Rolle und ob das Skript sie aktiviert oder erneuert hat (auch die Rolle zum Beenden). Bei einem Master-Konto, dessen Rolle aus dem Token kommt, steht in `RoleUsed` `<Rolle> (Delegation)` und `RoleActivated` ist `false` ([Anmeldung mit einem Master-Konto (GDAP)](#anmeldung-mit-einem-master-konto-gdap)).
+
+Ein erneuter Lauf ist gefahrlos, auch nach einem Abbruch: Es bleibt kein lokaler Zustand zurück. Hergestellte Templates sind Current und werden nicht erneut angefordert. Fehlgeschlagene Member lassen sich allein wiederholen: `-GovernedTenantFqdn` nennt nur diese Member.
+
+Die Konsole zeigt am Ende zusätzlich die farbige Zusammenfassung ([Konsolenausgabe](#konsolenausgabe)); sie liest die Ergebnisobjekte nur und ändert sie nicht.
+
+## Prüfen in Microsoft Graph
+
+Unabhängig vom Skript, im Master (Graph Explorer oder `Invoke-MgGraphRequest`):
+
+```text
+GET https://graph.microsoft.com/v1.0/directory/tenantGovernance/governanceRelationships?$filter=status eq 'active'
+GET https://graph.microsoft.com/v1.0/directory/tenantGovernance/governancePolicyTemplates?$select=id,displayName,version
+GET https://graph.microsoft.com/v1.0/directory/tenantGovernance/governanceInvitations
+```
+
+Erwartet: je verwaltetem Template eine aktive Beziehung, deren `policySnapshot.policyId` die Template-ID und deren `policySnapshot.version` die Version des Templates ist. Die Version ist in der Beziehung eine Zahl, im Template ein Text. Dafür braucht das Konto den Scope `TenantGovernance-Relationship.Read.All`.
+
+## Berechtigungen und API-Versionen
+
+Alle Berechtigungen sind delegiert. Es gibt keine App-Registrierung und kein Secret. Die Anwendung ist *Microsoft Graph Command Line Tools* (`14d82eec-204b-4c2f-b7e8-296a70dab67e`).
+
+| Tenant | Scopes, die das Token enthalten muss |
+| --- | --- |
+| Master | `TenantGovernance-Setting.Read.All`, `TenantGovernance-Invitation.Read.All`, `TenantGovernance-Relationship.Read.All`, `TenantGovernance-Request.ReadWrite.All`, `TenantGovernance-PolicyTemplate.Read.All`, `RoleEligibilitySchedule.Read.Directory`, `RoleAssignmentSchedule.ReadWrite.Directory`, `User.Read` |
+| Member | `TenantGovernance-Invitation.ReadWrite.All`, `TenantGovernance-Request.ReadWrite.All`, `RoleEligibilitySchedule.Read.Directory`, `RoleAssignmentSchedule.ReadWrite.Directory`, `User.Read` |
+| Member, **optional** | `TenantGovernance-Relationship.ReadWrite.All`: nur zum Beenden einer Beziehung. Fehlt der Scope im Token, schlägt die Anmeldung nicht fehl, und alles außer dem Beenden läuft. Liegen Kandidaten vor, erscheint vor jeder Frage eine WARNING (Tenant, Konto, Scope, Kandidaten); nichts wird gefragt oder beendet, die Kandidaten zählen als `TerminationSkipped`, der Member bleibt Ready. Weil das Skript mit `.default` anmeldet, gehört der Scope in dieselbe Einwilligung wie die übrigen Scopes des Members. |
+
+`RoleAssignmentSchedule.ReadWrite.Directory` beschreibt Entra als Lesen, Aktualisieren und Löschen aktiver Rollenzuweisungen. Das Skript nutzt es nur für die Prüfung der aktiven Rolle, für `selfActivate` und, nur mit `-RenewExpiringRole`, für `selfDeactivate`. Die PIM-Richtlinie einer Rolle liest das Skript nie; dafür gibt es keinen Scope.
+
+| Aufruf | Version | Tenant |
+| --- | --- | --- |
+| `GET /me` | v1.0 | Master, Member |
+| `GET .../roleAssignmentScheduleInstances/filterByCurrentUser(on='principal')` | v1.0 | Master, Member |
+| `GET .../roleEligibilityScheduleInstances/filterByCurrentUser(on='principal')` | v1.0 | Master, Member |
+| `POST /roleManagement/directory/roleAssignmentScheduleRequests` (selfActivate, selfDeactivate nur bei der Erneuerung mit `-RenewExpiringRole`) | v1.0 | Master, Member |
+| `GET /directory/tenantGovernance/settings` | v1.0 | Master |
+| `GET .../governanceRelationships`, `GET .../governancePolicyTemplates` | v1.0 | Master |
+| `GET`, `POST .../governanceInvitations` | v1.0 | Master (GET), Member (GET, POST) |
+| `GET .../governanceRequests` | v1.0 | Master, Member |
+| `POST .../governanceRequests` | v1.0, Rückfall beta | Master |
+| `PATCH .../governanceRequests/{id}` (accepted) | v1.0 | Member |
+| `PATCH .../governanceRelationships/{id}` (`{ "status": "terminated" }`, nur nach einem ausdrücklichen Ja) | v1.0, **kein** Rückfall auf beta | Member |
+
+Beta kommt nur beim Anlegen eines Requests vor und war in allen Läufen nötig: v1.0 antwortete jedes Mal mit `400 Invalid bind property name tenantGovernancePolicyTemplate`, der Rückfall auf beta war jedes Mal erfolgreich. Die Verwendung von beta in Produktivumgebungen unterstützt Microsoft nicht. Das Beenden einer Beziehung nutzt ausschließlich v1.0.
+
+Die vier PIM-Aufrufe (`/me`, beide `filterByCurrentUser` und `selfActivate`) entfallen bei einem Master-Konto im Member, wenn das Skript es am Token erkennt und die Rolle aus `wids` übernimmt. Sonst ist `/me` der erste Aufruf, den Graph mit HTTP 400 ablehnt ([Anmeldung mit einem Master-Konto (GDAP)](#anmeldung-mit-einem-master-konto-gdap)).
+
+**Transport.** Alle Graph-Aufrufe laufen über die AzureApiEngine (eine Funktion, `Invoke-Graph`). Sie hält mehrere Tenant-Tokens im selben Prozess und liefert nach der Rollenaktivierung per zweiter Anmeldung ein Token mit der Rolle. Mit Lennart abgestimmt (Daily 23.11.), die schriftliche Bestätigung steht aus.
+
+Wiederholt werden HTTP 429, `Group <id> does not exist`, HTTP 404 beim Lesen von Einladungen und Requests (Propagation) und einmalig HTTP 403 nach einer Rollenaktivierung (Wartezeit 4, 8, 16, danach 30 Sekunden, höchstens 7 Versuche). **HTTP 502, 503 und 504 werden nicht wiederholt**; `Retry-After` wird nicht ausgewertet.
+
+## Fehlersuche
+
+| Meldung (Auszug) | Ursache | Maßnahme |
+| --- | --- | --- |
+| `ScriptRequiresUnmatchedPSVersion` | In `powershell.exe` gestartet. | `pwsh` starten. |
+| Engine-Modul nicht gefunden oder Datei fehlt | Modulordner fehlt oder ist unvollständig. | Modul von Lennart nach `governanceRelationships\AzureApiEngine` legen oder `-EngineModulePath` angeben. `Unblock-File` ausführen. |
+| Modul „bereits geladen" oder Type-Data-Fehler | Zweiter Lauf im selben Terminal nach einem Modulwechsel. | Neues `pwsh` starten. |
+| `Sign-in did not complete for <tenant>` | Anmeldung abgebrochen oder Fenster verdeckt; auch bei „Access is blocked by the organization" (Cross-Tenant-Zugriff). | Konto des richtigen Tenants wählen; Fenster in den Vordergrund holen. |
+| Fehlender Scope | Atruvia hat die Einwilligung nicht für alle Scopes erteilt. | Meldung nennt Tenant, Konto und Scope; Atruvia ergänzt die Einwilligung. Das Skript fordert sie nicht an. |
+| Konto besitzt weder aktive noch aktivierbare Rolle | Das gewählte Konto hat keine der beiden Rollen im Tenant. | Richtiges Konto wählen oder Rolle zuweisen lassen. |
+| `Das Konto ist ein delegierter Administrator ohne Benutzerobjekt und hat die Rolle nicht im Token. ...` | Ein Master-Konto hat im Member kein Benutzerobjekt (PIM-Abfrage mit HTTP 400 abgelehnt) und trägt keine der beiden Rollen im Token. | [Anmeldung mit einem Master-Konto (GDAP)](#anmeldung-mit-einem-master-konto-gdap): Gruppenmitgliedschaft im Master, Rolle im Template, angenommene Beziehung, neu anmelden. |
+| `Das Tenant verlangt eine Aktivierungsdauer; -RoleActivationDurationMinutes angeben` | `selfActivate` ohne eigene Dauer (ohne `scheduleInfo`) lehnte der Tenant mit HTTP 400 wegen der Dauer ab (etwa `ExpirationRule`). Die Meldung nennt die Antwort des Tenants. Bei einer Erneuerung steht sie hinter `Rolle deaktiviert, Neuaktivierung fehlgeschlagen`. | `-RoleActivationDurationMinutes` angeben (kürzer als die Höchstdauer der PIM-Richtlinie, mehr als 15 Minuten) und den Lauf neu starten. Das Skript rät keine Dauer und sendet nicht erneut. |
+| PIM-Aktivierung abgelehnt (`ExpirationRule`) mit `-RoleActivationDurationMinutes` | Der Tenant lässt die vorgegebene Dauer nicht zu: Sie liegt über der Höchstdauer der PIM-Richtlinie, oder die Berechtigung (eligible) endet früher. Die Meldung nennt die Antwort des Tenants; der Tenant ist Failed. | Eine kürzere Dauer vorgeben oder `-RoleActivationDurationMinutes` weglassen, dann legt der Tenant sie fest. |
+| PIM-Aktivierung abgelehnt (`MfaRule`, `TicketingRule`, `JustificationRule`) | Die PIM-Richtlinie des Tenants stellt Bedingungen. | Mit MFA anmelden, Begründung oder Ticket angeben, oder die Rolle vorher im Portal aktivieren. |
+| `Die vorgegebene Aktivierungsdauer von N Minuten ... genügt nicht` | `-RoleActivationDurationMinutes` beträgt höchstens 15 Minuten; nach der zweiten Anmeldung blieben nie mindestens 15 Minuten. | Vorgabe erhöhen oder weglassen. Es wurde nichts aktiviert oder deaktiviert. |
+| `... ist aktiv und endet in N Minuten ... Das Skript deaktiviert eine aktive Rolle nur mit -RenewExpiringRole` | Die Rolle ist eine PIM-Aktivierung mit weniger als 15 Minuten Restlaufzeit, und `-RenewExpiringRole` fehlt. | Die Rolle im Entra Admin Center deaktivieren und das Skript erneut starten (es aktiviert sie dann selbst), oder das Skript mit `-RenewExpiringRole` starten. Es wurde nichts deaktiviert. |
+| `... ist aktiv, endet in N Minuten ..., und das Skript kann sie nicht erneuern` | Die Rolle endet in unter 15 Minuten, ist aber keine PIM-Aktivierung (`assignmentType` ist `Assigned` oder nicht erkennbar). | Ein Administrator verlängert die Zuweisung, oder die Rolle wird als berechtigt (eligible) vergeben. Es wurde nichts deaktiviert. |
+| `... wurde erst vor N Minuten aktiviert ... Bitte noch M Minuten warten` | Die Rolle endet in unter 15 Minuten, aber PIM erlaubt das Deaktivieren erst 5 Minuten nach dem Beginn der Aktivierung. | M Minuten warten, Lauf neu starten. Es wurde nichts deaktiviert. |
+| `Rolle deaktiviert, Neuaktivierung fehlgeschlagen` | Die Erneuerung (`-RenewExpiringRole`) deaktivierte die Rolle, die Neuaktivierung scheiterte (verlangte Dauer, Richtlinie, MFA, Genehmigung, abgelaufene Berechtigung). Die Rolle ist nicht mehr aktiv. | Ursache in der Meldung beheben; die Rolle im Entra Admin Center aktivieren oder den Lauf neu starten. |
+| Einladungen im Master deaktiviert | `canReceiveInvitations = false`. | Im Master aktivieren, erneut starten. |
+| „Restlaufzeit … nur N Minuten" | Nach Anmeldung und Rolle bleiben weniger als 15 Minuten, begrenzt durch Token oder Rolle (auch die vom Tenant festgelegte Aktivierungsdauer kann kurz sein). Eine bald ablaufende PIM-Aktivierung erneuert das Skript vorher nur mit `-RenewExpiringRole`. | Neuen Lauf starten. Betrifft es den Master, sind alle offenen Member betroffen. |
+| Member in mehreren Gruppen, in keiner Gruppe, oder keine Templates | Konfiguration oder Master unvollständig. | Konfiguration korrigieren; `New-GovernancePolicyTemplate.ps1 -TenantGroup <Präfix>` ausführen. |
+| Verwaiste oder leere Beziehungen gefunden, `Mit -Confirm:$false wird nicht nachgefragt, und nichts wird beendet` | `-Confirm:$false` oder eine nicht interaktive Sitzung: Das Skript fragt nie nach und beendet nichts. | Ohne `-Confirm:$false` in einer interaktiven Sitzung starten ([Beenden verwaister und leerer Beziehungen](#beenden-verwaister-und-leerer-beziehungen)). |
+| Meldungen zum Beenden (Scope, Rolle zum Beenden, Selbstaussperrung, `PATCH abgelehnt`) | Siehe die Tabelle im Abschnitt zum Beenden. | [Beenden verwaister und leerer Beziehungen](#beenden-verwaister-und-leerer-beziehungen) |
+| „… liegt bereits ein offener Request vor" | Ein früherer Lauf hat einen Request angelegt, der nicht angenommen wurde. | Request im Member annehmen, ablehnen oder ablaufen lassen, erneut starten. |
+| Schutzschalter (Circuit Breaker) geöffnet | Mehrere HTTP-Fehler hintereinander in diesem Tenant. | Ursache der vorherigen Fehler beheben, Member neu starten. |
+| Die Konsole zeigt weniger als die Logdatei (etwa keine `Governance-Lesezugriff`-Zeilen, keine Tabelle des Template-Plans, kein Fehlertext von v1.0) | Detailzeilen stehen nur in der Logdatei. | Mit `-LogPath` in die Logdatei schauen oder mit `-Diagnostic` starten ([Konsolenausgabe](#konsolenausgabe)). |
+| Statt der Symbole stehen `[OK]`, `[WARN]` und Kürzel, keine Farben | ASCII-Rückfall: umgeleitete Ausgabe, `NO_COLOR` gesetzt, `TERM=dumb` oder ein Host, der die Zeichen nicht sicher darstellt. | Gewollt. Für Symbole und Farben in einer echten Konsole starten, `NO_COLOR` entfernen. |
+| Symbole oder Rahmen erscheinen als Kästchen oder `?` | Die Schriftart des Terminals enthält die Zeichen nicht. | Andere Schriftart wählen (etwa Cascadia Mono) oder mit `NO_COLOR=1` den ASCII-Rückfall erzwingen. |
+
+## Grenzen
+
+- **Beenden gibt es nur nach einem ausdrücklichen Ja** und nur für Orphan und Empty mit `createdType = approvedByAdmin` ([Beenden verwaister und leerer Beziehungen](#beenden-verwaister-und-leerer-beziehungen)). Eine veraltete Beziehung (Stale) wird nie beendet, sondern nur über einen neuen Request erneuert; OtherGroup, `default` und `addOnTenant` werden nie beendet. Eine Beziehung kann nicht gelöscht werden: Der Master kann das Beenden nur anfordern, der Member beendet direkt (Skript: `PATCH status = terminated` im Member). Das Beenden löscht, was bei der Erstellung der Beziehung bereitgestellt wurde, und ist nicht umkehrbar. Es läuft nur nach fehlerfreiem Anlegen, Annehmen und Prüfen der Requests, mit `TenantGovernance-Relationship.ReadWrite.All` im Member und der Rolle Tenant Governance Relationship Administrator (ersatzweise Global Administrator; Tenant Governance Administrator genügt nicht).
+- Ein vorhandener offener Request (PendingRequest) wird weder ersetzt noch angenommen; sein Member ist Failed.
+- Das Anlegen der Requests bricht beim ersten Fehler ab. Bereits angelegte Requests werden noch angenommen und geprüft.
+- Eine Beziehung kann sich auf mehrere Templates mit derselben Rolle stützen. Wird die Rolle aus einem Template entfernt, bleibt der Zugriff bestehen, solange eine andere Beziehung ihn trägt.
+- Jede Anmeldung ist interaktiv. Ist der Administrator eines Members eine andere Person, muss sie die Anmeldung durchführen.
+- Ein Master-Konto, das sich per Delegation am Member anmeldet, hat dort kein Rollenende, das das Skript kennt: Es zählt nur das Token. Das Skript erkennt die Rolle nur, wenn die Master-Sitzung ihre ID ermittelt hat.
+- Nur mit `-ConfigurationPath` läuft Phase 2.
+- Es wird nichts auf die Festplatte geschrieben, außer der optionalen Logdatei.
+
+## Getestet und nicht getestet
+
+**Live getestet** (Lab: ein Master, ein Member, Gruppe Bank):
+
+- **Vollständiger Lauf von null** (zweimal): Member ohne Beziehung (Modus onboarding), beide Rollen nur berechtigt, daher 4 Anmeldungen. Einladung gesendet und im Master bestätigt, Template erkannt (Missing), Request angelegt, im selben Member-Fenster angenommen, Beziehung aktiv mit erwarteter `policyId` und Version, Ergebnis Ready, Created 1. Einmal mit neu angelegter, einmal mit wiederverwendeter Einladung.
+- Läufe mit bereits aktiven Rollen: 1 Anmeldung je Tenant.
+- Wiederholung: Current, kein neuer Request.
+- Verhalten von Microsoft (manuell im Portal und in Graph): mehrere Requests je Einladung, eine Beziehung je Template, Update in place mit gleicher Beziehungs-ID, Template löschen ändert die Beziehung nicht, `policySnapshot.version` ist vorhanden.
+- Abbruch der Anmeldung und Anmeldung mit einem gesperrten Konto stoppen sauber vor dem ersten Graph-Aufruf.
+- **Beenden verwaister Beziehungen** (ein Lauf des Benutzers, ein Member, zwei Orphans): Ein Master-Konto per Delegation mit **Global Administrator** aus `wids` (Rückfall mit WARNING) hat beide beendet. Getestet: die **getippte Bestätigung** (erste 8 Zeichen der Beziehungs-ID), `PATCH ... { "status": "terminated" }` auf **v1.0** mit einem **delegierten Global Administrator**, die **Prüfung im Master** (danach nicht mehr `active`) und die **Reihenfolge des Schutzes vor Selbstaussperrung** (die Beziehung mit der Rolle der Sitzung zuletzt). Ergebnis `Terminated = 2`, Ready. Statuscode und Propagationszeit wurden nicht gemessen.
+
+**Offline getestet** (Pester mit simulierten Tenants): alle Klassen des Abgleichs, Rollenwahl für Master und Member, zweite Anmeldung, falsches Konto, falscher Tenant, fehlende Scopes, `-WhatIf`, Fehler bei einem Member ohne Abbruch des Stapels, keine Tokens in Ausgabe, Log und Ergebnis. Die Aktivierung ohne eigene Dauer (kein `scheduleInfo`, Restlaufzeit aus dem Ende der entstehenden Zuweisung) und mit `-RoleActivationDurationMinutes` (`scheduleInfo` mit der Dauer), für Master, Member und den Global-Administrator-Rückfall; der Stopp mit `Das Tenant verlangt eine Aktivierungsdauer; -RoleActivationDurationMinutes angeben` bei HTTP 400 wegen der Dauer (ohne zweiten Versuch und ohne geratenen Wert); die Ablehnung einer vorgegebenen Dauer durch `ExpirationRule` mit der Antwort des Tenants; dass das Skript die PIM-Richtlinie nie liest. Die Erneuerung einer bald ablaufenden Rolle mit `-RenewExpiringRole` für Master, Member und den Global-Administrator-Rückfall (Erneuerung vor dem ersten Governance-Aufruf, zweite Anmeldung, Stopp ohne den Schalter mit dem Hinweis, im Portal zu deaktivieren, Stopp bei `Assigned`, bei weniger als 5 Minuten seit dem Beginn und bei unbekanntem `assignmentType`, fehlgeschlagenes `selfDeactivate`, von der ExpirationRule abgelehntes `selfActivate`, eine verlangte Dauer bei der Neuaktivierung, `-WhatIf`). Die Form der Graph-Antworten ist dabei nachgebildet. Ein Master-Konto im Member (Delegation): die Rolle aus `wids` für Tenant Governance Administrator und, mit WARNING und in der festen Reihenfolge, für Global Administrator, ohne `/me`, PIM-Aufruf, Aktivierung und zweite Anmeldung; die Restlaufzeit allein aus `exp` mit der 15-Minuten-Regel; `RoleUsed` mit `(Delegation)` und `RoleActivated` `false`; der Stopp mit der Meldung bei einer Rolle, die nicht im Token steht (mit dem Log der Rollen-IDs im Token); der Weg über die HTTP-400-Antwort, wenn das Token keinen `idp` trägt; ein Member-Konto mit Benutzerobjekt und jedes andere Konto (Gast eines dritten Tenants, Microsoft-Konto) unverändert über PIM, auch mit der Rolle schon im Token; die Rollen-IDs aus den Abfragen der Master-Sitzung (PIM-Zuweisungen, Snapshots der Beziehungen, Templates) und ihre Leerung je Lauf; `-WhatIf`; keine Tokens in Log und Ergebnis. Das Beenden verwaister und leerer Beziehungen: die Auswahl (Orphan und Empty mit `approvedByAdmin`; nie OtherGroup, `default`, `addOnTenant`; nichts ohne gelesene Template-Liste; auch eine Gruppe ohne Template), der Wortlaut der Rückfrage, Vorgabe Nein, die Zusatzzeile, `-WhatIf` (nur Auflistung), `-Confirm:$false` und eine nicht interaktive Sitzung (nichts gefragt, nichts beendet, WARNING), die Reihenfolge (Fragen erst nach Anmeldung, Request-Annahme und Prüfung; Beenden zuletzt), die Rolle zum Beenden über Delegation (Relationship Administrator ohne WARNING, auch wenn `wids` zusätzlich Global Administrator enthält; Global Administrator mit WARNING; unbekannte ID des Relationship Administrator mit eigener WARNING und Rückfall auf Global Administrator; Tenant Governance Administrator allein reicht nicht) und über PIM (Reihenfolge Relationship Administrator aktiv, berechtigt, Global Administrator aktiv, berechtigt; keine Aktivierung vor der ersten richtig getippten Bestätigung, auch nicht bei Nein; beide Rollen berechtigt mit genau einer weiteren Anmeldung in BEENDEN; dieselbe Rolle nur einmal; Ablauf der Rolle; fehlgeschlagene Aktivierung; deaktivierte, nicht wieder aktivierte Rolle als Failed; keine Rolle: eine Meldung und `TerminationSkipped`), leere Beziehungen (kein Request zur Erneuerung, Angebot und Beenden mit `leeres Template <Name>`; ein leeres Template ohne Beziehung bekommt weder Request noch Frage), die Prüfung nach dem Beenden anhand der Snapshots, `TerminationDeclined` mit der Spalte `Abgelehnt` und den Zeilen `nicht beendet`, `Hinweis` und der Zähler `Beenden n von m` je einmal, `creationDateTime` in UTC und Ortszeit oder `erstellt: nicht verfügbar`, die Schlusszeile mit den gelaufenen Phasen, der fehlende optionale Scope, ein abgelehnter PATCH (Status, `error.code`, `error.message`, kein beta), die Prüfung im Master mit Timeout, der Schutz vor Selbstaussperrung (Rollenwahl nach Snapshot, Reihenfolge, letzte Beziehung), die Zählwerte `Terminated`, `TerminationFailed`, `TerminationSkipped` und `TerminationDeclined`, Ready mit WARNING bei einer Gruppe ohne Template, die erneute Prüfung an frisch gelesenen Templates vor dem Beenden (Empty mit inzwischen gefüllten Rollen, Orphan mit jetzt vorhandenem Template, geänderte `policyId`, nicht mehr aktive Beziehung, Lesefehler, kein Template geliefert), eine gescheiterte zweite Anmeldung, die nur die Rolle zum Beenden betrifft (der Member läuft mit Phase 2 weiter), die Erkennung einer nicht interaktiven Sitzung (ohne Benutzeroberfläche, `-NonInteractive`, umgeleitete Eingabe der Konsole) und dass keine Tokens in Log, Meldung oder Ergebnis stehen. Die Konsolenausgabe (mit nachgebildeter Konsole, nicht in einem echten Terminal): Banner und Zuordnung der Symbole zu den Levels, der ASCII-Rückfall bei umgeleiteter Ausgabe, mit `NO_COLOR`, `TERM=dumb`, unbekanntem Host und nicht abbildender Kodierung, dass kein Farb- oder Rahmenzeichen in der Logdatei steht, der Rahmen mit den Gruppennamen des Snapshots (auch mit fehlendem Namen), die Zusammenfassung mit der Zeile `Anmeldungen`, der Hinweis vor jeder Anmeldung, die einmalige Zeile zum Rückfall auf beta, `aktiv (Version v)` ohne `Stale` nach einer Erneuerung, die Detailzeilen (nur Logdatei, mit `-Diagnostic` auch Konsole), dass keine Tokens in der Konsolenausgabe stehen und dass die Ergebnisobjekte unverändert bleiben.
+
+**Nicht getestet:**
+
+- Stale (Erneuerung einer bestehenden Beziehung nach einer Template-Änderung) im Skript.
+- Mehrere Templates und mehrere Member in einem Lauf.
+- Die Gruppen Inhouse (`Atr`) und Resource (`Rss`).
+- PendingRequest und Empty im echten Tenant. Orphan ist live erkannt und beendet worden (siehe oben).
+- Rückfall auf Global Administrator, Rollen aus einer Gruppenzuweisung (`GOV-PIE-*`), PIM-Richtlinien mit Genehmigung oder Ticket.
+- **`selfActivate` ohne `scheduleInfo` live.** Dass der Tenant einen Request ohne Dauer annimmt und welche Dauer er dann festlegt, ist nicht geprüft; die bisherigen Live-Läufe aktivierten mit einer Dauer (Standard 60 Minuten der Vorgängerversion). Die Dokumentation von Microsoft zeigt `scheduleInfo` im Beispiel für `selfActivate`. Auch der Wortlaut der Ablehnung ist offen: das Skript erkennt sie an HTTP 400 mit `ExpirationRule`, `scheduleInfo`, `expiration`, `duration` oder `Dauer` im Text; eine andere Ablehnung zeigt es mit der Antwort des Tenants, aber ohne den Hinweis auf `-RoleActivationDurationMinutes`.
+- Die Erneuerung einer Rolle live: `selfDeactivate` ohne `scheduleInfo`, das Verschwinden der aktiven Zuweisung und die Neuaktivierung unmittelbar danach, die 5-Minuten-Grenze von PIM (`ActiveDurationTooShort`), und dass `assignmentType = Activated` live genau die PIM-Aktivierungen kennzeichnet, auch bei gruppenbasierter Berechtigung. Die Dokumentation von Microsoft nennt nur `Assigned` oder `Activated` und für Aktivierungen die verknüpfte Berechtigung (`activatedUsing`); das Skript fragt `activatedUsing` nicht ab.
+- Conditional Access mit der Anmeldung über die Engine, Rolle ohne Enddatum, Tokenlaufzeit über 90 Minuten.
+- **Ein Master-Konto im Member live (GDAP).** Der Inhalt von `wids` und der Claim `idp` eines delegierten Tokens sowie der Lesezugriff auf die Tenant-Governance-API, die Einladung und die Annahme (`PATCH`) mit einem delegierten Global Administrator sind nicht einzeln geprüft. Im Live-Lauf zum Beenden trug das Token Global Administrator in `wids`, und das Skript hat ihn als Rolle zum Beenden verwendet. Einzelheiten stehen in [Anmeldung mit einem Master-Konto (GDAP)](#anmeldung-mit-einem-master-konto-gdap).
+- Ob `-Confirm:$false` und die Rückfrage in jeder Konsole wie erwartet arbeiten.
+- **Beenden: was live noch offen ist.** Tenant Governance Relationship Administrator aus einem Template (über Delegation in `wids`), ein Member-Konto, das die Rolle zum Beenden in PIM aktiviert, ob die Rollen im Member tatsächlich entfernt werden (die Prüfung danach rechnet nur mit Snapshots), leere Beziehungen (Empty) live, außerdem Statuscode der Antwort, Propagationszeit, `creationDateTime` und die zusätzliche Rollen-ID im delegierten Token. Live getestet ist das Beenden zweier Orphans mit einem delegierten Global Administrator (siehe oben). Einzelheiten stehen in [Beenden verwaister und leerer Beziehungen](#beenden-verwaister-und-leerer-beziehungen).
+- **Konsolenausgabe in echten Terminals.** Ob Symbole, Rahmen und Farben in Windows Terminal, in der Konsole von Windows, im Terminal von VS Code und unter ConPTY wie erwartet erscheinen, hängt von der Schriftart und vom Host ab und ist nur mit nachgebildeten Werten geprüft (die Erkennung `Get-ConsoleStyle`). Die Auswahl des Unicode-Modus beruht auf dem Hostnamen (`ConsoleHost`, `Visual Studio Code Host`) und, unter Linux und macOS, auf der Ausgabekodierung. Die Breite der Banner ist fest (60 Zeichen); in einem schmaleren Fenster bricht die Zeile um.
+- **Welches Feld des Snapshots den Gruppennamen trägt.** Das Skript nimmt `groupDisplayName` der Rollenzuweisung an (so liefert das Template im Master), sonst `group.displayName`, sonst die Gruppen-ID. Wie der Snapshot der Anfrage im Member den Namen live liefert, ist nicht geprüft.
+- **Rückfrage vor der Annahme.** Text und Menü von `ShouldProcess` erzeugt der Host; das Skript enthält keinen eigenen Rückfragetext. Zeigt der Host im Menü ein doppeltes `[A]`, bleibt es unverändert.
+
+## Offene Entscheidungen
+
+- Beta für das Anlegen der Requests: v1.0 lehnt den Schlüssel live ab. Reihenfolge und Dauer der Abhängigkeit mit Lennart klären.
+- Soll ein vorhandener offener Request mit passender Version angenommen werden, statt den Member als Failed zu melden?
+- Umgang mit leeren Templates: Die Beziehung bleibt ohne Rollen aktiv, bis der Operator das Beenden bestätigt (Rückfrage, Vorgabe Nein).
+- Soll `RoleAssignmentSchedule.ReadWrite.Directory` im Consent bleiben, oder aktivieren Operatoren die Rolle immer vorher im Portal?
+- Aktivierungsdauer: Atruvia nennt 2 Stunden. Das Skript sendet ohne `-RoleActivationDurationMinutes` keine Dauer und liest die PIM-Richtlinie nie; ob die Rolleneinstellungen der Tenants dann 2 Stunden ergeben, ist live zu prüfen.
+- Erneuerung einer Rolle: Das Skript prüft vor `selfDeactivate` weder die Berechtigung (eligible, Ende der Berechtigung) noch die PIM-Richtlinie. Scheitert die Neuaktivierung, ist die Rolle deaktiviert. Soll `-RenewExpiringRole` deshalb `-RoleActivationDurationMinutes` verlangen, falls ein Tenant ohne Dauer ablehnt?
+- Schriftliche Bestätigung für die Engine und für die Weiterverwendung des beta-Endpunkts.

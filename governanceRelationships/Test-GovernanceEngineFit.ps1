@@ -40,12 +40,6 @@
 .PARAMETER GovernedTenantFqdn
     Mandatory. One or more governed tenants (FQDN or tenant GUID).
 
-.PARAMETER GoverningLoginHint
-    Optional. UPN to preselect for the governing-tenant sign-in.
-
-.PARAMETER GovernedLoginHint
-    Optional. UPN to preselect for governed-tenant sign-ins.
-
 .PARAMETER ActivationRole
     The Entra role that is checked and, with -Activate, activated in every tenant. No fallback: the operator
     chooses the role (Acesa holds only Tenant Governance Administrator).
@@ -75,14 +69,12 @@
     $params = @{
         GoverningTenantFqdn = 'master001.onmicrosoft.com'
         GovernedTenantFqdn  = 'member001.onmicrosoft.com'
-        GoverningLoginHint  = 'governance.admin@master001.onmicrosoft.com'
-        GovernedLoginHint   = 'governance.admin@member001.onmicrosoft.com'
         ActivationRole      = 'Tenant Governance Administrator'
     }
     .\governanceRelationships\Test-GovernanceEngineFit.ps1 @params
 
-    Read-only run: two interactive sign-ins with explicit account selection, claims, consent, PIM state and the
-    Tenant Governance probe.
+    Read-only run: the operator chooses the account for each tenant; claims, consent, tenant identity, PIM state
+    and the Tenant Governance probe are checked before dependent requests continue.
 
 .EXAMPLE
     .\governanceRelationships\Test-GovernanceEngineFit.ps1 @params -Activate -WhatIf
@@ -110,10 +102,9 @@
     MSAL client with an empty cache, so MSAL cannot hand back the token issued before the activation. A
     -ForceRefresh parameter on Connect-AzureApiEngine would make this workaround unnecessary.
 
-    Live verified on 19 November 2026 with one governing and one governed lab tenant: pre-provisioned consent,
-    explicit login hints, MFA claims, two simultaneous tokens, PIM self-activation, stale-token detection,
-    refreshed wids and successful Tenant Governance calls. This remains a fit test; it does not create invitations
-    or perform Phase 2.
+    The earlier live fit run used explicit login hints while validating the then-current engine integration. The
+    runbook intentionally does not pass login hints now: the operator chooses the account, and the script verifies
+    the resulting token and required scopes before any Graph operation.
 #>
 
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
@@ -125,12 +116,6 @@ param(
     [Parameter(Mandatory)]
     [ValidateNotNullOrEmpty()]
     [string[]] $GovernedTenantFqdn,
-
-    [Parameter()]
-    [string] $GoverningLoginHint = '',
-
-    [Parameter()]
-    [string] $GovernedLoginHint = '',
 
     [Parameter()]
     [ValidateSet('Tenant Governance Administrator', 'Global Administrator')]
@@ -267,7 +252,7 @@ function Write-EvaluationAnswer {
     param()
 
     $questions = [ordered]@{
-        'account-selection' = 'Which account was selected for each tenant?'
+        'tenant-check'      = 'Did the selected account sign in to the expected tenant?'
         'parallel-requests' = 'Two tokens at the same time in one process?'
         'consent-scopes'    = 'Is the pre-provisioned consent sufficient (default scope)?'
         'mfa-claim'         = 'MFA claim in the sign-in token?'
@@ -407,11 +392,7 @@ function Resolve-TenantList {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string] $Governing,
-        [Parameter(Mandatory)][string[]] $Governed,
-
-        [Parameter()][string] $GoverningLoginHint = '',
-
-        [Parameter()][string] $GovernedLoginHint = ''
+        [Parameter(Mandatory)][string[]] $Governed
     )
 
     $fqdnPattern = '^(?=.{4,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$'
@@ -421,13 +402,11 @@ function Resolve-TenantList {
     $entries = @([pscustomobject]@{
         Fqdn      = $Governing.Trim()
         Kind      = 'governing'
-        LoginHint = $GoverningLoginHint
     }) + @(
         $Governed | ForEach-Object {
             [pscustomobject]@{
                 Fqdn      = $_.Trim()
                 Kind      = 'governed'
-                LoginHint = $GovernedLoginHint
             }
         }
     )
@@ -456,7 +435,7 @@ function Resolve-TenantList {
             Fqdn                = $identifier
             TenantId            = $tenantId
             Kind                = $entry.Kind
-            LoginHint             = [string] $entry.LoginHint
+            SignedInAccount     = ''
             Connected           = $false
             Claims               = $null
             ClaimsReady          = $false
@@ -539,8 +518,7 @@ function Connect-EngineTenant {
     param(
         [Parameter(Mandatory)][object] $Engine,
         [Parameter(Mandatory)][string] $TenantId,
-        [Parameter()][string] $ClientId = '',
-        [Parameter()][string] $LoginHint = ''
+        [Parameter()][string] $ClientId = ''
     )
 
     $parameters = @{
@@ -552,15 +530,18 @@ function Connect-EngineTenant {
         $parameters.ClientId = $ClientId
     }
 
-    if (-not [string]::IsNullOrWhiteSpace($LoginHint)) {
-        $parameters.LoginHint = $LoginHint
-    }
-
     $script:InteractiveSignIns++
     $connection = Connect-AzureApiEngine @parameters
 
+    if ($null -eq $connection -or [string]::IsNullOrWhiteSpace([string] $connection.EffectiveTenant)) {
+        throw "The interactive sign-in for tenant '$TenantId' ended without a token."
+    }
+
     if ([string] $connection.EffectiveTenant -ne $TenantId) {
-        throw "Signed in to tenant $($connection.EffectiveTenant); expected $TenantId."
+        throw (
+            "The selected account signed in to tenant $($connection.EffectiveTenant); expected $TenantId. " +
+            "Choose an account from tenant $TenantId and retry."
+        )
     }
 
     return $connection
@@ -592,7 +573,6 @@ function Get-EngineTokenClaim {
         [Parameter(Mandatory)][object] $Engine,
         [Parameter(Mandatory)][string] $TenantId,
         [Parameter()][string] $ClientId = '',
-        [Parameter()][string] $LoginHint = '',
         [Parameter()][switch] $NewSignIn
     )
 
@@ -608,24 +588,19 @@ function Get-EngineTokenClaim {
         $script:InteractiveSignIns++
     }
 
-    if ([string]::IsNullOrWhiteSpace($LoginHint)) {
-        $entry = $Engine.Msal.AcquireInteractiveAsync(
-            $TenantId,
-            $scopes,
-            $effectiveClientId,
-            $redirectUri,
-            [System.Threading.CancellationToken]::None
-        ).GetAwaiter().GetResult()
-    }
-    else {
-        $entry = $Engine.Msal.AcquireInteractiveAsync(
-            $TenantId,
-            $scopes,
-            $effectiveClientId,
-            $redirectUri,
-            $LoginHint,
-            [System.Threading.CancellationToken]::None
-        ).GetAwaiter().GetResult()
+    $entry = $Engine.Msal.AcquireInteractiveAsync(
+        $TenantId,
+        $scopes,
+        $effectiveClientId,
+        $redirectUri,
+        [System.Threading.CancellationToken]::None
+    ).GetAwaiter().GetResult()
+
+    if (
+        $null -eq $entry -or
+        [string]::IsNullOrWhiteSpace([string] $entry.Token)
+    ) {
+        throw "The interactive sign-in for tenant '$TenantId' ended without a token."
     }
 
     try {
@@ -872,25 +847,20 @@ function Test-TenantReadiness {
     $name = [string] $Tenant.Fqdn
     $tenantId = [string] $Tenant.TenantId
     $roleId = [string] $script:RoleTemplateIds[$RoleName]
-    $loginHint = [string] $Tenant.LoginHint
 
     Write-Information ('Tenant: {0} ({1}, {2})' -f $name, $tenantId, $Tenant.Kind)
-
-    if ([string]::IsNullOrWhiteSpace($loginHint)) {
-        Write-Information ('|- sign-in account       requested: browser/SSO selection (no LoginHint supplied)')
-    }
-    else {
-        Write-Information ('|- sign-in account       requested: {0}' -f $loginHint)
-    }
+    Write-Information '|- sign-in account       selected interactively by the operator'
 
     try {
-        $connection = Connect-EngineTenant `
-            -Engine $Engine `
-            -TenantId $tenantId `
-            -ClientId $ClientId `
-            -LoginHint $loginHint
+        $connectParameters = @{
+            Engine   = $Engine
+            TenantId = $tenantId
+            ClientId = $ClientId
+        }
+        $connection = Connect-EngineTenant @connectParameters
     }
     catch {
+        Write-Warning ("Sign-in did not complete for {0} ({1}): {2}" -f $name, $tenantId, $_.Exception.Message)
         Add-CheckResult -Tenant $name -Check 'connect' -Status fail -Detail $_.Exception.Message
         Write-TenantPreflightBlocked -Tenant $Tenant -Reason 'interactive sign-in failed'
         Add-DependentPreflightSkip -Tenant $name -Reason 'blocked: interactive sign-in failed' `
@@ -909,13 +879,15 @@ function Test-TenantReadiness {
         -Detail ('account {0}; token expires {1:u}' -f $connectedAccount, $connection.ExpiresAt)
 
     try {
-        $claims = Get-EngineTokenClaim `
-            -Engine $Engine `
-            -TenantId $tenantId `
-            -ClientId $ClientId `
-            -LoginHint $loginHint
+        $claimParameters = @{
+            Engine   = $Engine
+            TenantId = $tenantId
+            ClientId = $ClientId
+        }
+        $claims = Get-EngineTokenClaim @claimParameters
     }
     catch {
+        Write-Warning ("Sign-in did not complete for {0} ({1}): {2}" -f $name, $tenantId, $_.Exception.Message)
         Add-CheckResult -Tenant $name -Check 'token-claims' -Status fail -Detail $_.Exception.Message
         Write-TenantPreflightBlocked -Tenant $Tenant -Reason 'token claims could not be read'
         Add-DependentPreflightSkip -Tenant $name -Reason 'blocked: token claims could not be read' `
@@ -925,42 +897,51 @@ function Test-TenantReadiness {
 
     $Tenant.Claims = $claims
     $lifetime = [int] ($claims.Expires - $claims.IssuedAt).TotalMinutes
-    $account = if ($claims.Upn) { $claims.Upn } else { '(no upn claim)' }
+    $account = if ($claims.Upn) {
+        [string] $claims.Upn
+    }
+    else {
+        [string] (Get-Prop $connection 'Account')
+    }
     $tenantMatches = $claims.TenantId -eq $tenantId
+    $displayAccount = if ([string]::IsNullOrWhiteSpace($account)) {
+        '(account unavailable)'
+    }
+    else {
+        $account
+    }
+    $displayTenantId = if ([string]::IsNullOrWhiteSpace([string] $claims.TenantId)) {
+        '(tenant unavailable)'
+    }
+    else {
+        [string] $claims.TenantId
+    }
+    Write-Information "Signed in as $displayAccount in $displayTenantId."
     Add-CheckResult -Tenant $name -Check 'token-claims' -Status $(if ($tenantMatches) { 'pass' } else { 'fail' }) `
-        -Detail ('{0}; client {1}; lifetime {2} min; tid {3}' -f $account, $claims.AppId, $lifetime, $claims.TenantId)
+        -Detail ('{0}; client {1}; lifetime {2} min; tid {3}' -f $(if ($account) { $account } else { '(no account claim)' }), $claims.AppId, $lifetime, $claims.TenantId)
     $Tenant.ClaimsReady = $tenantMatches
 
     if (-not $tenantMatches) {
+        Add-CheckResult -Tenant $name -Check 'tenant-check' -Status fail `
+            -Detail ("signed in to '$($claims.TenantId)'; expected '$tenantId'")
         Write-TenantPreflightBlocked -Tenant $Tenant -Reason 'the access token belongs to another tenant'
         Add-DependentPreflightSkip -Tenant $name -Reason 'blocked: the access token has the wrong tenant ID' `
             -Checks @('consent-scopes', 'mfa-claim', 'pim-state', 'role-in-token', 'governance-api')
         return
     }
 
-    $accountMatchesHint = (
-        [string]::IsNullOrWhiteSpace($loginHint) -or
-        [string]::Equals($account, $loginHint, [System.StringComparison]::OrdinalIgnoreCase)
-    )
-
-    if ([string]::IsNullOrWhiteSpace($loginHint)) {
-        Add-CheckResult -Tenant $name -Check 'account-selection' -Status info `
-            -Detail ("selected by browser/SSO: $account; no LoginHint was supplied")
-    }
-    elseif ($accountMatchesHint) {
-        Add-CheckResult -Tenant $name -Check 'account-selection' -Status pass `
-            -Detail ("selected account matches LoginHint: $account")
-    }
-    else {
-        Add-CheckResult -Tenant $name -Check 'account-selection' -Status fail `
-            -Detail ("selected '$account'; expected LoginHint '$loginHint'")
-        Write-TenantPreflightBlocked -Tenant $Tenant `
-            -Reason "the selected account '$account' does not match '$loginHint'"
-        Add-DependentPreflightSkip -Tenant $name `
-            -Reason "blocked: wrong account was selected ($account)" `
+    if ([string]::IsNullOrWhiteSpace($account)) {
+        Add-CheckResult -Tenant $name -Check 'tenant-check' -Status fail `
+            -Detail "the token exposes no account identifier for tenant '$tenantId'"
+        Write-TenantPreflightBlocked -Tenant $Tenant -Reason 'the token exposes no account identifier'
+        Add-DependentPreflightSkip -Tenant $name -Reason 'blocked: no signed-in account identifier' `
             -Checks @('consent-scopes', 'mfa-claim', 'pim-state', 'role-in-token', 'governance-api')
         return
     }
+
+    $Tenant.SignedInAccount = $account
+    Add-CheckResult -Tenant $name -Check 'tenant-check' -Status pass `
+        -Detail ("signed in to expected tenant '$tenantId' as '$account'")
 
     $missing = @($script:RequiredScopes[[string] $Tenant.Kind] | Where-Object { $claims.Scopes -notcontains $_ })
     $Tenant.MissingScopes = $missing
@@ -1130,14 +1111,44 @@ function Invoke-TenantActivation {
     }
 
     try {
-        $silent = Get-EngineTokenClaim `
-            -Engine $Engine `
-            -TenantId $tenantId `
-            -ClientId $ClientId `
-            -LoginHint ([string] $Tenant.LoginHint)
+        $silentParameters = @{
+            Engine   = $Engine
+            TenantId = $tenantId
+            ClientId = $ClientId
+        }
+        $silent = Get-EngineTokenClaim @silentParameters
     }
     catch {
         Add-CheckResult -Tenant $name -Check 'token-silent' -Status fail -Detail $_.Exception.Message
+        return
+    }
+
+    $expectedAccount = [string] $Tenant.SignedInAccount
+
+    if (
+        [string]::IsNullOrWhiteSpace($expectedAccount) -and
+        $null -ne $Tenant.Claims
+    ) {
+        $expectedAccount = [string] $Tenant.Claims.Upn
+    }
+
+    $requiredScopes = @($script:RequiredScopes[[string] $Tenant.Kind])
+    $silentMissingScopes = @($requiredScopes | Where-Object { $silent.Scopes -notcontains $_ })
+
+    if (
+        $silent.TenantId -ne $tenantId -or
+        $silentMissingScopes.Count -gt 0 -or
+        [string]::IsNullOrWhiteSpace([string] $silent.Upn) -or
+        -not [string]::Equals(
+            [string] $silent.Upn,
+            $expectedAccount,
+            [System.StringComparison]::OrdinalIgnoreCase
+        )
+    ) {
+        Add-CheckResult -Tenant $name -Check 'token-silent' -Status fail -Detail (
+            "cached token identity is not the validated sign-in; tid '$($silent.TenantId)', " +
+            "account '$($silent.Upn)', missing scopes '$($silentMissingScopes -join ', ')'"
+        )
         return
     }
 
@@ -1151,15 +1162,51 @@ function Invoke-TenantActivation {
         Write-Information '|-> The token predates the role. Second interactive sign-in (new MSAL client) follows.'
 
         try {
-            $current = Get-EngineTokenClaim `
-                -Engine $Engine `
-                -TenantId $tenantId `
-                -ClientId $ClientId `
-                -LoginHint ([string] $Tenant.LoginHint) `
-                -NewSignIn
+            $freshParameters = @{
+                Engine    = $Engine
+                TenantId  = $tenantId
+                ClientId  = $ClientId
+                NewSignIn = $true
+            }
+            $current = Get-EngineTokenClaim @freshParameters
         }
         catch {
+            Write-Warning ("Sign-in did not complete for {0} ({1}): {2}" -f $name, $tenantId, $_.Exception.Message)
             Add-CheckResult -Tenant $name -Check 'token-fresh' -Status fail -Detail $_.Exception.Message
+            return
+        }
+
+        $freshMissingScopes = @($requiredScopes | Where-Object { $current.Scopes -notcontains $_ })
+        $freshDisplayAccount = if ([string]::IsNullOrWhiteSpace([string] $current.Upn)) {
+            '(account unavailable)'
+        }
+        else {
+            [string] $current.Upn
+        }
+        $freshDisplayTenantId = if ([string]::IsNullOrWhiteSpace([string] $current.TenantId)) {
+            '(tenant unavailable)'
+        }
+        else {
+            [string] $current.TenantId
+        }
+        Write-Information "Signed in as $freshDisplayAccount in $freshDisplayTenantId."
+        $freshIdentityValid = (
+            $current.TenantId -eq $tenantId -and
+            $freshMissingScopes.Count -eq 0 -and
+            -not [string]::IsNullOrWhiteSpace([string] $current.Upn) -and
+            [string]::Equals(
+                [string] $current.Upn,
+                $expectedAccount,
+                [System.StringComparison]::OrdinalIgnoreCase
+            )
+        )
+
+        if (-not $freshIdentityValid) {
+            Add-CheckResult -Tenant $name -Check 'token-fresh' -Status fail -Detail (
+                "renewed sign-in did not preserve the validated identity; expected account '$expectedAccount' " +
+                "in tenant '$tenantId', got account '$($current.Upn)' in tenant '$($current.TenantId)', " +
+                "missing scopes '$($freshMissingScopes -join ', ')'"
+            )
             return
         }
 
@@ -1400,11 +1447,11 @@ try {
     Write-Information ('PowerShell {0}, {1}, AzureApiEngine {2}' -f $PSVersionTable.PSVersion, [System.Runtime.InteropServices.RuntimeInformation]::FrameworkDescription, $moduleVersion)
     Write-Information ("Role to check: '{0}'. Activation {1}." -f $ActivationRole, $(if ($Activate) { 'enabled (-Activate)' } else { 'off (read-only)' }))
 
-    $tenants = @(Resolve-TenantList `
-        -Governing $GoverningTenantFqdn `
-        -Governed $GovernedTenantFqdn `
-        -GoverningLoginHint $GoverningLoginHint `
-        -GovernedLoginHint $GovernedLoginHint)
+    $tenantParameters = @{
+        Governing = $GoverningTenantFqdn
+        Governed  = $GovernedTenantFqdn
+    }
+    $tenants = @(Resolve-TenantList @tenantParameters)
 
     $engine = New-AzureApiEngine -RetryPolicyConfig (Get-EngineRetryPolicy) -DisableBatch -ValueFlattening Flatten -Concurrency 2
 

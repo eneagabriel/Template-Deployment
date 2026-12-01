@@ -7,6 +7,13 @@ Describe 'Governance engine preflight and activation' {
             -GoverningTenantFqdn '00000000-0000-0000-0000-000000000001' `
             -GovernedTenantFqdn '00000000-0000-0000-0000-000000000002'
 
+        if (-not (Get-Command -Name Connect-AzureApiEngine -ErrorAction SilentlyContinue)) {
+            function global:Connect-AzureApiEngine {
+                param([object] $Engine, [string] $TenantId, [string] $ClientId)
+                throw 'test stub'
+            }
+        }
+
         function Get-FitTestTenant {
             param(
                 [Parameter(Mandatory)][string] $Fqdn,
@@ -18,7 +25,7 @@ Describe 'Governance engine preflight and activation' {
                 Fqdn                  = $Fqdn
                 TenantId              = $TenantId
                 Kind                  = $Kind
-                LoginHint             = ''
+                SignedInAccount       = ''
                 Connected             = $false
                 Claims                = $null
                 ClaimsReady           = $false
@@ -463,26 +470,23 @@ Describe 'Governance engine preflight and activation' {
         ).Count | Should -Be 1
     }
 
-    It 'blocks a read when the selected account does not match LoginHint' {
+    It 'blocks every Graph read when the token tenant is wrong' {
         $tenant = Get-FitTestTenant `
             -Fqdn $script:MemberFqdn `
             -TenantId $script:MemberId `
             -Kind governed
-        $tenant.LoginHint = 'intended@member.example.com'
-        $script:ObservedLoginHint = ''
 
         Mock Connect-EngineTenant {
-            $script:ObservedLoginHint = $LoginHint
             return [pscustomobject]@{
-                Account         = 'other@member.example.com'
+                Account         = 'admin@governing.example.com'
                 EffectiveTenant = $TenantId
                 ExpiresAt       = [datetimeoffset]::UtcNow.AddHours(1)
             }
         }
         Mock Get-EngineTokenClaim {
             return Get-FitTestClaim `
-                -TenantId $script:MemberId `
-                -Upn 'other@member.example.com' `
+                -TenantId $script:GoverningId `
+                -Upn 'admin@governing.example.com' `
                 -Scopes $script:MemberScopes
         }
         Mock Get-PrincipalId
@@ -494,13 +498,12 @@ Describe 'Governance engine preflight and activation' {
             -Tenant $tenant `
             -RoleName 'Tenant Governance Administrator'
 
-        $script:ObservedLoginHint | Should -Be 'intended@member.example.com'
         $tenant.ActivationReady | Should -BeFalse
 
         @(
             $script:CheckResults | Where-Object {
                 $_.Tenant -eq $script:MemberFqdn -and
-                $_.Check -eq 'account-selection' -and
+                $_.Check -eq 'tenant-check' -and
                 $_.Status -eq 'fail'
             }
         ).Count | Should -Be 1
@@ -508,5 +511,154 @@ Describe 'Governance engine preflight and activation' {
         Should -Invoke Get-PrincipalId -Times 0 -Exactly
         Should -Invoke Get-PimRoleInstance -Times 0 -Exactly
         Should -Invoke Test-GovernanceApi -Times 0 -Exactly
+    }
+
+    It 'rejects the same resolved tenant on both sides' {
+        if (-not (Get-Command -Name Resolve-AzureTenantId -ErrorAction SilentlyContinue)) {
+            function global:Resolve-AzureTenantId {
+                param([string] $Tenant, [int] $TimeoutSeconds)
+                throw 'test stub'
+            }
+        }
+
+        Mock Resolve-AzureTenantId {
+            return $script:GoverningId
+        }
+
+        {
+            Resolve-TenantList `
+                -Governing $script:GoverningFqdn `
+                -Governed $script:MemberFqdn
+        } | Should -Throw '*listed more than once*'
+    }
+
+    It 'terminates when interactive sign-in returns no token' {
+        Mock Connect-AzureApiEngine {
+            return $null
+        }
+
+        {
+            Connect-EngineTenant `
+                -Engine ([object]::new()) `
+                -TenantId $script:MemberId
+        } | Should -Throw "*ended without a token*"
+    }
+
+    It 'blocks a renewed sign-in that uses a different account' {
+        $tenant = Get-FitTestTenant `
+            -Fqdn $script:MemberFqdn `
+            -TenantId $script:MemberId `
+            -Kind governed
+        $tenant.SignedInAccount = 'intended@member.example.com'
+        $tenant.Claims = Get-FitTestClaim `
+            -TenantId $script:MemberId `
+            -Upn $tenant.SignedInAccount `
+            -Scopes $script:MemberScopes
+        $tenant.ActiveRole = [pscustomobject]@{
+            RoleTemplateId   = $script:RoleTemplateId
+            DirectoryScopeId = '/'
+            StartUtc         = [datetime]::UtcNow.AddMinutes(-5)
+            EndUtc           = [datetime]::UtcNow.AddMinutes(55)
+        }
+
+        Mock Get-EngineTokenClaim {
+            $account = if ($NewSignIn) {
+                'other@member.example.com'
+            }
+            else {
+                'intended@member.example.com'
+            }
+            $wids = if ($NewSignIn) {
+                @($script:RoleTemplateId)
+            }
+            else {
+                @()
+            }
+
+            return Get-FitTestClaim `
+                -TenantId $script:MemberId `
+                -Upn $account `
+                -Scopes $script:MemberScopes `
+                -Wids $wids
+        }
+        Mock Test-GovernanceApi
+
+        Invoke-TenantActivation `
+            -Engine ([object]::new()) `
+            -Tenant $tenant `
+            -RoleName 'Tenant Governance Administrator'
+
+        @(
+            $script:CheckResults | Where-Object {
+                $_.Check -eq 'token-fresh' -and
+                $_.Status -eq 'fail' -and
+                $_.Detail -match 'different|preserve the validated identity'
+            }
+        ).Count | Should -Be 1
+        Should -Invoke Test-GovernanceApi -Times 0 -Exactly
+    }
+
+    It 'accepts a complete sign-in in the expected tenant' {
+        $tenant = Get-FitTestTenant `
+            -Fqdn $script:MemberFqdn `
+            -TenantId $script:MemberId `
+            -Kind governed
+
+        Mock Connect-EngineTenant {
+            return [pscustomobject]@{
+                Account         = 'admin@member.example.com'
+                EffectiveTenant = $TenantId
+                ExpiresAt       = [datetimeoffset]::UtcNow.AddHours(1)
+            }
+        }
+        Mock Get-EngineTokenClaim {
+            return Get-FitTestClaim `
+                -TenantId $script:MemberId `
+                -Upn 'admin@member.example.com' `
+                -Scopes $script:MemberScopes `
+                -Wids @($script:RoleTemplateId)
+        }
+        Mock Get-PrincipalId {
+            return [guid]::NewGuid().ToString()
+        }
+        Mock Get-PimRoleInstance {
+            if ($Kind -eq 'Active') {
+                return [pscustomobject]@{
+                    RoleTemplateId   = $script:RoleTemplateId
+                    DirectoryScopeId = '/'
+                    StartUtc         = [datetime]::UtcNow.AddDays(-1)
+                    EndUtc           = [datetime]::UtcNow.AddMinutes(30)
+                }
+            }
+
+            return $null
+        }
+        Mock Test-GovernanceApi {
+            return [pscustomobject]@{
+                Success    = $true
+                StatusCode = 200
+                Error      = ''
+                RequestId  = 'request-id'
+                Items      = @()
+            }
+        }
+
+        Test-TenantReadiness `
+            -Engine ([object]::new()) `
+            -Tenant $tenant `
+            -RoleName 'Tenant Governance Administrator'
+
+        $tenant.SignedInAccount | Should -Be 'admin@member.example.com'
+        $tenant.PreflightReady | Should -BeTrue
+        $tenant.ActivationReady | Should -BeTrue
+
+        @(
+            $script:CheckResults | Where-Object {
+                $_.Tenant -eq $script:MemberFqdn -and
+                $_.Check -eq 'tenant-check' -and
+                $_.Status -eq 'pass'
+            }
+        ).Count | Should -Be 1
+        Should -Invoke Test-GovernanceApi -Times 1 -Exactly
     }
 }

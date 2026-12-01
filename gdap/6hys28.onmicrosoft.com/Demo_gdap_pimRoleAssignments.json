@@ -1,0 +1,72 @@
+[
+  {
+    "roleName": "Power Platform Administrator",
+    "roleTemplateId": "11648597-926c-4cf3-9c36-bcebb0ba8dcc",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIE-PowerPlatformAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-PowerPlatformAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-PowerPlatformAdministrator-Eligble",
+    "eamTierLevelName": "ManagementPlane",
+    "eamTierLevelTagValue": "1",
+    "entraOpsCategories": [
+      "collaboration"
+    ],
+    "primaryGovernanceCategory": "collaboration",
+    "restrictedAdminUnitDisplayName": "T0-GDAP-IAM-SecurityGroups"
+  },
+  {
+    "roleName": "Global Administrator",
+    "roleTemplateId": "62e90394-69f5-4237-9190-012177145e10",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIE-GlobalAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-GlobalAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-GlobalAdministrator-Eligble",
+    "eamTierLevelName": "ControlPlane",
+    "eamTierLevelTagValue": "0",
+    "entraOpsCategories": [
+      "global"
+    ],
+    "primaryGovernanceCategory": "global",
+    "restrictedAdminUnitDisplayName": "T0-GDAP-IAM-SecurityGroups"
+  },
+  {
+    "roleName": "Sharepoint Administrator",
+    "roleTemplateId": "f28a1f50-f6e7-4571-818b-6a12f2af6b6c",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIE-SharepointAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-SharepointAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-SharepointAdministrator-Eligble",
+    "eamTierLevelName": "ManagementPlane",
+    "eamTierLevelTagValue": "1",
+    "entraOpsCategories": [
+      "collaboration"
+    ],
+    "primaryGovernanceCategory": "collaboration",
+    "restrictedAdminUnitDisplayName": "T0-GDAP-IAM-SecurityGroups"
+  },
+  {
+    "roleName": "Cloud Application Administrator",
+    "roleTemplateId": "158c047a-c907-4556-b7ef-446551a6b5f7",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIE-CloudApplicationAdministrator",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-CloudApplicationAdministrator-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-CloudApplicationAdministrator-Eligble",
+    "eamTierLevelName": "ControlPlane",
+    "eamTierLevelTagValue": "0",
+    "entraOpsCategories": [
+      "identity"
+    ],
+    "primaryGovernanceCategory": "identity",
+    "restrictedAdminUnitDisplayName": "T0-GDAP-IAM-SecurityGroups"
+  },
+  {
+    "roleName": "Directory Readers",
+    "roleTemplateId": "88d8e3e3-8f55-4a1e-953a-9b9898b8876b",
+    "roleAssignableSecurityGroupName": "GDAP-Bnk-PIE-Directory Readers",
+    "activeAssignmentSecurityGroupName": "GDAP-Bnk-IAM-DirectoryReaders-Active",
+    "eligibleAssignmentSecurityGroupName": "GDAP-Bnk-IAM-DirectoryReaders-Eligble",
+    "eamTierLevelName": "ManagementPlane",
+    "eamTierLevelTagValue": "1",
+    "entraOpsCategories": [
+      "readOnly"
+    ],
+    "primaryGovernanceCategory": "readOnly",
+    "restrictedAdminUnitDisplayName": "T0-GDAP-IAM-SecurityGroups"
+  }
+]

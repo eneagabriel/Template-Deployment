@@ -1,0 +1,36 @@
+{
+  "@context": "https://graph.microsoft.com/beta/$metadata#directory/tenantGovernance/governancePolicyTemplates/$entity",
+  "id": "853c4f42-aa6f-4c20-ab3f-b96696ab2240",
+  "displayName": "Bnk-Tier0-01",
+  "description": "",
+  "createdDateTime": "2026-11-25T15:17:50.3326772Z",
+  "lastModifiedDateTime": "2026-11-25T15:28:54.6439299Z",
+  "version": "3",
+  "multiTenantApplicationsToProvision": [],
+  "delegatedAdministrationRoleAssignments": [
+    {
+      "groupDisplayName": "GDAP-Bnk-PIE-GlobalAdministrator",
+      "roleTemplates": [
+        {
+          "id": "62e90394-69f5-4237-9190-012177145e10",
+          "name": "Global Administrator"
+        }
+      ],
+      "group": {
+        "id": "2ff4fded-a1db-4219-97e0-e2743bf696b7"
+      }
+    },
+    {
+      "groupDisplayName": "GDAP-Bnk-PIE-CloudApplicationAdministrator",
+      "roleTemplates": [
+        {
+          "id": "158c047a-c907-4556-b7ef-446551a6b5f7",
+          "name": "Cloud Application Administrator"
+        }
+      ],
+      "group": {
+        "id": "3a4a9a35-4716-45d8-b681-7840015f07a9"
+      }
+    }
+  ]
+}
