@@ -18,9 +18,10 @@
     verwalteten Templates der Tenant-Gruppe des Members (Schritt 7), gleicht sie mit den aktiven Beziehungen und den
     offenen Requests des Members ab (Missing, Stale, Current, PendingRequest), legt für fehlende und veraltete Templates
     je einen Request im Master an, nimmt ihn im Member an und prüft im Master, dass die Beziehung aktiv ist (Schritt 9).
-    Verwaiste (Orphan) und leere (Empty) Beziehungen bietet das Skript zum Beenden an: Es fragt je Beziehung nach (Vorgabe
-    Nein) und beendet nur nach einem ausdrücklichen Ja, und zwar zuletzt, nachdem alle Requests angelegt, angenommen und
-    geprüft sind (siehe "Beenden verwaister und leerer Beziehungen"). Ohne -ConfigurationPath entfällt Phase 2, und es
+    Verwaiste (Orphan) und leere (Empty) Beziehungen meldet der Abgleich ohne Rückfrage. Erst in der Phase BEENDEN,
+    nachdem Requests angelegt, angenommen und geprüft sind, liest das Skript aktive Beziehungen erneut, klassifiziert
+    sie und fragt je Kandidat einzeln nach einer getippten Bestätigung (erste 8 Zeichen der Beziehungs-ID). Nur danach
+    wird beendet (siehe "Beenden verwaister und leerer Beziehungen"). Ohne -ConfigurationPath entfällt Phase 2, und es
     läuft nur Phase 1.
 
     Das Skript ist der einzige Produktiveinstieg: ein Skript, ein Terminal, eine Engine. Anmeldung und alle
@@ -65,12 +66,10 @@
          (verwaltet, andere Gruppen ignoriert, nicht verwaltete Namen mit dem Präfix, default übersprungen), die Konsole
          mit -Diagnostic ebenfalls. Hat die Gruppe keine verwalteten Templates, ist der
          Member Failed (zuerst New-GovernancePolicyTemplate.ps1 ausführen). Eine Ausnahme ist ein Member im Modus
-         reconciliation (er hat aktive Beziehungen): Er meldet sich an, wenn ein Beenden bestätigt wird; sonst ist er mit
-         derselben Meldung Failed. Ein Member mit Fehler meldet sich nie
+         reconciliation (er hat aktive Beziehungen): Er meldet sich trotzdem an; erst nach der Request-Prüfung wird
+         gefragt, ob verwaiste oder leere Beziehungen beendet werden sollen. Ein Member mit Fehler meldet sich nie
          an. Der Schritt liest nur, auch unter -WhatIf, und gilt für beide Modi.
-      8. Je Member nacheinander: Restlaufzeit des Master-Tokens prüfen (mindestens 15 Minuten), verwaiste und leere
-         Beziehungen im Master suchen und je Beziehung nachfragen, ob sie beendet wird (nur lesend, noch vor der Anmeldung
-         am Member), am Member anmelden,
+      8. Je Member nacheinander: Restlaufzeit des Master-Tokens prüfen (mindestens 15 Minuten), am Member anmelden,
          Rolle bereitstellen, Restlaufzeit des Member-Tokens prüfen, Einladung (eine gültige vorhandene
          wiederverwenden, sonst senden) und Bestätigung im Master über Graph (Backoff für die Propagation). Die
          Member-Sitzung bleibt bis zum Ende oder Fehlschlag dieses Members offen. Ein Fehler bei einem Member,
@@ -84,7 +83,8 @@
             PendingRequest (für das Template liegt schon ein offener Request vor; es wird kein weiterer angelegt und
             der offene nicht angenommen). Orphan (Beziehung ohne Template im Master) und Empty (Beziehung, deren
             Template jetzt weder Rollenzuweisungen noch Anwendungen hat) erscheinen als WARNING auf der Konsole und in
-            der Logdatei, mit dem Ausgang der Rückfrage zum Beenden (Schritt 8; nichts davon wird erneuert);
+            der Logdatei; hier wird nichts gefragt und nichts beendet. Ein leeres Template wird nicht erneuert, sondern
+            erst in BEENDEN angeboten;
             OtherGroup (Template einer anderen Gruppe) erscheint ohne Warnung und wird nie beendet.
          c. Unter -WhatIf endet der Ablauf hier und nennt, was gesendet würde.
          d. Der Master legt je Missing oder Stale Template einen Request an (POST governanceRequests, v1.0, mit
@@ -99,40 +99,59 @@
             die Rückfrage.
          f. Der Master liest die Beziehungen (Backoff 2, 4, 8, 16, danach 30 Sekunden, Zeitlimit -TimeoutMinutes), bis
             zu jedem angenommenen Request eine aktive Beziehung mit der erwarteten policyId und Version besteht.
-         g. Zuletzt, nur nach einem ausdrücklichen Ja und nur wenn a bis f ohne Problem endeten: Das Skript liest die
-            Templates und Beziehungen im Master noch einmal (eine Beziehung, die nicht mehr derselbe Fall ist, wird nicht
-            beendet), der Member beendet jede bestätigte Beziehung (PATCH status terminated, v1.0), und der Master
-            prüft mit Backoff, dass sie nicht mehr aktiv ist.
+         g. Zuletzt folgt BEENDEN: Nur nach fehlerfreier Request-Erstellung, Annahme und Prüfung liest das Skript aktive
+            Beziehungen im Master erneut und klassifiziert Orphan und Empty. Es prüft Scope und Rolle vor jeder Frage,
+            fragt einzeln durch Eingabe der ersten 8 Zeichen der Beziehungs-ID und beendet jede bestätigte Beziehung
+            einzeln (PATCH status terminated, v1.0); der Master prüft mit Backoff, dass sie nicht mehr aktiv ist.
          Ready ist der Member nur, wenn alles gelang; sonst Failed mit den Problemen in der Meldung.
 
-    Beenden verwaister und leerer Beziehungen: Ein Lauf macht alles: suchen, nachfragen, Requests anlegen, annehmen,
-    prüfen und zuletzt beenden (nur mit -ConfigurationPath, weil nur dann die Templates des Masters bekannt sind).
+    Beenden verwaister und leerer Beziehungen: Ein Lauf entdeckt früh und fragt zuletzt: suchen und melden, Requests
+    anlegen, annehmen, prüfen und erst dann einzeln nachfragen und beenden (nur mit -ConfigurationPath, weil nur dann
+    die Templates des Masters bekannt sind).
       - Angeboten werden aktive Beziehungen mit createdType approvedByAdmin, die Orphan (policyId passt zu keinem
         Template des Masters, in keiner Gruppe) oder Empty sind (das verwaltete Template hat weder Rollenzuweisungen noch
         Anwendungen). Nie angeboten werden OtherGroup, das Template default, addOnTenant und jede andere Beziehung. Das
         Skript prüft auch Gruppen ohne verwaltete Templates. Hat der Master keine Template-Liste geliefert (Lesefehler
         oder gar kein Template), wird nichts angeboten: Eine leere Liste nach einem Fehler macht nie jede Beziehung zu
         einer verwaisten.
-      - Die Rückfrage je Beziehung kommt, wenn die verwaisten Beziehungen gemeldet werden, vor jedem Request und vor der
-        Anmeldung am Member: "Es wurde festgestellt, dass die Beziehung (ID: <id>) mit dem Tenant <FQDN> (Tenant-ID:
-        <tenantId>) kein zugehöriges Template hat. Möchten Sie sie beenden?" (bei Empty: "... ein leeres Template
-        (<Name>) hat. Möchten Sie sie beenden?"), dazu policyId, Version und Rollennamen des Snapshots. Die Vorgabe ist
-        Nein. Bliebe danach im Member keine aktive Beziehung außer default, steht eine zusätzliche Zeile darunter (die
-        neu geplanten Beziehungen zählen mit). Die Antworten werden jetzt gesammelt und erst später ausgeführt.
+      - Discovery meldet Orphan und Empty ohne Frage. In der Phase BEENDEN, nach Anmeldung am Member und nach fehlerfreier
+        Request-Erstellung, Annahme und Prüfung, liest das Skript aktive Beziehungen des Members frisch im Master und
+        klassifiziert sie erneut. Eine in diesem Lauf erneuerte oder neu angelegte Beziehung wird nie angeboten. Ein
+        leeres Template wird nicht als Request erneuert, sondern seine Beziehung wird zum Beenden angeboten ("leeres
+        Template <Name>"). Ein leeres Template ohne Beziehung bekommt weder einen Request noch eine Frage.
+      - Vor jeder Frage prüft das Skript den optionalen Scope TenantGovernance-Relationship.ReadWrite.All und die
+        Beendigungsrolle. Fehlt etwas, erscheint genau eine Meldung mit Tenant, Konto, fehlender Voraussetzung und der
+        Kandidatenliste; es wird nichts gefragt. Der Member bleibt Ready, und TerminationSkipped zählt die Kandidaten.
+      - Die Frage erscheint einzeln je Beziehung, nie als "Ja zu allen". Sie zeigt ID, Member-FQDN und Tenant-ID,
+        Grund mit fehlender Template-ID oder Namen des leeren Templates, policyId, Version, Erstellungsdatum
+        (creationDateTime der Beziehung in UTC und Ortszeit; fehlt das Feld, "erstellt: nicht verfügbar"),
+        Snapshot-Rollen und Anwendungen, Folge der Beendigung, Rollenabdeckung und gegebenenfalls den Hinweis, dass
+        die letzte aktive Beziehung außer default betroffen ist. Der Zähler "Beenden n von m" steht je Zeile einmal. Zum
+        Bestätigen muss der Operator die ersten 8 Zeichen der Beziehungs-ID eingeben; alles andere einschließlich
+        Leerzeile bedeutet Nein. Nach jeder Ja-Antwort erfolgt die Beendigung sofort, außer eine Beziehung trägt die
+        Delegationsrolle der Sitzung; diese wird zuletzt beendet.
       - Unter -WhatIf werden nur die Fragen aufgelistet. Mit -Confirm:$false oder in einer nicht interaktiven Sitzung
         fragt das Skript nichts, beendet nichts und meldet in einer WARNING, dass verwaiste Beziehungen gefunden wurden.
         Ohne ausdrückliches Ja wird nie etwas beendet; -Confirm:$false bedeutet hier nicht "ja".
       - Rolle zum Beenden (nur im Member, nur wenn ein Beenden bestätigt wurde): 'Tenant Governance Relationship
-        Administrator', ersatzweise 'Global Administrator' (mit WARNING); 'Tenant Governance Administrator' genügt
-        nicht. Hauptweg: Ein Master-Konto meldet sich per Delegation (GDAP) am Member an und trägt die Rolle im Claim
-        wids, weil das Template der Beziehung sie gewährt (der bestehende Weg über idp, wids und ohne PIM bleibt
-        unverändert; es gibt keine PIM-Abfrage, keine Aktivierung und keine zweite Anmeldung für die Rolle). Fehlen
-        beide Rollen im Token, werden alle Beziehungen nicht beendet (eine Meldung nennt Konto, Tenant und beide
-        Rollen); Phase 2 bleibt davon unberührt. Ein Member-Konto mit Benutzerobjekt nimmt den Weg über PIM in derselben
-        Reihenfolge (Relationship Administrator aktiv, berechtigt; Global Administrator aktiv, berechtigt) und
-        aktiviert die Rolle zusammen mit der Rolle des Members, danach genau eine zweite Anmeldung für beide.
-        Trägt das gehaltene Token die Rolle des Members schon und braucht nur die Rolle zum Beenden ein neues Token,
-        und scheitert die zweite Anmeldung, bleibt das gehaltene Token: Phase 2 läuft, nur das Beenden entfällt.
+        Administrator', ersatzweise 'Global Administrator' (mit WARNING, einmal je Rolle und Tenant); 'Tenant Governance
+        Administrator' genügt nicht. Hauptweg: Ein Master-Konto meldet sich per Delegation (GDAP) am Member an und trägt
+        die Rolle im Claim wids, weil das Template der Beziehung sie gewährt (der bestehende Weg über idp, wids und ohne
+        PIM bleibt unverändert; es gibt keine PIM-Abfrage, keine Aktivierung und keine zweite Anmeldung für die Rolle).
+        Steht 'Tenant Governance Relationship Administrator' in wids, gilt sie ohne WARNING, auch wenn wids zusätzlich
+        'Global Administrator' enthält. Die Rollen-ID kommt aus den Abfragen der Master-Sitzung (Anzeigename -> ID);
+        kennt die Master-Sitzung sie nicht, meldet das Skript das in einer WARNING und greift auf 'Global Administrator'
+        zurück. Fehlen beide Rollen im Token, werden alle Beziehungen nicht beendet (eine Meldung nennt Konto, Tenant und
+        beide Rollen); Phase 2 bleibt davon unberührt. Ein Member-Konto mit Benutzerobjekt nimmt den Weg über PIM in
+        derselben Reihenfolge (Relationship Administrator aktiv, berechtigt; Global Administrator aktiv, berechtigt, mit
+        WARNING). Vor den Fragen liest es dafür nur PIM; aktiviert, erneuert oder neu angemeldet wird erst nach der
+        ersten richtig getippten Bestätigung, und zwar mit genau einer weiteren Anmeldung, deren Token die Rolle des
+        Members und die Rolle zum Beenden trägt. Die Rolle des Members ist dann schon aktiv, weil Requests und Annahme
+        sie vorher brauchen; waren beide Rollen nur berechtigt, meldet sich der Member deshalb insgesamt zweimal neu an.
+        Dauer und Erneuerung folgen denselben Regeln wie bei der Rolle des Members (-RoleActivationDurationMinutes,
+        -RenewExpiringRole). Scheitert die Neuaktivierung nach einem Deaktivieren, ist der Member Failed ("Rolle
+        deaktiviert, Neuaktivierung fehlgeschlagen"), und es wird nichts mehr gefragt oder beendet. Lässt sich die Rolle
+        nicht bereitstellen, entfallen alle Beendigungen mit genau einer Meldung (TerminationSkipped).
       - Schutz vor Selbstaussperrung (Weg über Delegation): Die Rolle kommt aus einer Beziehung. Vor jedem Beenden
         prüft das Skript an den Snapshots der verbleibenden aktiven Beziehungen (auch der in diesem Lauf erneuerten),
         ob sie jede Rolle des Kontos noch gewähren. Täte das keine, wird diese Beziehung nicht beendet und der Grund
@@ -146,10 +165,17 @@
         Graph ab, stehen HTTP-Status, error.code und error.message im Log, es gibt keinen Rückfall auf beta, und diese
         Beendigung gilt als fehlgeschlagen. Der Scope TenantGovernance-Relationship.ReadWrite.All ist im Member optional
         (nur das Beenden braucht ihn); fehlt er, stoppt nur das Beenden mit einer Meldung (Tenant, Konto, Scope).
-      - Ergebnis: Terminated und TerminationFailed zählen die beendeten und die bestätigten, aber nicht beendeten
-        Beziehungen. Ein gescheitertes Beenden macht den Member Failed (die Beziehungs-IDs stehen in der Meldung);
-        angelegte und angenommene Requests bleiben. Hat die Tenant-Gruppe keine Templates und gelang jedes Beenden, ist
-        der Member Ready, mit einer WARNING, dass die Gruppe keine Templates hat.
+      - Ergebnis: Terminated zählt beendete Beziehungen, TerminationFailed fehlgeschlagene PATCH- oder Prüfversuche,
+        TerminationSkipped Beziehungen, die wegen fehlender Voraussetzung oder Selbstaussperrung nicht versucht wurden,
+        und TerminationDeclined Beziehungen, die der Operator nicht bestätigt hat (Antwort Nein). Eine abgelehnte
+        Beziehung lässt den Member Ready; die Zusammenfassung nennt sie als "nicht beendet".
+        Ein fehlgeschlagener Beendigungsversuch macht den Member Failed (die IDs stehen in der Meldung); angelegte und
+        angenommene Requests bleiben. Eine fehlende Voraussetzung ist kein Fehlschlag. Hat die Tenant-Gruppe keine
+        Templates und gelang das Beenden, ist der Member Ready mit WARNING, dass die Gruppe keine Templates hat.
+      - Prüfung nach dem Beenden: Nach der letzten Beendigung liest das Skript die aktiven Beziehungen des Members im
+        Master erneut und nennt je beendeter Beziehung "Rollen, die weiterhin über aktive Beziehungen gewährt werden:
+        <Liste>" und "Rollen, die entfallen sind: <Liste>". Die Prüfung beruht allein auf den Snapshots der
+        verbleibenden aktiven Beziehungen, nicht auf den Rollenzuweisungen im Member; die Logzeile sagt das.
 
     Rolle je Tenant (Master und Member gleich, feste Reihenfolge, keine Rollenauswahl durch den Aufrufer):
       a. 'Tenant Governance Administrator' aktiv: verwenden.
@@ -237,8 +263,11 @@
         dem Master diese Rollen im Member-Tenant gewährt. Danach folgt die Rückfrage (ShouldProcess); ihren Text und ihr
         Menü erzeugt der Host, das Skript ändert sie nicht.
       - Restlaufzeit: Nach jeder Rollenauflösung steht "Restlaufzeit N min (begrenzt durch: Rolle|Token)".
-      - Zusammenfassung: eine farbige Tabelle je Member (Status, Created, Renewed, Current, Orphans, Terminated, Dauer) und
-        die Zeile "Anmeldungen: N (Master a, Member b)". Das Skript liefert danach dieselben Ergebnisobjekte wie zuvor.
+      - Zusammenfassung: eine farbige Tabelle je Member (Status, Created, Renewed, Current, Orphans, Terminated,
+        TerminationSkipped, Abgelehnt, Dauer), je abgelehnter Beziehung eine Zeile "<Member>: nicht beendet (Antwort
+        Nein): <Beziehung>" und die Zeile "Anmeldungen: N (Master a, Member b)". Davor nennt die Schlusszeile "Phasen
+        abgeschlossen: <Schritte>. Ergebnis: <Anzahl je Status>." nur die Schritte, die tatsächlich liefen (Abgleich,
+        Requests, Annahme, Beenden). Das Skript liefert danach dieselben Ergebnisobjekte wie zuvor.
       - Einzelheiten: Zeilen, die eine kürzere Zeile ersetzt (Lesezugriffe, Rollen im Token, die Tabelle des
         Template-Plans, die lange Zeile zum Rückfall auf beta) stehen in der Logdatei; auf der Konsole erscheinen sie nur
         mit -Diagnostic, gedämpft. Der Rückfall auf beta erscheint auf der Konsole einmal je Lauf als eine kurze Zeile
@@ -406,9 +435,10 @@
     -ConfigurationPath) und TemplateCount (deren Anzahl) sowie den Zählwerten von Phase 2: Created (neu angelegte
     Beziehungen), Renewed (erneuerte), Current (aktuelle, auch bei abgelehntem Request wegen einer bestehenden aktiven
     Beziehung), Pending (offene Requests), Orphans und Empty (gemeldete verwaiste und leere Beziehungen), Terminated
-    (beendete Beziehungen: im Master nicht mehr aktiv) und TerminationFailed (bestätigte, aber nicht beendete
-    Beziehungen). Created und
-    Renewed zählen erst, wenn die Beziehung im Master mit der erwarteten Version aktiv ist; alle acht sind 0, wenn
+    (beendete Beziehungen: im Master nicht mehr aktiv), TerminationFailed (fehlgeschlagene PATCH- oder Prüfversuche),
+    TerminationSkipped (wegen fehlender Voraussetzung oder Selbstaussperrung übersprungene Beziehungen) und
+    TerminationDeclined (vom Operator abgelehnte Beziehungen). Created und
+    Renewed zählen erst, wenn die Beziehung im Master mit der erwarteten Version aktiv ist; alle neun sind 0, wenn
     Phase 2 nicht lief. Status Ready heißt mit -ConfigurationPath: alle Beziehungen sind hergestellt und geprüft; ein
     gescheitertes Beenden macht den Member Failed (RoleUsed nennt dann auch die Rolle zum Beenden: "<Rolle>; Beenden:
     <Rolle>").
@@ -709,6 +739,18 @@ $script:ConsoleIndent = 0
 $script:DiagnosticOutput = $false
 $script:BetaNoticeShown = $false
 $script:SignInTotals = @{ Master = 0; Member = 0 }
+# Abgelehnte Beziehungen je Member (FQDN -> Bezeichnungen) für die Zusammenfassung ("nicht beendet") und die Phasen, die
+# im Lauf tatsächlich gelaufen sind (Abgleich, Requests, Annahme, Beenden) für die Schlusszeile. Invoke-HandshakeBatch
+# setzt beides zu Beginn jedes Laufs zurück.
+$script:DeclinedTerminations = @{}
+$script:PhasesRun = [System.Collections.Generic.List[string]]::new()
+# Banner der Schritte, die die Schlusszeile nennt, in dieser Reihenfolge (Bannertitel -> Name in der Schlusszeile).
+$script:SummaryPhaseNames = [ordered]@{
+    ABGLEICH = 'Abgleich'
+    REQUESTS = 'Requests'
+    ANNAHME  = 'Annahme'
+    BEENDEN  = 'Beenden'
+}
 # Breite der Banner und Rahmen in Zeichen.
 $script:ConsoleWidth = 60
 # Hosts, die Unicode-Zeichen (Symbole, Rahmen) darstellen; jeder andere Host bekommt den ASCII-Rückfall.
@@ -1176,7 +1218,8 @@ function Write-Phase {
         REQUESTS, ANNAHME, PRÜFUNG und BEENDEN, zuletzt ZUSAMMENFASSUNG. Ein Banner der Art Phase oder Member steht in
         Spalte 0, mit einer Leerzeile davor; danach gilt die Einrückung 0 (Phase) oder 1 (Member) für die folgenden
         Meldungen (Master 0, Member 1, je Template 2). Ein Schritt (Step) steht mit der Einrückung des Abschnitts und
-        ändert sie nicht. Das Banner läuft über Write-Log.
+        ändert sie nicht. Das Banner läuft über Write-Log. Die Schritte ABGLEICH, REQUESTS, ANNAHME und BEENDEN merkt die
+        Funktion je Lauf in $script:PhasesRun für die Schlusszeile ("Phasen abgeschlossen: ...").
     #>
     param(
         [Parameter(Mandatory)]
@@ -1192,6 +1235,12 @@ function Write-Phase {
     $banner = Get-BannerLine -Title $Title -Style $style -Padding $padding -Step:$isStep -BlankBefore:(-not $isStep)
 
     Write-Log -Message $banner.Plain -ConsoleLine $banner.Segment
+
+    $phaseName = $script:SummaryPhaseNames[$Title]
+
+    if ($phaseName -and -not $script:PhasesRun.Contains($phaseName)) {
+        $script:PhasesRun.Add($phaseName)
+    }
 
     if ($Kind -eq 'Member') {
         $script:ConsoleIndent = 1
@@ -1297,12 +1346,12 @@ function Get-SummaryTable {
     <#
     .SYNOPSIS
         Baut die Tabelle der Zusammenfassung: je Member eine Zeile mit Status, Created, Renewed, Current, Orphans,
-        Terminated und Dauer.
+        Terminated, TerminationSkipped, Abgelehnt (TerminationDeclined) und Dauer.
     .DESCRIPTION
         Rein rechnerisch. Kopfzeile, Trennlinie und je Member eine Zeile. Die Konsole färbt den Status (Ready und Invited
-        grün, Planned gelb, Failed rot) und die Zählwerte (0 gedämpft; Created, Renewed und Terminated grün, Orphans gelb,
-        sobald sie größer als 0 sind); die Logdatei bekommt dieselben Zeilen als Klartext. Die Werte stammen aus den
-        Ergebnisobjekten, die unverändert bleiben (Dauer ist deren Duration).
+        grün, Planned gelb, Failed rot) und die Zählwerte (0 gedämpft; Created, Renewed und Terminated grün, Orphans,
+        TerminationSkipped und Abgelehnt gelb, sobald sie größer als 0 sind); die Logdatei bekommt dieselben Zeilen als
+        Klartext. Die Werte stammen aus den Ergebnisobjekten, die unverändert bleiben (Dauer ist deren Duration).
     .OUTPUTS
         Je Zeile ein PSCustomObject mit Plain (Zeile der Logdatei) und Segment (Konsolenzeile). Aufruf immer mit @(...).
     #>
@@ -1325,10 +1374,15 @@ function Get-SummaryTable {
         [pscustomobject]@{ Name = 'Current'; Header = 'Current'; Width = 7; Right = $true }
         [pscustomobject]@{ Name = 'Orphans'; Header = 'Orphans'; Width = 7; Right = $true }
         [pscustomobject]@{ Name = 'Terminated'; Header = 'Terminated'; Width = 10; Right = $true }
+        [pscustomobject]@{ Name = 'TerminationSkipped'; Header = 'TerminationSkipped'; Width = 18; Right = $true }
+        [pscustomobject]@{ Name = 'TerminationDeclined'; Header = 'Abgelehnt'; Width = 9; Right = $true }
         [pscustomobject]@{ Name = 'Duration'; Header = 'Dauer'; Width = 8; Right = $false }
     )
     $statusColors = @{ Ready = 'Green'; Invited = 'Green'; Planned = 'Yellow'; Failed = 'Red' }
-    $positiveColors = @{ Created = 'Green'; Renewed = 'Green'; Terminated = 'Green'; Orphans = 'Yellow' }
+    $positiveColors = @{
+        Created = 'Green'; Renewed = 'Green'; Terminated = 'Green'
+        Orphans = 'Yellow'; TerminationSkipped = 'Yellow'; TerminationDeclined = 'Yellow'
+    }
     $lines = [System.Collections.Generic.List[object]]::new()
 
     $addLine = {
@@ -1390,9 +1444,10 @@ function Write-RunSummary {
     .SYNOPSIS
         Gibt die Zusammenfassung des Laufs aus: eine Tabelle je Member und die Zeile "Anmeldungen: N (Master a, Member b)".
     .DESCRIPTION
-        Die Tabelle (Get-SummaryTable) steht auf der Konsole farbig und in der Logdatei als Klartext. Die Anmeldungen zählt
-        $script:SignInTotals (Connect-GovernanceTenant und Update-GovernanceSessionToken). Die Ergebnisobjekte bleiben
-        unverändert; die Funktion liest sie nur.
+        Die Tabelle (Get-SummaryTable) steht auf der Konsole farbig und in der Logdatei als Klartext. Danach je abgelehnter
+        Beziehung eine Zeile "<Member>: nicht beendet (Antwort Nein): <Beziehung>" aus $script:DeclinedTerminations. Die
+        Anmeldungen zählt $script:SignInTotals (Connect-GovernanceTenant und Update-GovernanceSessionToken). Die
+        Ergebnisobjekte bleiben unverändert; die Funktion liest sie nur.
     #>
     param(
         [Parameter(Mandatory)]
@@ -1410,6 +1465,12 @@ function Write-RunSummary {
         Write-Log -Message $tableLine.Plain -ConsoleLine $tableLine.Segment
     }
 
+    foreach ($memberName in @($script:DeclinedTerminations.Keys | Sort-Object)) {
+        foreach ($declinedLabel in @($script:DeclinedTerminations[$memberName])) {
+            Write-Log -Message "${memberName}: nicht beendet (Antwort Nein): $declinedLabel" -Symbol Info
+        }
+    }
+
     $master = [int] $script:SignInTotals.Master
     $member = [int] $script:SignInTotals.Member
     Write-Log -Message "Anmeldungen: $($master + $member) (Master $master, Member $member)" -Symbol Info
@@ -1425,7 +1486,10 @@ function Get-SafeProperty {
         Liefert den Wert einer Eigenschaft (Objekt oder Dictionary); fehlt sie, den Standardwert.
     .DESCRIPTION
         Unter StrictMode löst der direkte Zugriff auf eine fehlende Eigenschaft einen Fehler aus; Graph-Antworten
-        enthalten nicht in jedem Fall alle Felder.
+        enthalten nicht in jedem Fall alle Felder. Eine Liste oder Menge als Wert kommt als Rückgabewert der Funktion
+        aufgerollt zurück (leer: $null, ein Element: das Element selbst, mehrere: object[]). Für Elemente daher
+        @(Get-SafeArray ...) verwenden; eine Liste oder Menge, die weiter benutzt wird (.Add(), .Count), direkt aus der
+        Eigenschaft lesen.
     #>
     param(
         [AllowNull()]
@@ -2118,8 +2182,9 @@ function New-GovernanceSession {
         (Initialize-GovernanceRole). OptionalScopes sind Scopes, deren Fehlen die Anmeldung nicht stoppt (Member:
         TenantGovernance-Relationship.ReadWrite.All für das Beenden). TerminationRoleName, TerminationRoleDefinitionId,
         TerminationRoleActivated, TerminationRoleDelegated, TerminationRoleEndUtc, TerminationRoleReady und
-        TerminationRoleProblem halten die Rolle zum Beenden einer Beziehung, die nur vorbereitet wird, wenn ein Beenden
-        bestätigt wurde (leer, wenn nicht; TerminationRoleProblem nennt dann den Grund, falls die Rolle fehlt).
+        TerminationRoleProblem halten die Rolle zum Beenden einer Beziehung, die in der Phase BEENDEN vorbereitet wird
+        (Resolve-TerminationPrerequisite). FallbackWarnedRoles merkt bereits gemeldete Rückfall-Rollen dieser Sitzung,
+        damit die Warnung zum Rückfall auf Global Administrator höchstens einmal je Rolle und Tenant erscheint.
     #>
     param(
         [Parameter(Mandatory)]
@@ -2170,6 +2235,7 @@ function New-GovernanceSession {
         TerminationRoleEndUtc       = $null
         TerminationRoleReady        = $false
         TerminationRoleProblem      = ''
+        FallbackWarnedRoles         = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     }
 }
 
@@ -3922,6 +3988,9 @@ function Update-GovernanceSessionToken {
         Mit -AdditionalRoleEntry (die Rolle zum Beenden einer Beziehung) trägt dasselbe neue Token auch diese Rollen: Es
         bleibt bei einer zweiten Anmeldung. Fehlt eine solche Rolle im neuen Token, stoppt der Tenant nicht; die Funktion
         meldet sie in MissingAdditional, damit nur das Beenden entfällt.
+    .PARAMETER RenewedRoleName
+        Optional mit -AfterRenewal: der Name der erneuerten Rolle, wenn es nicht die Rolle aus -RoleEntry ist (die Rolle
+        zum Beenden einer Beziehung). Ohne Angabe nennt die Meldung die Rolle aus -RoleEntry.
     .OUTPUTS
         PSCustomObject mit MissingAdditional (die Einträge aus -AdditionalRoleEntry, deren Rolle im neuen Token fehlt).
     #>
@@ -3934,11 +4003,14 @@ function Update-GovernanceSessionToken {
 
         [object[]] $AdditionalRoleEntry = @(),
 
-        [switch] $AfterRenewal
+        [switch] $AfterRenewal,
+
+        [string] $RenewedRoleName = ''
     )
 
     $fqdn = $Session.TenantFqdn
     $roleText = [string] $RoleEntry.RoleName
+    $renewedText = if ($RenewedRoleName) { $RenewedRoleName } else { $roleText }
     $additional = @($AdditionalRoleEntry | Where-Object { $null -ne $_ })
     $result = $null
     $failure = $null
@@ -3946,7 +4018,7 @@ function Update-GovernanceSessionToken {
     $script:SignInTotals[[string] $Session.Kind]++
 
     $reasonText = if ($AfterRenewal) {
-        "Die Rolle '$roleText' in '$fqdn' wurde erneuert; das gehaltene Token stammt aus der alten Aktivierung."
+        "Die Rolle '$renewedText' in '$fqdn' wurde erneuert; das gehaltene Token stammt aus der alten Aktivierung."
     }
     else {
         $heldWids = @(Get-SafeArray -InputObject $Session.Claims -Name 'Wids')
@@ -4185,6 +4257,68 @@ function Write-TokenRoleLog {
     )
 }
 
+function Write-RoleFallbackWarning {
+    <#
+    .SYNOPSIS
+        Gibt die Warnung zum Rückfall auf Global Administrator höchstens einmal je Rolle und Tenant aus.
+    .DESCRIPTION
+        Dient dieselbe Rückfall-Rolle in einem Tenant mehreren Zwecken (etwa als Rolle des Members und später in der Phase
+        BEENDEN zum Beenden von Beziehungen), erscheint die Warnung nur beim ersten Mal. Gemerkt wird die Rolle auf der
+        Sitzung (FallbackWarnedRoles, eine HashSet[string]); jeder Tenant hat in einem Lauf genau eine Sitzung.
+        Die Menge wird direkt aus der Eigenschaft gelesen, nicht über Get-SafeProperty: Ein Rückgabewert einer Funktion
+        wird aufgerollt, eine Menge mit einer Rolle käme als [string] zurück, und .Add() schlüge fehl.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $Session,
+
+        [Parameter(Mandatory)]
+        [string] $RoleDisplayName,
+
+        [Parameter(Mandatory)]
+        [string] $Message
+    )
+
+    $stored = $null
+    $isDictionary = ($Session -is [System.Collections.IDictionary])
+
+    if ($isDictionary) {
+        if ($Session.Contains('FallbackWarnedRoles')) {
+            $stored = $Session['FallbackWarnedRoles']
+        }
+    }
+    elseif ($null -ne $Session.PSObject.Properties['FallbackWarnedRoles']) {
+        $stored = $Session.PSObject.Properties['FallbackWarnedRoles'].Value
+    }
+
+    if ($stored -is [System.Collections.Generic.HashSet[string]]) {
+        $warnedSet = $stored
+    }
+    else {
+        # Fehlt die Menge oder hat sie eine andere Form (Text, Array), entsteht eine neue; gemerkte Rollen bleiben erhalten.
+        $warnedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+        foreach ($warnedRole in @($stored)) {
+            if (-not [string]::IsNullOrWhiteSpace([string] $warnedRole)) {
+                [void] $warnedSet.Add([string] $warnedRole)
+            }
+        }
+
+        if ($isDictionary) {
+            $Session['FallbackWarnedRoles'] = $warnedSet
+        }
+        else {
+            Set-PlanValue -Plan $Session -Name 'FallbackWarnedRoles' -Value $warnedSet
+        }
+    }
+
+    if (-not $warnedSet.Add($RoleDisplayName)) {
+        return
+    }
+
+    Write-Log -Level WARN -Message $Message
+}
+
 function Initialize-DelegatedRole {
     <#
     .SYNOPSIS
@@ -4194,9 +4328,9 @@ function Initialize-DelegatedRole {
         es gibt nichts zu aktivieren. Seine Rolle kommt über eine Gruppe des Masters, die der Snapshot der Beziehung
         im Member nennt, und steht im Claim wids des Tokens. Die Funktion setzt die gefundene Rolle (Resolve-DelegatedRole)
         in die Sitzung (RoleActivated bleibt $false, RoleDelegated ist $true, RoleEndUtc bleibt leer, weil das Skript kein
-        Ende der Rolle kennt), warnt bei 'Global Administrator' und prüft die Restlaufzeit allein am Token (mindestens
-        15 Minuten, begrenzt durch: Token). Danach folgt wie bei jeder Rolle genau ein Lesezugriff auf die
-        Tenant-Governance-API, der HTTP 200 liefern muss. Es folgen weder /me noch PIM-Aufrufe noch eine zweite
+        Ende der Rolle kennt), warnt einmal je Rolle und Tenant bei 'Global Administrator' und prüft die Restlaufzeit allein
+        am Token (mindestens 15 Minuten, begrenzt durch: Token). Danach folgt wie bei jeder Rolle genau ein Lesezugriff auf
+        die Tenant-Governance-API, der HTTP 200 liefern muss. Es folgen weder /me noch PIM-Aufrufe noch eine zweite
         Anmeldung.
     .PARAMETER Role
         Ergebnis von Resolve-DelegatedRole mit Decision Delegated.
@@ -4250,7 +4384,7 @@ function Initialize-DelegatedRole {
     Write-TokenRoleLog -Session $Session -Detail
 
     if ($Role.IsFallback) {
-        Write-Log -Level WARN -Message (
+        Write-RoleFallbackWarning -Session $Session -RoleDisplayName $roleText -Message (
             "Rückfall auf '$roleText' in '$fqdn': Das Token enthält '$($script:PrimaryGovernanceRoleName)' nicht " +
             "(Claim wids), aber '$roleText'. Die Rolle gilt über Delegation; sie ist weitreichender als für den " +
             'Handshake nötig.'
@@ -4282,36 +4416,60 @@ function Initialize-DelegatedTerminationRole {
     .SYNOPSIS
         Übernimmt die Rolle zum Beenden einer Beziehung aus dem Token eines delegierten Kontos: keine PIM-Abfrage, keine Aktivierung.
     .DESCRIPTION
-        Läuft nur, wenn mindestens ein Beenden bestätigt wurde, und nur auf dem Weg über Delegation
-        (Initialize-DelegatedRole). Das Beenden einer Beziehung braucht im Member 'Tenant Governance Relationship
-        Administrator'; ersatzweise gilt 'Global Administrator', mit WARNING. 'Tenant Governance Administrator' genügt
-        nicht. Die Funktion liest allein den Claim wids des gehaltenen Tokens (Resolve-DelegatedRole in der Reihenfolge
-        der Rollen zum Beenden, mit den IDs der Master-Sitzung) und ruft weder PIM noch Graph auf; es folgt auch keine
-        zweite Anmeldung. Steht keine der beiden Rollen im Token, bleibt TerminationRoleReady $false, und
-        TerminationRoleProblem nennt Konto, Tenant und beide Rollen; das Log nennt die Rollen-IDs im Token. Die
-        Beziehungen werden dann nicht beendet, alles andere läuft weiter (Phase 2 bleibt unberührt).
+        Wird in der Phase BEENDEN von Resolve-TerminationPrerequisite aufgerufen, wenn die Sitzung über Delegation
+        (RoleDelegated) läuft. Das Beenden braucht im Member 'Tenant Governance Relationship Administrator'; ersatzweise
+        gilt 'Global Administrator', mit höchstens einer Rückfall-Warnung je Rolle und Tenant. 'Tenant Governance
+        Administrator' genügt nicht. Die Funktion liest allein den Claim wids des gehaltenen Tokens (Resolve-DelegatedRole
+        in der Reihenfolge der Rollen zum Beenden, mit den IDs der Master-Sitzung) und ruft weder PIM noch Graph auf; es
+        folgt auch keine zweite Anmeldung. Fehlt der optionale Scope (-ScopePresent $false), prüft sie nur das Token und
+        setzt nichts auf bereit. Fehlt die Rolle im Token, liefert sie die Beschreibung des Fehlenden zurück, ohne selbst
+        eine Warnung auszugeben (der Aufrufer gibt genau eine gesammelte Meldung aus). Enthält wids beide Rollen, gilt
+        'Tenant Governance Relationship Administrator' (feste Reihenfolge, keine Rückfall-Warnung). Kennt die
+        Master-Sitzung die Rollen-ID von 'Tenant Governance Relationship Administrator' nicht (kein Template, kein
+        Snapshot einer Beziehung und keine PIM-Zuweisung des Master-Kontos nennt sie), lässt sich diese Rolle im Token
+        nicht erkennen: Die Funktion meldet das mit einer eigenen WARNING und prüft den Rückfall auf 'Global
+        Administrator'.
+    .OUTPUTS
+        PSCustomObject mit Ready (bool) und MissingRole (Text oder leer).
     #>
     param(
         [Parameter(Mandatory)]
-        [object] $Session
+        [object] $Session,
+
+        [bool] $ScopePresent = $true
     )
 
     $fqdn = $Session.TenantFqdn
     $account = [string] $Session.Account
     $role = Resolve-DelegatedRole -Claims $Session.Claims -RoleOrder $script:TerminationRoleNames
+    $primaryIdKnown = -not [string]::IsNullOrWhiteSpace([string] $script:GovernanceRoleIds[$script:TerminationRoleName])
+    $unknownIdText = (
+        "Die Rollen-ID von '$($script:TerminationRoleName)' ist aus den Abfragen der Master-Sitzung nicht bekannt " +
+        '(kein Template, kein Snapshot einer Beziehung und keine PIM-Zuweisung des Master-Kontos nennt die Rolle); ob ' +
+        'das Token sie enthält (Claim wids), lässt sich daher nicht prüfen'
+    )
 
     if ($role.Decision -ne 'Delegated') {
-        Write-TokenRoleLog -Session $Session -RoleOrder $script:KnownRoleNames
-        $problem = (
-            "Beziehungen werden in '$fqdn' ($($Session.TenantId)) nicht beendet: Das Token des Kontos '$account' " +
-            "enthält weder '$($script:TerminationRoleName)' noch '$($script:FallbackGovernanceRoleName)' (Claim wids). " +
-            "Das Beenden braucht eine dieser Rollen; '$($script:PrimaryGovernanceRoleName)' genügt nicht. Die Rolle " +
-            'muss das Template der aktiven Beziehung der Master-Gruppe gewähren, in der das Konto Mitglied ist.'
+        $missingText = (
+            "Rolle '$($script:TerminationRoleName)' (ersatzweise '$($script:FallbackGovernanceRoleName)'; " +
+            "'$($script:PrimaryGovernanceRoleName)' genügt nicht) im Token (Claim wids)"
         )
-        $Session.TerminationRoleProblem = $problem
-        Write-Log -Level WARN -Message $problem
 
-        return
+        if (-not $primaryIdKnown) {
+            $missingText = "$missingText; $unknownIdText"
+        }
+
+        $Session.TerminationRoleProblem = $missingText
+
+        return [pscustomobject]@{ Ready = $false; MissingRole = $missingText }
+    }
+
+    if (-not $ScopePresent) {
+        if (-not $primaryIdKnown) {
+            Write-Log -Detail -Message "${fqdn}: $unknownIdText. Zum Beenden käme ersatzweise '$($role.RoleName)' aus dem Token in Frage."
+        }
+
+        return [pscustomobject]@{ Ready = $false; MissingRole = '' }
     }
 
     $Session.TerminationRoleName = [string] $role.RoleName
@@ -4322,18 +4480,32 @@ function Initialize-DelegatedTerminationRole {
     $Session.TerminationRoleProblem = ''
     $Session.TerminationRoleReady = $true
 
-    Write-Log -Symbol Done -Message (
+    if (-not $primaryIdKnown) {
+        # Eigene Meldung, nicht über die Rückfall-Warnung: Diese erscheint je Rolle und Tenant nur einmal und könnte
+        # schon für die Rolle des Members ausgegeben worden sein.
+        Write-Log -Level WARN -Message "${fqdn}: $unknownIdText. Zum Beenden wird ersatzweise '$($role.RoleName)' aus dem Token verwendet."
+    }
+
+    Write-Log -Detail -Message (
         "Rolle zum Beenden über Delegation im Token: '$($role.RoleName)' (Claim wids) für das Konto '$account' in " +
         "'$fqdn'. Es folgen keine PIM-Abfrage, keine Aktivierung und keine zweite Anmeldung."
     )
 
     if ($role.IsFallback) {
-        Write-Log -Level WARN -Message (
-            "Rückfall auf '$($role.RoleName)' zum Beenden in '$fqdn': Das Token enthält " +
-            "'$($script:TerminationRoleName)' nicht (Claim wids), aber '$($role.RoleName)'. Die Rolle gilt über " +
+        $reasonText = if ($primaryIdKnown) {
+            "Das Token enthält '$($script:TerminationRoleName)' nicht (Claim wids), aber '$($role.RoleName)'."
+        }
+        else {
+            "Die Rollen-ID von '$($script:TerminationRoleName)' ist nicht bekannt; das Token enthält '$($role.RoleName)' (Claim wids)."
+        }
+
+        Write-RoleFallbackWarning -Session $Session -RoleDisplayName ([string] $role.RoleName) -Message (
+            "Rückfall auf '$($role.RoleName)' zum Beenden in '$fqdn': $reasonText Die Rolle gilt über " +
             'Delegation; sie ist weitreichender als zum Beenden einer Beziehung nötig.'
         )
     }
+
+    return [pscustomobject]@{ Ready = $true; MissingRole = '' }
 }
 
 function Get-RoleUsedText {
@@ -4443,27 +4615,14 @@ function Initialize-GovernanceRole {
         und stoppt mit "Das Konto ist ein delegierter Administrator ohne Benutzerobjekt und hat die Rolle nicht im
         Token. Gruppenmitgliedschaft im Master und die Rolle im Template prüfen."
 
-        Rolle zum Beenden einer Beziehung (-TerminationRole, nur Member, nur wenn mindestens ein Beenden bestätigt
-        wurde): Das Beenden braucht 'Tenant Governance Relationship Administrator', ersatzweise 'Global Administrator'
-        (mit WARNING); 'Tenant Governance Administrator' genügt nicht. Auf dem Weg über Delegation liest
-        Initialize-DelegatedTerminationRole die Rolle allein aus dem Claim wids (kein PIM-Aufruf, keine Aktivierung,
-        keine zweite Anmeldung). Auf dem Weg über PIM gilt dieselbe feste Reihenfolge wie sonst (Relationship
-        Administrator aktiv, berechtigt, dann Global Administrator aktiv, berechtigt; Resolve-TerminationRolePlan).
-        Braucht neben der Rolle des Members auch die Rolle zum Beenden eine Aktivierung, aktiviert die Funktion beide
-        und meldet danach genau einmal ein zweites Mal an: Ein Token trägt beide Rollen im Claim wids. Ist es dieselbe
-        Rolle (etwa Global Administrator für beide Zwecke), wird sie nur einmal aktiviert. Die Rolle zum Beenden wird
-        nie erneuert: Läuft sie in weniger als 15 Minuten ab, entfällt das Beenden mit einer Meldung. Fehlt sie oder
-        scheitert ihre Aktivierung, entfällt nur das Beenden (TerminationRoleProblem); die Rolle des Members und alles
-        andere bleiben unberührt. Unter -WhatIf wird sie nie vorbereitet, denn dort gibt es keine Bestätigung.
+        Die Rolle zum Beenden einer Beziehung wird nicht hier, sondern erst in der Phase BEENDEN vorbereitet
+        (Resolve-TerminationPrerequisite), nachdem Abgleich, Anlegen, Annahme und Prüfung der Requests abgeschlossen sind.
     .PARAMETER DurationMinutes
         Optional. Vorgabe des Operators für die Aktivierungsdauer (-RoleActivationDurationMinutes). Ohne Angabe sendet
         selfActivate keine eigene Dauer; es gibt keine feste Standarddauer.
     .PARAMETER RenewExpiringRole
         Erlaubt das Deaktivieren und Neuaktivieren einer bald ablaufenden, per PIM aktivierten Rolle (selfDeactivate).
         Ohne den Schalter deaktiviert die Funktion nie eine Rolle.
-    .PARAMETER TerminationRole
-        Bereitet zusätzlich die Rolle zum Beenden einer Beziehung vor (siehe oben). Nur im Member, nur nach einer
-        bestätigten Rückfrage.
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param(
@@ -4474,8 +4633,6 @@ function Initialize-GovernanceRole {
         [int] $DurationMinutes,
 
         [switch] $RenewExpiringRole,
-
-        [switch] $TerminationRole,
 
         [ValidateNotNullOrEmpty()]
         [string] $Justification = $script:DefaultActivationJustification,
@@ -4499,7 +4656,6 @@ function Initialize-GovernanceRole {
     $fqdn = $Session.TenantFqdn
     $comparison = [System.StringComparison]::OrdinalIgnoreCase
     $delegatedRole = [pscustomobject]@{ Decision = 'None' }
-    $withTermination = $TerminationRole -and ($Session.Kind -eq 'Member')
 
     # Ein Master-Konto (Delegation, GDAP) hat im Member kein Benutzerobjekt: /me und die PIM-Abfragen scheitern mit
     # HTTP 400. Seine Rolle steht im Claim wids des gehaltenen Tokens. Deshalb prüft das Skript zuerst das Token, bevor ein
@@ -4511,27 +4667,20 @@ function Initialize-GovernanceRole {
         if ($delegatedRole.Decision -eq 'Delegated' -and (Test-MasterAccount -Claims $Session.Claims -MasterTenantId $Session.ForbiddenTenantId)) {
             Initialize-DelegatedRole -Session $Session -Role $delegatedRole -Detected Token
 
-            if ($withTermination) {
-                Initialize-DelegatedTerminationRole -Session $Session
-            }
-
             return
         }
     }
 
     try {
         $principal = Get-SignedInPrincipalId
-        $activeRoles = @(Get-GovernanceRoleInstance -Kind Active -IncludeTerminationRole:$withTermination)
+        $activeRoles = @(Get-GovernanceRoleInstance -Kind Active)
         $eligibleRoles = @()
         $primaryActive = @(
             $activeRoles | Where-Object { [string]::Equals([string] $_.RoleName, $script:PrimaryGovernanceRoleName, $comparison) }
         )
-        $terminationActive = @(
-            $activeRoles | Where-Object { [string]::Equals([string] $_.RoleName, $script:TerminationRoleName, $comparison) }
-        )
 
-        if ($primaryActive.Count -eq 0 -or ($withTermination -and $terminationActive.Count -eq 0)) {
-            $eligibleRoles = @(Get-GovernanceRoleInstance -Kind Eligible -IncludeTerminationRole:$withTermination)
+        if ($primaryActive.Count -eq 0) {
+            $eligibleRoles = @(Get-GovernanceRoleInstance -Kind Eligible)
         }
     }
     catch {
@@ -4539,10 +4688,6 @@ function Initialize-GovernanceRole {
             # Das Token erkannte das Konto nicht als Master-Konto (kein idp des Masters); steht die Rolle im Token, gilt sie.
             if ($delegatedRole.Decision -eq 'Delegated') {
                 Initialize-DelegatedRole -Session $Session -Role $delegatedRole -Detected Refusal
-
-                if ($withTermination) {
-                    Initialize-DelegatedTerminationRole -Session $Session
-                }
 
                 return
             }
@@ -4593,7 +4738,7 @@ function Initialize-GovernanceRole {
         $remainingText = if ($null -eq $lifetime.Minutes) { 'unbefristet' } else { "$($lifetime.Minutes) Minuten" }
     }
 
-    # Global Administrator ist weitreichender als nötig; ob aktiv oder zu aktivieren, die Verwendung wird gewarnt.
+    # Global Administrator ist weitreichender als nötig; ob aktiv oder zu aktivieren, die Verwendung wird einmal je Rolle und Tenant gewarnt.
     if ($role.IsFallback) {
         $usage = if ($role.Decision -eq 'Activate') {
             'ist berechtigt und wird aktiviert'
@@ -4604,66 +4749,11 @@ function Initialize-GovernanceRole {
         else {
             "ist bereits aktiv, Restlaufzeit $remainingText"
         }
-        Write-Log -Level WARN -Message (
+        Write-RoleFallbackWarning -Session $Session -RoleDisplayName ([string] $role.RoleName) -Message (
             "Rückfall auf '$($role.RoleName)' in '$fqdn': '$($script:PrimaryGovernanceRoleName)' ist weder aktiv " +
             "noch in PIM berechtigt. '$($role.RoleName)' $usage; die Rolle ist weitreichender als für den " +
             'Handshake nötig.'
         )
-    }
-
-    # Rolle zum Beenden einer Beziehung (nur nach einer bestätigten Rückfrage): dieselbe feste Reihenfolge mit den Rollen
-    # zum Beenden. Sie wird nie erneuert; fehlt sie oder läuft sie bald ab, entfällt nur das Beenden.
-    $terminationPlan = $null
-    $terminationFailure = ''
-
-    if ($withTermination) {
-        $terminationPlan = Resolve-TerminationRolePlan -ActiveRoles $activeRoles -EligibleRoles $eligibleRoles -PrimaryRole $role
-
-        if ($terminationPlan.Decision -eq 'None') {
-            $terminationFailure = (
-                "Beziehungen werden in '$fqdn' ($($Session.TenantId)) nicht beendet: Das Konto '$($Session.Account)' " +
-                "besitzt dort weder eine aktive noch eine in PIM aktivierbare Zuweisung für '$($script:TerminationRoleName)' " +
-                "oder '$($script:FallbackGovernanceRoleName)'. Das Beenden braucht eine dieser Rollen; " +
-                "'$($script:PrimaryGovernanceRoleName)' genügt nicht."
-            )
-        }
-        elseif ($terminationPlan.Same) {
-            Write-Log -Symbol Info -Message "Die Rolle '$($terminationPlan.RoleName)' dient in '$fqdn' auch zum Beenden von Beziehungen."
-        }
-        elseif ($terminationPlan.Decision -eq 'UseActive') {
-            $terminationLifetime = Get-RoleLifetime -Entries @($terminationPlan.ActiveEntries)
-
-            if ($terminationLifetime.TooShort) {
-                $terminationFailure = (
-                    "Beziehungen werden in '$fqdn' nicht beendet: Die Rolle '$($terminationPlan.RoleName)' ist zwar aktiv, " +
-                    "läuft aber in $($terminationLifetime.Minutes) Minuten ab; erforderlich sind mindestens " +
-                    "$($script:MinimumRemainingMinutes) Minuten. Die Rolle zum Beenden wird nicht erneuert: im Entra Admin " +
-                    'Center deaktivieren und das Skript erneut starten (es aktiviert sie dann selbst).'
-                )
-            }
-            else {
-                $terminationRemaining = if ($null -eq $terminationLifetime.Minutes) { 'unbefristet' } else { "$($terminationLifetime.Minutes) Minuten" }
-                Write-Log -Symbol Info -Message "Rolle zum Beenden '$($terminationPlan.RoleName)' ist in '$fqdn' bereits aktiv, Restlaufzeit $terminationRemaining."
-            }
-        }
-        else {
-            Write-Log -Symbol Info -Message (
-                "Rolle zum Beenden '$($terminationPlan.RoleName)' ist in '$fqdn' berechtigt, aber nicht aktiv; sie wird mit " +
-                'der Rolle des Members aktiviert, danach folgt genau eine zweite Anmeldung für beide.'
-            )
-        }
-
-        if ($terminationFailure) {
-            $Session.TerminationRoleProblem = $terminationFailure
-            Write-Log -Level WARN -Message $terminationFailure
-            $terminationPlan = $null
-        }
-        elseif ($terminationPlan.IsFallback) {
-            Write-Log -Level WARN -Message (
-                "Rückfall auf '$($terminationPlan.RoleName)' zum Beenden in '$fqdn': '$($script:TerminationRoleName)' ist " +
-                'weder aktiv noch in PIM berechtigt; die Rolle ist weitreichender als zum Beenden einer Beziehung nötig.'
-            )
-        }
     }
 
     # Genau ein Lesezugriff vor einer Aktivierung: Bei einer nur berechtigten Rolle ist HTTP 403 erwartet. Eine
@@ -4805,148 +4895,21 @@ function Initialize-GovernanceRole {
         Write-Log -Detail -Message "Rolle '$($role.RoleName)' ist in $fqdn bereits aktiv, Restlaufzeit $remainingText$untilText."
     }
 
-    # Rolle zum Beenden: eine nur berechtigte Rolle wird vor der zweiten Anmeldung aktiviert, damit ein Token beide
-    # Rollen im Claim wids trägt. Scheitert das, entfällt nur das Beenden; die Rolle des Members bleibt unberührt.
-    $terminationEntries = @()
-    $terminationActivated = $false
-
-    if ($null -ne $terminationPlan) {
-        if ($terminationPlan.Same) {
-            $terminationEntries = $activeEntries
-            $terminationActivated = $activated
-        }
-        elseif ($terminationPlan.Decision -eq 'UseActive') {
-            $terminationEntries = @($terminationPlan.ActiveEntries)
-        }
-        elseif ($WhatIfPreference) {
-            $terminationFailure = "Unter -WhatIf wird die Rolle zum Beenden '$($terminationPlan.RoleName)' in '$fqdn' nicht aktiviert."
-        }
-        else {
-            try {
-                $terminationDuration = Resolve-ActivationDuration -RoleEntry $terminationPlan.Entry -TenantFqdn $fqdn -OperatorMinutes $operatorMinutes
-                $terminationDurationText = if ($null -ne $terminationDuration.Minutes) {
-                    "für $($terminationDuration.Minutes) Minuten"
-                }
-                else {
-                    'ohne eigene Dauer (der Tenant legt sie fest)'
-                }
-                Write-Log -Symbol Action -Message (
-                    "Die Rolle zum Beenden '$($terminationPlan.RoleName)' ist in $fqdn noch nicht aktiv. Aktiviere sie über " +
-                    "PIM $terminationDurationText..."
-                )
-                $terminationEnableParameters = @{
-                    PrincipalId   = $principal.Id
-                    RoleEntry     = $terminationPlan.Entry
-                    Justification = $Justification
-                    TicketNumber  = $TicketNumber
-                    TicketSystem  = $TicketSystem
-                }
-
-                if ($null -ne $terminationDuration.Minutes) {
-                    $terminationEnableParameters.DurationMinutes = $terminationDuration.Minutes
-                }
-
-                $terminationActivation = Enable-GovernancePimRole @terminationEnableParameters
-                $terminationEntries = @(Wait-GovernanceRoleActivation -RoleEntry $terminationPlan.Entry -TimeoutSeconds $ActivationTimeoutSeconds)
-                $terminationActivated = -not $terminationActivation.AlreadyActive
-                # Sofort festhalten: Scheitert ein späterer Schritt, ist die Rolle in PIM trotzdem aktiviert.
-                $Session.TerminationRoleActivated = $terminationActivated
-                $terminationUntil = Get-RoleEndUtc -Entries $terminationEntries
-                $terminationUntilText = if ($null -ne $terminationUntil) { ", gültig bis $(Format-UtcAndLocalTime -Utc $terminationUntil)" } else { '' }
-                Write-Log -Symbol Done -Message "PIM-Rolle zum Beenden '$($terminationPlan.RoleName)' in $fqdn aktiviert (Status: $($terminationActivation.Status)$terminationUntilText)."
-            }
-            catch {
-                $terminationFailure = (
-                    "Beziehungen werden in '$fqdn' nicht beendet: Die Rolle zum Beenden '$($terminationPlan.RoleName)' " +
-                    "konnte nicht aktiviert werden: $(([string] $_.Exception.Message).Trim())"
-                )
-            }
-        }
-
-        if (-not $terminationFailure -and -not $terminationPlan.Same -and $terminationEntries.Count -gt 0) {
-            $terminationLifetime = Get-RoleLifetime -Entries $terminationEntries
-
-            if ($terminationLifetime.TooShort) {
-                $terminationFailure = (
-                    "Beziehungen werden in '$fqdn' nicht beendet: Die Rolle zum Beenden '$($terminationPlan.RoleName)' gilt nur " +
-                    "noch $($terminationLifetime.Minutes) Minuten; erforderlich sind mindestens $($script:MinimumRemainingMinutes) Minuten."
-                )
-            }
-        }
-
-        if ($terminationFailure) {
-            $Session.TerminationRoleProblem = $terminationFailure
-            Write-Log -Level WARN -Message $terminationFailure
-            $terminationPlan = $null
-        }
-    }
-
     # Die Frische des Tokens zeigt allein der Claim wids; iat wird nie mit dem Rollenbeginn verglichen. Nach einer
-    # Erneuerung stammt das gehaltene Token aus der alten Aktivierung und wird in jedem Fall ersetzt. Braucht auch die
-    # Rolle zum Beenden ein neues Token, trägt dasselbe Token beide Rollen: Es bleibt bei einer zweiten Anmeldung.
+    # Erneuerung stammt das gehaltene Token aus der alten Aktivierung und wird in jedem Fall ersetzt.
     $refreshed = $false
-    $terminationRequired = @()
-
-    if ($null -ne $terminationPlan -and -not $terminationPlan.Same) {
-        $terminationRequired = @($terminationPlan.Entry)
-    }
-
     $heldWids = @(Get-SafeArray -InputObject $Session.Claims -Name 'Wids')
-    $missingInToken = @(
-        (@($role.Entry) + $terminationRequired) | Where-Object { $heldWids -notcontains [string] $_.RoleDefinitionId }
-    )
-    $tokenUpdate = $null
 
     if ($renewed) {
-        $tokenUpdate = Update-GovernanceSessionToken -Session $Session -RoleEntry $role.Entry -AdditionalRoleEntry $terminationRequired -AfterRenewal
+        $null = Update-GovernanceSessionToken -Session $Session -RoleEntry $role.Entry -AfterRenewal
         $refreshed = $true
     }
-    elseif ($missingInToken.Count -eq 0) {
+    elseif ($heldWids -contains [string] $role.Entry.RoleDefinitionId) {
         Write-Log -Detail -Message "Das Zugriffstoken enthält die Rolle '$($role.RoleName)' (Claim wids)."
-
-        foreach ($requiredEntry in $terminationRequired) {
-            Write-Log -Detail -Message "Das Zugriffstoken enthält auch die Rolle zum Beenden '$($requiredEntry.RoleName)' (Claim wids)."
-        }
     }
     else {
-        $updateParameters = @{
-            Session             = $Session
-            RoleEntry           = $role.Entry
-            AdditionalRoleEntry = $terminationRequired
-        }
-
-        if ($heldWids -contains [string] $role.Entry.RoleDefinitionId) {
-            # Das gehaltene Token trägt die Rolle des Members schon; nur die Rolle zum Beenden fehlt. Scheitert die zweite
-            # Anmeldung, bleibt das gehaltene Token (die Engine übernimmt ein neues erst nach allen Prüfungen), und nur das
-            # Beenden entfällt: Anlegen und Annahme der Requests brauchen die zweite Anmeldung nicht.
-            try {
-                $tokenUpdate = Update-GovernanceSessionToken @updateParameters
-                $refreshed = $true
-            }
-            catch {
-                $terminationFailure = (
-                    "Beziehungen werden in '$fqdn' nicht beendet: Die zweite Anmeldung für die Rolle zum Beenden " +
-                    "'$($terminationPlan.RoleName)' ist gescheitert; das gehaltene Token bleibt in Gebrauch. " +
-                    (Protect-SensitiveText -Value ([string] $_.Exception.Message)).Trim()
-                )
-                $Session.TerminationRoleProblem = $terminationFailure
-                Write-Log -Level WARN -Message $terminationFailure
-                $terminationPlan = $null
-            }
-        }
-        else {
-            $tokenUpdate = Update-GovernanceSessionToken @updateParameters
-            $refreshed = $true
-        }
-    }
-
-    if ($null -ne $tokenUpdate -and @($tokenUpdate.MissingAdditional).Count -gt 0) {
-        $terminationFailure = (
-            "Beziehungen werden in '$fqdn' nicht beendet: Die Rolle zum Beenden '$($terminationPlan.RoleName)' fehlt auch " +
-            'nach der zweiten Anmeldung im Claim wids des Tokens.'
-        )
-        $Session.TerminationRoleProblem = $terminationFailure
-        $terminationPlan = $null
+        $null = Update-GovernanceSessionToken -Session $Session -RoleEntry $role.Entry
+        $refreshed = $true
     }
 
     if ($activated -or $refreshed) {
@@ -4975,28 +4938,6 @@ function Initialize-GovernanceRole {
         "(begrenzt durch: $($sessionLifetime.LimitedBy)); Anmeldungen: $($Session.SignInCount)."
     )
     Write-Log -Symbol Done -Message "Rolle '$($role.RoleName)' ($stateText): $(Get-RemainingTimeText -Lifetime $sessionLifetime)"
-
-    # Die Rolle zum Beenden ist erst hier bereit: Sie steht im Token, und ihr Ende (falls bekannt) ist festgehalten.
-    if ($null -ne $terminationPlan) {
-        $Session.TerminationRoleName = [string] $terminationPlan.RoleName
-        $Session.TerminationRoleDefinitionId = [string] $terminationPlan.RoleDefinitionId
-        $Session.TerminationRoleActivated = $terminationActivated
-        $Session.TerminationRoleDelegated = $false
-        $Session.TerminationRoleEndUtc = Get-RoleEndUtc -Entries $terminationEntries
-        $Session.TerminationRoleProblem = ''
-        $Session.TerminationRoleReady = $true
-        $terminationState = if ($terminationActivated) { 'neu aktiviert' } else { 'bereits aktiv' }
-        $terminationRemaining = if ($null -eq $Session.TerminationRoleEndUtc) {
-            'unbefristet'
-        }
-        else {
-            "bis $(Format-UtcAndLocalTime -Utc $Session.TerminationRoleEndUtc)"
-        }
-        Write-Log -Symbol Done -Message (
-            "Rolle zum Beenden '$($terminationPlan.RoleName)' in ${fqdn}: $terminationState, gültig $terminationRemaining; " +
-            "Anmeldungen: $($Session.SignInCount)."
-        )
-    }
 }
 
 function Resolve-TerminationRolePlan {
@@ -6010,7 +5951,9 @@ function Get-ReconciliationPlan {
 
         if ($matching.Count -gt 0) {
             if ($isEmpty) {
-                $empty.Add([pscustomobject]@{ Template = $managedTemplate; Relationship = $matching[0].Relationship })
+                foreach ($match in $matching) {
+                    $empty.Add([pscustomobject]@{ Template = $managedTemplate; Relationship = $match.Relationship })
+                }
                 continue
             }
 
@@ -6069,13 +6012,14 @@ function Write-ReconciliationReport {
         Gibt den Abgleich eines Members aus; verwaiste und leere Beziehungen erscheinen als WARNING.
     .DESCRIPTION
         Eine Zeile mit den Zählwerten und je Template und Beziehung eine Zeile. Orphan und Empty sind Warnungen
-        (Konsole und, falls gesetzt, -LogPath); die Zeile nennt auch, was daraus wird (Beenden bestätigt, abgelehnt oder
-        nicht angeboten; siehe Invoke-TerminationScan). OtherGroup erscheint ohne Warnung, denn Beziehungen zu Templates
-        anderer Gruppen sind kein Befund und werden nie beendet.
+        (Konsole und, falls gesetzt, -LogPath). In dieser Phase wird keine Frage gestellt und keine Antwort gesammelt;
+        kommen Beziehungen zum Beenden in Frage, geschieht Rückfrage und Entscheidung erst zuletzt in der Phase BEENDEN.
+        OtherGroup erscheint ohne Warnung, denn Beziehungen zu Templates anderer Gruppen sind kein Befund und werden nie
+        beendet.
     .PARAMETER Reconciliation
         Das Ergebnis von Get-ReconciliationPlan.
-    .PARAMETER Termination
-        Optional. Das Ergebnis von Invoke-TerminationScan; ohne Angabe heißt es bei Orphan und Empty "Sie wird nicht beendet".
+    .PARAMETER TemplatesLoaded
+        Gibt an, ob der Master eine Template-Liste geliefert hat; ohne sie wird nichts zum Beenden angeboten.
     #>
     param(
         [Parameter(Mandatory)]
@@ -6084,8 +6028,7 @@ function Write-ReconciliationReport {
         [Parameter(Mandatory)]
         [object] $Reconciliation,
 
-        [AllowNull()]
-        [object] $Termination = $null
+        [bool] $TemplatesLoaded = $false
     )
 
     $summary = (
@@ -6136,19 +6079,29 @@ function Write-ReconciliationReport {
     foreach ($entry in @($Reconciliation.Orphan)) {
         $policy = Get-RelationshipPolicy -Relationship $entry
         $relationshipId = [string] (Get-SafeProperty -InputObject $entry -Name 'id')
-        $decisionText = Get-TerminationDecisionText -Termination $Termination -RelationshipId $relationshipId
+        $note = if ($TemplatesLoaded -and (Test-TerminationEligible -Relationship $entry)) {
+            'Sie kommt in der Phase BEENDEN zum Beenden in Frage.'
+        }
+        else {
+            'Sie wird nicht beendet.'
+        }
         Write-Log -Level WARN -Indent 2 -Message (
             "${Member}: Verwaiste Beziehung $relationshipId (Orphan): Zu ihrer Template-ID '$($policy.PolicyId)' " +
-            "gibt es im Master kein Template. $decisionText"
+            "gibt es im Master kein Template. $note"
         )
     }
 
     foreach ($entry in @($Reconciliation.Empty)) {
         $relationshipId = [string] (Get-SafeProperty -InputObject $entry.Relationship -Name 'id')
-        $decisionText = Get-TerminationDecisionText -Termination $Termination -RelationshipId $relationshipId
+        $note = if ($TemplatesLoaded -and (Test-TerminationEligible -Relationship $entry.Relationship)) {
+            'Sie kommt in der Phase BEENDEN zum Beenden in Frage.'
+        }
+        else {
+            'Sie wird nicht beendet.'
+        }
         Write-Log -Level WARN -Indent 2 -Message (
             "${Member}: Leere Beziehung $relationshipId (Empty): Das Template '$($entry.Template.DisplayName)' hat " +
-            "weder Rollenzuweisungen noch Anwendungen. $decisionText Sie wird nicht erneuert."
+            "weder Rollenzuweisungen noch Anwendungen. $note Sie wird nicht erneuert."
         )
     }
 
@@ -6835,53 +6788,86 @@ function Get-TerminationPromptMode {
 function Read-TerminationAnswer {
     <#
     .SYNOPSIS
-        Fragt an der Konsole, ob eine Beziehung beendet werden soll; die Vorgabe ist Nein.
+        Liest an der Konsole die getippte Bestätigung zum Beenden einer Beziehung; Vorgabe und Fehlerfall ergeben leer (Nein).
     .DESCRIPTION
-        Liefert $true nur bei einem ausdrücklichen Ja. Jede andere Antwort, die Eingabetaste (Vorgabe Nein) und jeder
-        Fehler beim Fragen ergeben $false. Die Funktion ist die einzige Stelle, die den Host fragt, damit Tests sie
-        ersetzen können.
-    .PARAMETER Question
-        Der Fragetext (steht zuletzt).
+        Zum Beenden muss der Operator die ersten 8 Zeichen der Beziehungs-ID eintippen; es gibt keine Auswahl "Ja, alle".
+        Die Funktion liest genau eine Zeile von der Benutzeroberfläche des Hosts ($Host.UI.ReadLine) und ist die einzige
+        Stelle, die Eingaben zum Beenden liest, damit Tests sie ersetzen können. Schlägt das Lesen fehl, protokolliert die
+        Funktion eine Warnung und liefert eine leere Zeichenfolge (gilt als Nein).
+    .PARAMETER RelationshipId
+        Die vollständige Beziehungs-ID, zu der gefragt wird.
+    .PARAMETER ExpectedInput
+        Die erwartete Eingabe (die ersten 8 Zeichen der Beziehungs-ID).
+    .PARAMETER Prompt
+        Die ausgegebene Eingabeaufforderung.
     .PARAMETER Detail
-        Zeilen mit Einzelheiten, die vor der Frage stehen.
+        Die Detailzeilen, die vor der Frage angezeigt wurden.
     .PARAMETER HostUi
-        Optional. Die Benutzeroberfläche, die fragt (Standard: $Host.UI); nur für Tests.
+        Optional. Die Benutzeroberfläche, von der gelesen wird (Standard: $Host.UI); nur für Tests.
     #>
     param(
         [Parameter(Mandatory)]
-        [string] $Question,
+        [string] $RelationshipId,
+
+        [Parameter(Mandatory)]
+        [string] $ExpectedInput,
+
+        [Parameter(Mandatory)]
+        [string] $Prompt,
 
         [string[]] $Detail = @(),
-
-        [string] $Caption = 'Beziehung beenden',
 
         [AllowNull()]
         [object] $HostUi = $null
     )
 
+    $null = $RelationshipId, $ExpectedInput, $Prompt, $Detail
     $ui = if ($null -ne $HostUi) { $HostUi } else { $Host.UI }
-    $message = (@($Detail | Where-Object { $_ }) + $Question) -join [Environment]::NewLine
-    $choices = @(
-        [System.Management.Automation.Host.ChoiceDescription]::new('&Ja', 'Die Beziehung beenden.')
-        [System.Management.Automation.Host.ChoiceDescription]::new('&Nein', 'Die Beziehung nicht beenden (Vorgabe).')
-    )
 
     try {
-        $index = $ui.PromptForChoice($Caption, $message, $choices, 1)
+        $typed = $ui.ReadLine()
     }
     catch [System.Management.Automation.PipelineStoppedException] {
         throw
     }
     catch {
         Write-Log -Level WARN -Message (
-            'Die Rückfrage zum Beenden konnte nicht gestellt werden und gilt als Nein: ' +
+            'Die Rückfrage zum Beenden konnte nicht gelesen werden und gilt als Nein: ' +
             (Protect-SensitiveText -Value $_.Exception.Message)
         )
 
+        return ''
+    }
+
+    if ($null -eq $typed) {
+        return ''
+    }
+
+    return [string] $typed
+}
+
+function Test-TerminationConfirmation {
+    <#
+    .SYNOPSIS
+        Prüft die getippte Bestätigung: Nur genau die erwarteten ersten 8 Zeichen der Beziehungs-ID gelten als Ja.
+    .DESCRIPTION
+        Rein rechnerisch. Jede andere Eingabe, einschließlich einer leeren Zeile, Leerzeichen, "ja" oder eines anderen
+        Typs, gilt als Nein (Vorgabe: Nein).
+    #>
+    param(
+        [AllowNull()]
+        [object] $TypedInput,
+
+        [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
+        [string] $ExpectedInput
+    )
+
+    if ($TypedInput -isnot [string] -or $TypedInput.Length -eq 0) {
         return $false
     }
 
-    return ($index -eq 0)
+    return [string]::Equals($TypedInput, $ExpectedInput, [System.StringComparison]::Ordinal)
 }
 
 function Get-SnapshotRoleName {
@@ -6889,7 +6875,8 @@ function Get-SnapshotRoleName {
     .SYNOPSIS
         Liefert die Anzeigenamen der Rollen, die der Snapshot einer Beziehung oder eines Templates den Master-Gruppen gewährt.
     .DESCRIPTION
-        Aufruf immer mit @(...). Ein fehlender Snapshot oder fehlende Felder ergeben nichts.
+        Aufruf immer mit @(...). Fehlt der Anzeigename einer Rolle, tritt ihre ID an seine Stelle. Ein fehlender Snapshot
+        oder fehlende Felder ergeben nichts.
     #>
     param(
         [AllowNull()]
@@ -6902,6 +6889,10 @@ function Get-SnapshotRoleName {
         foreach ($roleTemplate in @(Get-SafeArray -InputObject $assignment -Name 'roleTemplates')) {
             $name = ([string] (Get-SafeProperty -InputObject $roleTemplate -Name 'name')).Trim()
 
+            if (-not $name) {
+                $name = ([string] (Get-SafeProperty -InputObject $roleTemplate -Name 'id')).Trim()
+            }
+
             if ($name -and -not $names.Contains($name)) {
                 $names.Add($name)
             }
@@ -6909,6 +6900,39 @@ function Get-SnapshotRoleName {
     }
 
     return $names.ToArray()
+}
+
+function Get-SnapshotApplicationText {
+    <#
+    .SYNOPSIS
+        Liefert die Anwendungen eines Snapshots als Text ("Anzeigename (appId)"). Aufruf immer mit @(...).
+    #>
+    param(
+        [AllowNull()]
+        [object] $Snapshot
+    )
+
+    $applications = [System.Collections.Generic.List[string]]::new()
+
+    foreach ($application in @(Get-SafeArray -InputObject $Snapshot -Name 'multiTenantApplicationsToProvision')) {
+        $displayName = ([string] (Get-SafeProperty -InputObject $application -Name 'displayName')).Trim()
+        $appId = ([string] (Get-SafeProperty -InputObject $application -Name 'appId')).Trim()
+        $entryText = if ($displayName -and $appId) {
+            "$displayName ($appId)"
+        }
+        elseif ($displayName) {
+            $displayName
+        }
+        else {
+            $appId
+        }
+
+        if ($entryText -and -not $applications.Contains($entryText)) {
+            $applications.Add($entryText)
+        }
+    }
+
+    return $applications.ToArray()
 }
 
 function Test-RelationshipGrantsRole {
@@ -6947,6 +6971,80 @@ function Test-RelationshipGrantsRole {
     }
 
     return $false
+}
+
+function Get-SnapshotRoleCoverage {
+    <#
+    .SYNOPSIS
+        Teilt die Rollen im Snapshot einer Beziehung auf: weiterhin über andere aktive Beziehungen gewährt oder entfallen.
+    .DESCRIPTION
+        Rein rechnerisch und nur anhand der Snapshots (roleTemplates nach ID oder Name, Test-RelationshipGrantsRole); die
+        Rollenzuweisungen im Member liest die Funktion nicht. Kept enthält die Rollen, die mindestens eine Beziehung aus
+        -RemainingActive ebenfalls gewährt, Dropped die übrigen.
+    .PARAMETER FallbackRoleName
+        Rollennamen, falls der Snapshot keine roleTemplates liefert (etwa die RoleNames des Kandidaten).
+    .OUTPUTS
+        PSCustomObject mit Kept und Dropped (je eine Liste von Rollennamen; fehlt der Name, die Rollen-ID).
+    #>
+    param(
+        [AllowNull()]
+        [object] $Relationship,
+
+        [object[]] $RemainingActive = @(),
+
+        [string[]] $FallbackRoleName = @()
+    )
+
+    $comparison = [System.StringComparison]::OrdinalIgnoreCase
+    $kept = [System.Collections.Generic.List[string]]::new()
+    $dropped = [System.Collections.Generic.List[string]]::new()
+    $snapshot = Get-SafeProperty -InputObject $Relationship -Name 'policySnapshot'
+    $roleEntries = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($assignment in @(Get-SafeArray -InputObject $snapshot -Name 'delegatedAdministrationRoleAssignments')) {
+        foreach ($roleTemplate in @(Get-SafeArray -InputObject $assignment -Name 'roleTemplates')) {
+            $rName = ([string] (Get-SafeProperty -InputObject $roleTemplate -Name 'name')).Trim()
+            $rId = ([string] (Get-SafeProperty -InputObject $roleTemplate -Name 'id')).Trim()
+            $label = if ($rName) { $rName } else { $rId }
+
+            if (-not $label) {
+                continue
+            }
+
+            if (@($roleEntries | Where-Object { [string]::Equals([string] $_.Label, $label, $comparison) }).Count -eq 0) {
+                $roleEntries.Add([pscustomobject]@{ Label = $label; Name = $rName; Id = $rId })
+            }
+        }
+    }
+
+    if ($roleEntries.Count -eq 0) {
+        foreach ($rName in @($FallbackRoleName)) {
+            if ($rName) {
+                $roleEntries.Add([pscustomobject]@{ Label = [string] $rName; Name = [string] $rName; Id = '' })
+            }
+        }
+    }
+
+    foreach ($roleEntry in $roleEntries) {
+        $grantedElsewhere = $false
+
+        foreach ($other in @($RemainingActive)) {
+            if (Test-RelationshipGrantsRole -Relationship $other -RoleDisplayName ([string] $roleEntry.Name) -RoleDefinitionId ([string] $roleEntry.Id)) {
+                $grantedElsewhere = $true
+                break
+            }
+        }
+
+        if ($grantedElsewhere) {
+            $kept.Add([string] $roleEntry.Label)
+        }
+        else {
+            $dropped.Add([string] $roleEntry.Label)
+        }
+    }
+
+    # Die Listen selbst zurückgeben (nicht ausrollen): auch bei genau einer oder keiner Rolle bleibt es eine Liste.
+    return [pscustomobject]@{ Kept = $kept; Dropped = $dropped }
 }
 
 function Test-TerminationEligible {
@@ -6990,25 +7088,50 @@ function Get-TerminationCandidate {
         Rein rechnerisch.
           Orphan  Aktive Beziehung, deren policyId zu keinem Template des Masters passt (in keiner Gruppe).
           Empty   Aktive Beziehung, deren verwaltetes Template jetzt weder Rollenzuweisungen noch Anwendungen hat.
-        Nie angeboten werden OtherGroup (Template einer anderen Gruppe), das Template default, addOnTenant und jede
-        Beziehung, die nicht status active und createdType approvedByAdmin hat. Ohne gelesene Template-Liste
+        Nie angeboten werden OtherGroup (Template einer anderen Gruppe), das Template default, addOnTenant, jede
+        Beziehung, die nicht status active und createdType approvedByAdmin hat, sowie jede Beziehung, die in diesem Lauf
+        erneuert oder angelegt wurde (-ExcludeRelationshipId, -ExcludePolicyId). Ohne gelesene Template-Liste
         (-TemplatesLoaded $false) wird nichts angeboten: Eine leere Liste nach einem Lesefehler darf nie jede Beziehung
         zu einer verwaisten machen. Aufruf immer mit @(...).
     .PARAMETER Reconciliation
         Das Ergebnis von Get-ReconciliationPlan.
+    .PARAMETER ExcludeRelationshipId
+        Beziehungs-IDs, die in diesem Lauf erneuert oder angelegt wurden und nie angeboten werden dürfen.
+    .PARAMETER ExcludePolicyId
+        Template-IDs (policyId), deren Beziehung in diesem Lauf erneuert oder angelegt wurde und nie angeboten werden darf.
     .OUTPUTS
-        Je Kandidat Id, PolicyId, Version, Kind (Orphan oder Empty), TemplateName (bei Orphan leer), RoleNames,
-        Relationship und Decision (Offered; Invoke-TerminationScan setzt Confirmed oder Declined).
+        Je Kandidat Id, PolicyId, Version, Kind (Orphan oder Empty), TemplateName (bei Orphan leer), CreatedUtc (aus
+        creationDateTime der Beziehung; $null, wenn das Feld fehlt), RoleNames, Applications, Relationship und Decision
+        (Offered).
     #>
     param(
         [Parameter(Mandatory)]
         [object] $Reconciliation,
 
-        [bool] $TemplatesLoaded = $false
+        [bool] $TemplatesLoaded = $false,
+
+        [string[]] $ExcludeRelationshipId = @(),
+
+        [string[]] $ExcludePolicyId = @()
     )
 
     if (-not $TemplatesLoaded) {
         return
+    }
+
+    $excludedIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $excludedPolicies = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($item in @($ExcludeRelationshipId)) {
+        if ($item) {
+            [void] $excludedIds.Add([string] $item)
+        }
+    }
+
+    foreach ($item in @($ExcludePolicyId)) {
+        if ($item) {
+            [void] $excludedPolicies.Add([string] $item)
+        }
     }
 
     $found = [System.Collections.Generic.List[object]]::new()
@@ -7031,48 +7154,31 @@ function Get-TerminationCandidate {
             continue
         }
 
+        $id = [string] (Get-SafeProperty -InputObject $entry.Relationship -Name 'id')
         $policy = Get-RelationshipPolicy -Relationship $entry.Relationship
+
+        if ($excludedIds.Contains($id) -or $excludedPolicies.Contains([string] $policy.PolicyId)) {
+            continue
+        }
+
+        $snapshot = Get-SafeProperty -InputObject $entry.Relationship -Name 'policySnapshot'
+        # Die Beziehung (v1.0) trägt das Erstellungsdatum in creationDateTime.
+        $createdUtc = ConvertTo-UtcDateTime -Value (Get-SafeProperty -InputObject $entry.Relationship -Name 'creationDateTime')
         $found.Add([pscustomobject]@{
-                Id           = [string] (Get-SafeProperty -InputObject $entry.Relationship -Name 'id')
+                Id           = $id
                 PolicyId     = $policy.PolicyId
                 Version      = $policy.Version
                 Kind         = $entry.Kind
                 TemplateName = $entry.TemplateName
-                RoleNames    = @(Get-SnapshotRoleName -Snapshot (Get-SafeProperty -InputObject $entry.Relationship -Name 'policySnapshot'))
+                CreatedUtc   = $createdUtc
+                RoleNames    = @(Get-SnapshotRoleName -Snapshot $snapshot)
+                Applications = @(Get-SnapshotApplicationText -Snapshot $snapshot)
                 Relationship = $entry.Relationship
                 Decision     = 'Offered'
             })
     }
 
     return $found.ToArray()
-}
-
-function Format-TerminationQuestion {
-    <#
-    .SYNOPSIS
-        Bildet den Fragetext zum Beenden einer Beziehung (Orphan: ohne Template; Empty: leeres Template).
-    #>
-    param(
-        [Parameter(Mandatory)]
-        [object] $Candidate,
-
-        [Parameter(Mandatory)]
-        [string] $MemberFqdn,
-
-        [Parameter(Mandatory)]
-        [string] $MemberTenantId
-    )
-
-    $head = (
-        "Es wurde festgestellt, dass die Beziehung (ID: $($Candidate.Id)) mit dem Tenant $MemberFqdn " +
-        "(Tenant-ID: $MemberTenantId) "
-    )
-
-    if ($Candidate.Kind -eq 'Empty') {
-        return $head + "ein leeres Template ($($Candidate.TemplateName)) hat. Möchten Sie sie beenden?"
-    }
-
-    return $head + 'kein zugehöriges Template hat. Möchten Sie sie beenden?'
 }
 
 function Get-TerminationTemplateText {
@@ -7105,276 +7211,632 @@ function Get-TerminationLabel {
     return "Beziehung $($Candidate.Id) (policyId '$($Candidate.PolicyId)', Template $(Get-TerminationTemplateText -Candidate $Candidate))"
 }
 
-function Get-TerminationDecisionText {
+function Get-TerminationReasonText {
     <#
     .SYNOPSIS
-        Nennt im Bericht des Abgleichs, was aus einer verwaisten oder leeren Beziehung wird.
+        Nennt den Grund für das Angebot zum Beenden: fehlendes Template mit Template-ID oder leeres Template mit Namen.
     #>
     param(
-        [AllowNull()]
-        [object] $Termination,
-
-        [string] $RelationshipId = ''
+        [Parameter(Mandatory)]
+        [object] $Candidate
     )
 
-    $candidate = @(Get-SafeArray -InputObject $Termination -Name 'Candidates') |
-        Where-Object { [string] $_.Id -eq $RelationshipId } |
-        Select-Object -First 1
-
-    if ($null -eq $candidate) {
-        return 'Sie wird nicht beendet.'
+    if ($Candidate.Kind -eq 'Empty') {
+        return "leeres Template $($Candidate.TemplateName)"
     }
 
-    if ($candidate.Decision -eq 'Confirmed') {
-        return 'Beenden bestätigt; sie wird am Ende des Laufs beendet.'
+    return "kein zugehöriges Template (fehlende Template-ID: $($Candidate.PolicyId))"
+}
+
+function Get-TerminationPromptContext {
+    <#
+    .SYNOPSIS
+        Baut alle Angaben, Zeilen und den Konsolenrahmen für die Rückfrage zu genau einer Beziehung in der Phase BEENDEN.
+    .DESCRIPTION
+        Rein rechnerisch. Zeigt Beziehungs-ID, Member-FQDN und Tenant-ID, Grund (Orphan: "kein zugehöriges Template" mit
+        der fehlenden Template-ID; Empty: "leeres Template <Name>"), policyId, Version, Erstellungsdatum, Rollennamen und
+        Anwendungen des Snapshots, die Folge ("Beenden entfernt, was diese Beziehung im Member-Tenant bereitgestellt hat
+        (<Rollen>). Das ist nicht umkehrbar."), ob eine weitere aktive Beziehung eine dieser Rollen ebenfalls gewährt
+        oder "Diese Rollen entfallen vollständig.", eine Zusatzwarnung bei der letzten aktiven Beziehung außer default und
+        einen Hinweis, wenn die Beziehung auf dem Weg über Delegation die Rolle der aktuellen Sitzung trägt (wird zuletzt
+        beendet). Die erwartete Eingabe sind die ersten 8 Zeichen der Beziehungs-ID.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $Candidate,
+
+        [Parameter(Mandatory)]
+        [int] $Position,
+
+        [Parameter(Mandatory)]
+        [int] $Total,
+
+        [Parameter(Mandatory)]
+        [string] $MemberFqdn,
+
+        [Parameter(Mandatory)]
+        [string] $MemberTenantId,
+
+        [object[]] $ActiveRelationships = @(),
+
+        [string[]] $ExcludedIds = @(),
+
+        [object[]] $RoleInUse = @(),
+
+        [int] $PlannedNewCount = 0
+    )
+
+    $id = [string] $Candidate.Id
+    $prefixLength = [Math]::Min(8, $id.Length)
+    $expectedInput = $id.Substring(0, $prefixLength)
+    $reasonText = Get-TerminationReasonText -Candidate $Candidate
+    $versionText = Get-VersionText -Value $Candidate.Version
+    $createdUtcValue = Get-SafeProperty -InputObject $Candidate -Name 'CreatedUtc'
+    # Nur ein wirklich fehlendes Feld creationDateTime gilt als nicht verfügbar.
+    $createdBoxText = if ($null -eq $createdUtcValue) {
+        'erstellt: nicht verfügbar'
+    }
+    else {
+        "erstellt $(Format-UtcAndLocalTime -Utc $createdUtcValue)"
+    }
+    $createdDetailText = if ($null -eq $createdUtcValue) {
+        'erstellt: nicht verfügbar'
+    }
+    else {
+        "erstellt am $(Format-UtcAndLocalTime -Utc $createdUtcValue)"
+    }
+    $roles = @(Get-SafeArray -InputObject $Candidate -Name 'RoleNames')
+    $roleText = if ($roles.Count -gt 0) { $roles -join ', ' } else { 'keine' }
+    $applications = @(Get-SafeArray -InputObject $Candidate -Name 'Applications')
+    $applicationText = if ($applications.Count -gt 0) { $applications -join ', ' } else { 'keine' }
+    $consequenceLine = "Beenden entfernt, was diese Beziehung im Member-Tenant bereitgestellt hat ($roleText). Das ist nicht umkehrbar."
+
+    $excludedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    [void] $excludedSet.Add($id)
+
+    foreach ($excludedId in @($ExcludedIds)) {
+        if ($excludedId) {
+            [void] $excludedSet.Add([string] $excludedId)
+        }
     }
 
-    if ($candidate.Decision -eq 'Declined') {
-        return 'Beenden abgelehnt; sie bleibt unverändert.'
+    $remainingActive = @(
+        $ActiveRelationships | Where-Object {
+            $null -ne $_ -and
+            [string] (Get-SafeProperty -InputObject $_ -Name 'status') -eq 'active' -and
+            -not $excludedSet.Contains([string] (Get-SafeProperty -InputObject $_ -Name 'id'))
+        }
+    )
+
+    $coverage = Get-SnapshotRoleCoverage -Relationship $Candidate.Relationship -RemainingActive $remainingActive -FallbackRoleName $roles
+    $sharedRoles = $coverage.Kept
+    $droppedRoles = $coverage.Dropped
+
+    $sharedRoleLine = if ($sharedRoles.Count -gt 0 -and $droppedRoles.Count -gt 0) {
+        "Eine weitere aktive Beziehung gewährt ebenfalls: $($sharedRoles -join ', '); vollständig entfallen: $($droppedRoles -join ', ')."
+    }
+    elseif ($sharedRoles.Count -gt 0) {
+        "Eine weitere aktive Beziehung gewährt ebenfalls: $($sharedRoles -join ', ')."
+    }
+    else {
+        'Diese Rollen entfallen vollständig.'
     }
 
-    switch ([string] (Get-SafeProperty -InputObject $Termination -Name 'PromptMode')) {
-        'WhatIf' { return 'Unter -WhatIf wird nichts beendet.' }
-        'ConfirmOff' { return 'Mit -Confirm:$false wird nichts beendet.' }
-        'NonInteractive' { return 'In einer nicht interaktiven Sitzung wird nichts beendet.' }
-        default { return 'Sie wird nicht beendet.' }
+    $remainingNonDefault = @(
+        $remainingActive | Where-Object {
+            (Get-RelationshipPolicy -Relationship $_).PolicyId -ne $script:DefaultTemplateId
+        }
+    ).Count + $PlannedNewCount
+    $isLastRelationship = ($remainingNonDefault -le 0)
+    $lastRelationshipLine = if ($isLastRelationship) {
+        "Warnung: Dies ist die letzte aktive Beziehung außer '$($script:DefaultTemplateId)'; danach besteht im Member keine aktive Beziehung mehr außer '$($script:DefaultTemplateId)'."
+    }
+    else {
+        ''
+    }
+
+    $carrierRoles = [System.Collections.Generic.List[string]]::new()
+
+    foreach ($sessionRole in @($RoleInUse)) {
+        if (Test-RelationshipGrantsRole -Relationship $Candidate.Relationship -RoleDisplayName ([string] $sessionRole.Name) -RoleDefinitionId ([string] $sessionRole.Id)) {
+            $sessionRoleName = [string] $sessionRole.Name
+
+            if (-not $carrierRoles.Contains($sessionRoleName)) {
+                $carrierRoles.Add($sessionRoleName)
+            }
+        }
+    }
+
+    $isCarrier = ($carrierRoles.Count -gt 0)
+    $carrierLine = if ($isCarrier) {
+        "Hinweis: Diese Beziehung trägt die Rolle der aktuellen Sitzung ($($carrierRoles -join ', '), Delegation) und wird zuletzt beendet."
+    }
+    else {
+        ''
+    }
+
+    $detail = [System.Collections.Generic.List[string]]::new()
+    $detail.Add("Beenden $Position von ${Total}: Beziehung (ID: $id) mit dem Tenant $MemberFqdn (Tenant-ID: $MemberTenantId) — Grund: $reasonText.")
+    $detail.Add("Snapshot der Beziehung: policyId '$($Candidate.PolicyId)', Version $versionText, $createdDetailText, Rollen: $roleText, Anwendungen: $applicationText.")
+    $detail.Add($consequenceLine)
+    $detail.Add($sharedRoleLine)
+
+    if ($lastRelationshipLine) {
+        $detail.Add($lastRelationshipLine)
+    }
+
+    if ($carrierLine) {
+        $detail.Add($carrierLine)
+    }
+
+    $dot = $script:ConsoleDot
+    $boxRows = [System.Collections.Generic.List[object]]::new()
+    $boxRows.Add([pscustomobject]@{ Label = 'Beziehung'; Text = $id; Color = '' })
+    $boxRows.Add([pscustomobject]@{ Label = 'Tenant'; Text = "$MemberFqdn ($MemberTenantId)"; Color = '' })
+    $boxRows.Add([pscustomobject]@{ Label = 'Grund'; Text = $reasonText; Color = 'Yellow' })
+    $boxRows.Add([pscustomobject]@{ Label = 'Snapshot'; Text = "policyId $($Candidate.PolicyId) $dot Version $versionText $dot $createdBoxText"; Color = '' })
+    $boxRows.Add([pscustomobject]@{ Label = 'Rollen'; Text = $roleText; Color = '' })
+    $boxRows.Add([pscustomobject]@{ Label = 'Anwendung'; Text = $applicationText; Color = '' })
+    $boxRows.Add([pscustomobject]@{ Label = 'Folge'; Text = $consequenceLine; Color = 'Yellow' })
+    $boxRows.Add([pscustomobject]@{ Label = 'Abdeckung'; Text = $sharedRoleLine; Color = if ($sharedRoles.Count -eq 0) { 'Yellow' } else { '' } })
+
+    # Im Rahmen steht das Wort schon als Bezeichnung; der Text der Zeile verliert daher sein Präfix.
+    if ($lastRelationshipLine) {
+        $boxRows.Add([pscustomobject]@{ Label = 'Warnung'; Text = ($lastRelationshipLine -replace '^Warnung:\s*', ''); Color = 'Red' })
+    }
+
+    if ($carrierLine) {
+        $boxRows.Add([pscustomobject]@{ Label = 'Hinweis'; Text = ($carrierLine -replace '^Hinweis:\s*', ''); Color = 'Cyan' })
+    }
+
+    $prompt = (
+        "Beenden $Position von ${Total}: Zum Beenden der Beziehung $id die ersten $prefixLength Zeichen der " +
+        "Beziehungs-ID eingeben ('$expectedInput'); jede andere Eingabe oder Leerzeile bedeutet Nein (Vorgabe: Nein):"
+    )
+
+    return [pscustomobject]@{
+        ExpectedInput      = $expectedInput
+        Prompt             = $prompt
+        Detail             = $detail.ToArray()
+        BoxRows            = $boxRows.ToArray()
+        IsLastRelationship = $isLastRelationship
+        IsCarrier          = $isCarrier
+        SharedRoles        = $sharedRoles.ToArray()
     }
 }
 
-function Invoke-TerminationScan {
+function Resolve-TerminationPrerequisite {
     <#
     .SYNOPSIS
-        Sucht verwaiste und leere Beziehungen eines Members (nur lesend, im Master) und fragt je Beziehung, ob sie beendet wird.
+        Prüft in der Phase BEENDEN vor jeder Frage die Voraussetzungen: Scope im Token und Rolle zum Beenden.
     .DESCRIPTION
-        Läuft je Member vor dessen Anmeldung, damit ein bestätigtes Beenden die Rolle zum Beenden zusammen mit der Rolle
-        des Members vorbereiten kann (eine zweite Anmeldung für beide) und damit nichts angelegt ist, bevor die Antworten
-        feststehen. Die Funktion liest nur die Beziehungen des Members im Master (verschachtelte Master-Sitzung) und
-        rechnet mit den Templates, die die Template-Ermittlung schon gelesen hat; sie sendet nichts. Ohne gelesene
-        Template-Liste ($Plan.TemplatesLoaded, auch ohne -ConfigurationPath) und ohne verwaltete Beziehungen entfällt
-        sie: Es wird nichts angeboten.
-
-        Angeboten werden Orphan und Empty (Get-TerminationCandidate). Die Antworten werden jetzt gesammelt; ausgeführt wird
-        nach Anlegen, Annahme und Prüfung der Requests (Invoke-RelationshipTermination). Je Beziehung ein Fragetext,
-        Vorgabe Nein, mit policyId, Version und Rollennamen des Snapshots. Bleibt nach dem Beenden im Member keine aktive
-        Beziehung außer default (die geplanten neuen Beziehungen zählen mit), steht eine zusätzliche Zeile darunter.
-        Der Modus (Get-TerminationPromptMode):
-          Ask             Rückfrage je Beziehung.
-          WhatIf          Nur Auflistung, was gefragt würde.
-          ConfirmOff      Mit -Confirm:$false: keine Rückfrage, nichts beendet, eine WARNING nennt die Beziehungen.
-          NonInteractive  Keine interaktive Sitzung: keine Rückfrage, nichts beendet, eine WARNING nennt die Beziehungen.
-        Ohne ausdrückliches Ja wird nie etwas beendet.
-    .PARAMETER Plan
-        Der Plan des Members (Get-MemberPlan, von Invoke-TemplateDiscovery ergänzt).
+        Der Aufruf gehört in die Member-Sitzung. Geprüft werden:
+          1. Der optionale Scope TenantGovernance-Relationship.ReadWrite.All im gehaltenen Token.
+          2. Die Rolle zum Beenden:
+             - Delegiertes Konto (RoleDelegated): im Claim wids 'Tenant Governance Relationship Administrator',
+               ersatzweise 'Global Administrator' (Initialize-DelegatedTerminationRole; kein PIM-Aufruf, keine
+               Aktivierung, keine zweite Anmeldung).
+             - Member-Konto mit Benutzerobjekt: bestehende PIM-Reihenfolge ('Tenant Governance Relationship
+               Administrator' aktiv, dann berechtigt; sonst 'Global Administrator' aktiv, dann berechtigt;
+               Resolve-TerminationRolePlan). Die Funktion liest dafür nur PIM und aktiviert, erneuert und meldet nichts
+               an: Muss die Rolle aktiviert oder erneuert werden oder fehlt sie im Token (zweite Anmeldung), liefert sie
+               den Schritt in Pending. Complete-TerminationRole führt ihn erst nach der ersten richtig getippten
+               Bestätigung aus. Fehlt der Scope schon im Token, entsteht kein solcher Schritt. Eine bald ablaufende
+               aktive Rolle (weniger als 15 Minuten) wird nur mit -RenewExpiringRole und nur als PIM-Aktivierung
+               (Assert-RoleRenewable) erneuert; sonst fehlt sie.
+        Fehlt etwas, gibt die Funktion selbst keine Warnung für das Fehlende aus, sondern liefert die Liste des Fehlenden
+        zurück, damit der Aufrufer genau eine gesammelte Meldung ausgibt und keine Frage stellt.
     .OUTPUTS
-        PSCustomObject mit Candidates, Confirmed, Declined, PromptMode (None, wenn nichts angeboten wurde), OrphanCount
-        und EmptyCount (alle gefundenen verwaisten und leeren Beziehungen, auch die nicht angebotenen).
+        PSCustomObject mit Ready (bool), Missing (string[]) und Pending ($null oder der aufgeschobene Schritt mit Action
+        Activate, Renew oder SignIn, Plan, PrincipalId und Lifetime).
     #>
     param(
+        [Parameter(Mandatory)]
+        [object] $Session,
+
+        [switch] $RenewExpiringRole
+    )
+
+    Assert-ActiveSession -Session $Session
+    Assert-SessionKind -Kind Member -Operation 'Resolve-TerminationPrerequisite'
+
+    $fqdn = [string] $Session.TenantFqdn
+    $comparison = [System.StringComparison]::OrdinalIgnoreCase
+    $missing = [System.Collections.Generic.List[string]]::new()
+    $scopes = @(Get-SafeArray -InputObject $Session.Claims -Name 'Scopes')
+    $hasScope = ($scopes -contains $script:TerminationScope)
+
+    if (-not $hasScope) {
+        $missing.Add(
+            "Berechtigung $($script:TerminationScope) im Token (Voraussetzung; die Administratoreinwilligung wird " +
+            'vorab durch Atruvia bereitgestellt)'
+        )
+    }
+
+    if ([bool] (Get-SafeProperty -InputObject $Session -Name 'TerminationRoleReady' -Default $false)) {
+        if (-not $hasScope) {
+            return [pscustomobject]@{ Ready = $false; Missing = $missing.ToArray(); Pending = $null }
+        }
+
+        return [pscustomobject]@{ Ready = $true; Missing = @(); Pending = $null }
+    }
+
+    if ([bool] (Get-SafeProperty -InputObject $Session -Name 'RoleDelegated' -Default $false)) {
+        $delegated = Initialize-DelegatedTerminationRole -Session $Session -ScopePresent $hasScope
+
+        if ($delegated.MissingRole) {
+            $missing.Add([string] $delegated.MissingRole)
+        }
+
+        return [pscustomobject]@{ Ready = [bool] ($hasScope -and $delegated.Ready); Missing = $missing.ToArray(); Pending = $null }
+    }
+
+    try {
+        $principal = Get-SignedInPrincipalId
+        $activeRoles = @(Get-GovernanceRoleInstance -Kind Active -IncludeTerminationRole)
+        $eligibleRoles = @()
+        $terminationActive = @(
+            $activeRoles | Where-Object { [string]::Equals([string] $_.RoleName, $script:TerminationRoleName, $comparison) }
+        )
+
+        if ($terminationActive.Count -eq 0) {
+            $eligibleRoles = @(Get-GovernanceRoleInstance -Kind Eligible -IncludeTerminationRole)
+        }
+    }
+    catch {
+        $failure = Get-PimFailureMessage -ErrorRecord $_
+        $problem = "PIM-Prüfung der Rolle zum Beenden fehlgeschlagen ($failure)"
+        $Session.TerminationRoleProblem = $problem
+        $missing.Add($problem)
+
+        return [pscustomobject]@{ Ready = $false; Missing = $missing.ToArray(); Pending = $null }
+    }
+
+    $primaryRole = [pscustomobject]@{
+        RoleName         = [string] $Session.RoleName
+        RoleDefinitionId = [string] $Session.RoleDefinitionId
+    }
+    $plan = Resolve-TerminationRolePlan -ActiveRoles $activeRoles -EligibleRoles $eligibleRoles -PrimaryRole $primaryRole
+
+    if ($plan.Decision -eq 'None') {
+        $problem = (
+            "aktive oder in PIM aktivierbare Rolle '$($script:TerminationRoleName)' (ersatzweise " +
+            "'$($script:FallbackGovernanceRoleName)'; '$($script:PrimaryGovernanceRoleName)' genügt nicht)"
+        )
+        $Session.TerminationRoleProblem = $problem
+        $missing.Add($problem)
+
+        return [pscustomobject]@{ Ready = $false; Missing = $missing.ToArray(); Pending = $null }
+    }
+
+    # Fehlt bereits der Scope im Token, wird keine Rolle in PIM aktiviert und keine zweite Anmeldung geöffnet.
+    if (-not $hasScope) {
+        $Session.TerminationRoleProblem = ($missing -join '; ')
+
+        return [pscustomobject]@{ Ready = $false; Missing = $missing.ToArray(); Pending = $null }
+    }
+
+    $heldWids = @(Get-SafeArray -InputObject $Session.Claims -Name 'Wids')
+
+    if ($plan.Same) {
+        Write-Log -Detail -Message "Die Rolle '$($plan.RoleName)' dient in '$fqdn' auch zum Beenden von Beziehungen."
+
+        if ($plan.IsFallback) {
+            Write-TerminationFallbackWarning -Session $Session -Plan $plan
+        }
+
+        $sameActivated = [bool] (Get-SafeProperty -InputObject $Session -Name 'RoleActivated' -Default $false)
+        Set-TerminationRoleState -Session $Session -Plan $plan -Entries @($plan.ActiveEntries) -Activated $sameActivated
+
+        return [pscustomobject]@{ Ready = $true; Missing = @(); Pending = $null }
+    }
+
+    $action = 'Activate'
+    $terminationLifetime = $null
+
+    if ($plan.Decision -eq 'UseActive') {
+        $terminationLifetime = Get-RoleLifetime -Entries @($plan.ActiveEntries)
+        $terminationRemaining = if ($null -eq $terminationLifetime.Minutes) { 'unbefristet' } else { "$($terminationLifetime.Minutes) Minuten" }
+
+        if ($terminationLifetime.TooShort) {
+            # Dieselben Regeln wie bei der Rolle des Members: nur eine PIM-Aktivierung, nur mit -RenewExpiringRole.
+            try {
+                Assert-RoleRenewable -Entries @($plan.ActiveEntries) -Lifetime $terminationLifetime -TenantFqdn $fqdn
+            }
+            catch {
+                $renewText = (([string] $_.Exception.Message).Trim() -replace '\s*Es wurde nichts deaktiviert; der Tenant wird nicht weiterverarbeitet\.$', '')
+                $problem = "erneuerbare Rolle zum Beenden '$($plan.RoleName)': $renewText"
+                $Session.TerminationRoleProblem = $problem
+                $missing.Add($problem)
+
+                return [pscustomobject]@{ Ready = $false; Missing = $missing.ToArray(); Pending = $null }
+            }
+
+            if (-not $RenewExpiringRole) {
+                $problem = (
+                    "aktive Rolle '$($plan.RoleName)' mit mindestens $($script:MinimumRemainingMinutes) Minuten " +
+                    "Restlaufzeit (aktuell $($terminationLifetime.Minutes) Minuten). Das Skript deaktiviert eine aktive " +
+                    'Rolle nur mit -RenewExpiringRole; bitte die Rolle im Entra Admin Center deaktivieren und das Skript ' +
+                    'erneut starten oder es mit -RenewExpiringRole starten'
+                )
+                $Session.TerminationRoleProblem = $problem
+                $missing.Add($problem)
+
+                return [pscustomobject]@{ Ready = $false; Missing = $missing.ToArray(); Pending = $null }
+            }
+
+            $action = 'Renew'
+        }
+        elseif ($heldWids -contains [string] $plan.RoleDefinitionId) {
+            Write-Log -Detail -Message (
+                "Rolle zum Beenden '$($plan.RoleName)' ist in '$fqdn' bereits aktiv, Restlaufzeit $terminationRemaining; " +
+                'das Token enthält sie (Claim wids).'
+            )
+
+            if ($plan.IsFallback) {
+                Write-TerminationFallbackWarning -Session $Session -Plan $plan
+            }
+
+            Set-TerminationRoleState -Session $Session -Plan $plan -Entries @($plan.ActiveEntries) -Activated $false
+
+            return [pscustomobject]@{ Ready = $true; Missing = @(); Pending = $null }
+        }
+        else {
+            $action = 'SignIn'
+        }
+    }
+
+    # Nichts wird jetzt aktiviert, erneuert oder angemeldet: erst nach der ersten richtig getippten Bestätigung.
+    $stepText = switch ($action) {
+        'Renew' { "ist aktiv, hat aber nur noch $($terminationLifetime.Minutes) Minuten Restlaufzeit und wird erneuert (deaktivieren, danach aktivieren) und mit einer zweiten Anmeldung ins Token übernommen" }
+        'SignIn' { "ist aktiv (Restlaufzeit $terminationRemaining), fehlt aber im Token und wird mit einer zweiten Anmeldung übernommen" }
+        default { 'ist in PIM berechtigt und wird aktiviert und mit einer zweiten Anmeldung ins Token übernommen' }
+    }
+    Write-Log -Symbol Info -Indent 2 -Message (
+        "${fqdn}: Rolle zum Beenden '$($plan.RoleName)' $stepText, erst nach der ersten richtig getippten " +
+        'Bestätigung. Vorher wird nichts aktiviert.'
+    )
+
+    $pending = [pscustomobject]@{
+        Action      = $action
+        Plan        = $plan
+        PrincipalId = [string] $principal.Id
+        Lifetime    = $terminationLifetime
+    }
+
+    return [pscustomobject]@{ Ready = $true; Missing = @(); Pending = $pending }
+}
+
+function Set-TerminationRoleState {
+    <#
+    .SYNOPSIS
+        Hält die Rolle zum Beenden auf der Member-Sitzung fest (Weg über PIM): Name, ID, Aktivierung und Ende.
+    .PARAMETER Plan
+        Das Ergebnis von Resolve-TerminationRolePlan.
+    .PARAMETER Entries
+        Die aktiven Einträge der Rolle; das späteste Ende begrenzt die Restlaufzeit (bei Same das Ende der Member-Rolle).
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $Session,
+
         [Parameter(Mandatory)]
         [object] $Plan,
 
-        [Parameter(Mandatory)]
-        [object] $MasterSession
+        [object[]] $Entries = @(),
+
+        [bool] $Activated = $false
     )
 
-    $result = [pscustomobject]@{
-        Candidates  = @()
-        Confirmed   = @()
-        Declined    = @()
-        PromptMode  = 'None'
-        OrphanCount = 0
-        EmptyCount  = 0
-    }
-
-    if (-not [bool] (Get-SafeProperty -InputObject $Plan -Name 'TemplatesLoaded' -Default $false)) {
-        return $result
-    }
-
-    if ([int] (Get-SafeProperty -InputObject $Plan -Name 'ManagedCount' -Default 0) -eq 0) {
-        return $result
-    }
-
-    $memberFqdn = [string] $Plan.MemberFqdn
-    $memberId = [string] $Plan.MemberTenantId
-    $masterId = [string] $MasterSession.TenantId
-
-    try {
-        $relationships = @(
-            Use-GovernanceSession -Session $MasterSession -ScriptBlock {
-                @(Get-GovernanceRelationship -GovernedTenantId $memberId -GoverningTenantId $masterId)
-            }
-        )
-    }
-    catch {
-        $failure = Get-GraphFailureMessage -ErrorRecord $_ -ForbiddenMessage $script:MasterForbiddenMessage
-
-        throw "Die Beziehungen des Members konnten im Master für die Prüfung auf verwaiste Beziehungen nicht gelesen werden: $failure"
-    }
-
-    $reconciliationParameters = @{
-        Template      = @(Get-SafeArray -InputObject $Plan -Name 'Templates')
-        KnownTemplate = @(Get-SafeArray -InputObject $Plan -Name 'KnownTemplates')
-        Relationship  = $relationships
-    }
-    $reconciliation = Get-ReconciliationPlan @reconciliationParameters
-    $result.OrphanCount = @($reconciliation.Orphan).Count
-    $result.EmptyCount = @($reconciliation.Empty).Count
-    $candidates = @(Get-TerminationCandidate -Reconciliation $reconciliation -TemplatesLoaded $true)
-
-    if ($candidates.Count -eq 0) {
-        return $result
-    }
-
-    $result.Candidates = $candidates
-    $mode = Get-TerminationPromptMode
-    $result.PromptMode = $mode
-
-    foreach ($candidate in $candidates) {
-        Write-Log -Symbol Info -Message (
-            "${memberFqdn}: Terminierung: Die Beziehung $($candidate.Id) ($($candidate.Kind); policyId " +
-            "'$($candidate.PolicyId)', Template $(Get-TerminationTemplateText -Candidate $candidate)) kommt zum Beenden in Frage."
-        )
-    }
-
-    $listText = (
-        @($candidates | ForEach-Object { "$($_.Id) (policyId '$($_.PolicyId)', Template $(Get-TerminationTemplateText -Candidate $_))" }) -join '; '
-    )
-
-    if ($mode -eq 'ConfirmOff' -or $mode -eq 'NonInteractive') {
-        $reason = if ($mode -eq 'ConfirmOff') {
-            'Mit -Confirm:$false wird nicht nachgefragt'
-        }
-        else {
-            'Die Sitzung ist nicht interaktiv; es wird nicht nachgefragt'
-        }
-        Write-Log -Level WARN -Message (
-            "${memberFqdn}: Es wurde(n) $($candidates.Count) verwaiste oder leere Beziehung(en) festgestellt, die sich " +
-            "beenden ließen: $listText. $reason, und nichts wird beendet."
-        )
-
-        return $result
-    }
-
-    $activeNonDefault = @(
-        $relationships | Where-Object {
-            [string] (Get-SafeProperty -InputObject $_ -Name 'status') -eq 'active' -and
-            (Get-RelationshipPolicy -Relationship $_).PolicyId -ne $script:DefaultTemplateId
-        }
-    ).Count
-    $plannedNew = @($reconciliation.Missing).Count
-    $confirmed = [System.Collections.Generic.List[object]]::new()
-    $declined = [System.Collections.Generic.List[object]]::new()
-
-    foreach ($candidate in $candidates) {
-        $questionParameters = @{
-            Candidate      = $candidate
-            MemberFqdn     = $memberFqdn
-            MemberTenantId = $memberId
-        }
-        $question = Format-TerminationQuestion @questionParameters
-        $roleText = if (@($candidate.RoleNames).Count -gt 0) { @($candidate.RoleNames) -join ', ' } else { 'keine' }
-        $detail = @(
-            "Snapshot der Beziehung: policyId '$($candidate.PolicyId)', Version $(Get-VersionText -Value $candidate.Version), " +
-            "Rollen: $roleText."
-        )
-
-        # Bleibt nach diesem Beenden keine aktive Beziehung außer default (die schon bestätigten und die neuen mitgezählt)?
-        $remainingAfter = $activeNonDefault - 1 - $confirmed.Count + $plannedNew
-
-        if ($remainingAfter -le 0) {
-            $detail += "Achtung: Danach besteht im Member keine aktive Beziehung mehr außer '$($script:DefaultTemplateId)'."
-        }
-
-        if ($mode -eq 'WhatIf') {
-            Write-Log -Message "WhatIf: ${memberFqdn}: Rückfrage: $question"
-
-            foreach ($line in $detail) {
-                Write-Log -Message "WhatIf:   $line"
-            }
-
-            continue
-        }
-
-        foreach ($line in $detail) {
-            Write-Log -Message "${memberFqdn}: $line"
-        }
-
-        Write-Log -Symbol Wait -Message "${memberFqdn}: Rückfrage: $question"
-        $answer = Read-TerminationAnswer -Question $question -Detail $detail
-
-        # Nur ein ausdrückliches $true gilt als Ja; jeder andere Wert (auch $null, Text oder eine Zahl) ist Nein.
-        if ($answer -is [bool] -and $answer) {
-            $candidate.Decision = 'Confirmed'
-            $confirmed.Add($candidate)
-            Write-Log -Symbol Info -Message (
-                "${memberFqdn}: Beziehung $($candidate.Id) (policyId '$($candidate.PolicyId)', Template " +
-                "$(Get-TerminationTemplateText -Candidate $candidate)): Beenden bestätigt (Antwort: Ja)."
-            )
-        }
-        else {
-            $candidate.Decision = 'Declined'
-            $declined.Add($candidate)
-            Write-Log -Symbol Info -Message (
-                "${memberFqdn}: Beziehung $($candidate.Id) (policyId '$($candidate.PolicyId)', Template " +
-                "$(Get-TerminationTemplateText -Candidate $candidate)): Beenden abgelehnt (Antwort: Nein); die Beziehung bleibt unverändert."
-            )
-        }
-    }
-
-    if ($mode -eq 'WhatIf') {
-        Write-Log -Message "WhatIf: ${memberFqdn}: Es wird nichts gefragt, nichts gesendet und nichts beendet."
-
-        return $result
-    }
-
-    $result.Confirmed = $confirmed.ToArray()
-    $result.Declined = $declined.ToArray()
-    Write-Log -Message "${memberFqdn}: Terminierung: $($confirmed.Count) bestätigt, $($declined.Count) abgelehnt."
-
-    return $result
+    $Session.TerminationRoleName = [string] $Plan.RoleName
+    $Session.TerminationRoleDefinitionId = [string] $Plan.RoleDefinitionId
+    $Session.TerminationRoleActivated = $Activated
+    $Session.TerminationRoleDelegated = $false
+    $Session.TerminationRoleEndUtc = if ($Plan.Same) { $Session.RoleEndUtc } else { Get-RoleEndUtc -Entries @($Entries) }
+    $Session.TerminationRoleProblem = ''
+    $Session.TerminationRoleReady = $true
 }
 
-function Get-TerminationPrerequisiteProblem {
+function Write-TerminationFallbackWarning {
     <#
     .SYNOPSIS
-        Prüft die Voraussetzungen, die für jedes Beenden im Member gelten: Scope und Rolle. Leer, wenn alles vorliegt.
-    .DESCRIPTION
-        Der Scope TenantGovernance-Relationship.ReadWrite.All ist im Member optional: Er fehlt nur dem Beenden, nie der
-        Anmeldung. Das Skript fordert die Einwilligung nicht an und erteilt sie nicht. Die Rolle zum Beenden bereitet
-        Initialize-GovernanceRole vor (Initialize-DelegatedTerminationRole auf dem Weg über Delegation); fehlt sie, nennt
-        TerminationRoleProblem den Grund.
+        Gibt die Rückfall-Warnung für 'Global Administrator' als Rolle zum Beenden aus (Weg über PIM), höchstens einmal je Rolle und Tenant.
     #>
     param(
         [Parameter(Mandatory)]
-        [object] $Session
+        [object] $Session,
+
+        [Parameter(Mandatory)]
+        [object] $Plan
     )
 
-    $scopes = @(Get-SafeArray -InputObject $Session.Claims -Name 'Scopes')
+    Write-RoleFallbackWarning -Session $Session -RoleDisplayName ([string] $Plan.RoleName) -Message (
+        "Rückfall auf '$($Plan.RoleName)' zum Beenden in '$($Session.TenantFqdn)': '$($script:TerminationRoleName)' ist " +
+        'weder aktiv noch in PIM berechtigt; die Rolle ist weitreichender als zum Beenden einer Beziehung nötig.'
+    )
+}
 
-    if ($scopes -notcontains $script:TerminationScope) {
-        return (
-            "Voraussetzung nicht erfüllt: Im Tenant '$($Session.TenantFqdn)' ($($Session.TenantId)) fehlt dem Token des " +
-            "Kontos '$($Session.Account)' die vorab bereitzustellende Berechtigung $($script:TerminationScope). Ohne sie " +
-            'werden Beziehungen nicht beendet. Die Einwilligung wird vorab durch Atruvia bereitgestellt; das Skript ' +
-            'fordert sie nicht an und erteilt sie nicht.'
-        )
-    }
+function Complete-TerminationRole {
+    <#
+    .SYNOPSIS
+        Führt den aufgeschobenen Schritt für die Rolle zum Beenden aus (Weg über PIM), erst nach der ersten Bestätigung.
+    .DESCRIPTION
+        Invoke-TerminationPhase ruft die Funktion genau einmal auf: nachdem der Operator die erste Beziehung mit den
+        richtigen 8 Zeichen bestätigt hat und bevor etwas beendet wird. Vorher aktiviert das Skript nichts. Je nach
+        Pending.Action (Resolve-TerminationPrerequisite):
+          - Activate: selfActivate mit Begründung und Ticketangaben, ohne eigene Dauer oder mit
+            -RoleActivationDurationMinutes (Resolve-ActivationDuration, Enable-GovernancePimRole), dann warten, bis die
+            Rolle aktiv ist.
+          - Renew: Erneuerung wie bei der Rolle des Members (Invoke-GovernanceRoleRenewal: selfDeactivate, warten,
+            selfActivate). Scheitert die Neuaktivierung nach dem Deaktivieren, ist Fatal gesetzt ('Rolle deaktiviert,
+            Neuaktivierung fehlgeschlagen'); der Member wird dann Failed.
+          - SignIn: die Rolle ist aktiv und fehlt nur im Token.
+        Danach genau eine zweite Anmeldung (Update-GovernanceSessionToken) mit der Rolle des Members und der Rolle zum
+        Beenden: Ein neues Token trägt beide Rollen. Fehlt danach die Rolle oder der Scope im Token, liefert die Funktion
+        das Fehlende; der Member bleibt Ready, und die Beziehungen zählen als TerminationSkipped.
+    .OUTPUTS
+        PSCustomObject mit Ready (bool), Missing (Text oder leer) und Fatal (bool).
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $Session,
 
-    if (-not [bool] (Get-SafeProperty -InputObject $Session -Name 'TerminationRoleReady' -Default $false)) {
-        $problem = [string] (Get-SafeProperty -InputObject $Session -Name 'TerminationRoleProblem' -Default '')
+        [Parameter(Mandatory)]
+        [object] $Pending,
 
-        if ($problem) {
-            return $problem
+        [ValidateRange(1, 1440)]
+        [int] $DurationMinutes,
+
+        [ValidateNotNullOrEmpty()]
+        [string] $Justification = $script:DefaultActivationJustification,
+
+        [string] $TicketNumber = '',
+
+        [string] $TicketSystem = '',
+
+        [int] $ActivationTimeoutSeconds = 60
+    )
+
+    Assert-ActiveSession -Session $Session
+    Assert-SessionKind -Kind Member -Operation 'Complete-TerminationRole'
+
+    $fqdn = [string] $Session.TenantFqdn
+    $plan = $Pending.Plan
+    $action = [string] $Pending.Action
+    $roleText = [string] $plan.RoleName
+    $entries = @($plan.ActiveEntries)
+    $activated = $false
+    $problem = ''
+    $fatal = $false
+
+    if ($action -ne 'SignIn') {
+        $operatorMinutes = if ($PSBoundParameters.ContainsKey('DurationMinutes')) { $DurationMinutes } else { $null }
+
+        try {
+            $duration = Resolve-ActivationDuration -RoleEntry $plan.Entry -TenantFqdn $fqdn -OperatorMinutes $operatorMinutes
+            $durationText = if ($null -ne $duration.Minutes) { "für $($duration.Minutes) Minuten" } else { 'ohne eigene Dauer (der Tenant legt sie fest)' }
+
+            if ($action -eq 'Renew') {
+                $renewalParameters = @{
+                    PrincipalId    = [string] $Pending.PrincipalId
+                    RoleEntry      = $plan.Entry
+                    TenantFqdn     = $fqdn
+                    Justification  = $Justification
+                    TicketNumber   = $TicketNumber
+                    TicketSystem   = $TicketSystem
+                    TimeoutSeconds = $ActivationTimeoutSeconds
+                }
+
+                if ($null -ne $duration.Minutes) {
+                    $renewalParameters.DurationMinutes = $duration.Minutes
+                }
+
+                $entries = @(Invoke-GovernanceRoleRenewal @renewalParameters)
+                $activated = $true
+                $Session.TerminationRoleActivated = $true
+                $grantedMinutes = Get-RoleActivatedMinutes -Entries $entries
+                $grantedText = if ($null -ne $grantedMinutes) { "für $grantedMinutes Minuten" } else { 'ohne Ende' }
+                Write-Log -Symbol Done -Indent 2 -Message (
+                    "Rolle erneuert: Restlaufzeit vorher $($Pending.Lifetime.Minutes) Minuten, aktiviert $grantedText " +
+                    "(Rolle zum Beenden '$roleText' in $fqdn)"
+                )
+            }
+            else {
+                Write-Log -Symbol Action -Indent 2 -Message (
+                    "Die Rolle zum Beenden '$roleText' ist in $fqdn noch nicht aktiv. Aktiviere sie über PIM $durationText..."
+                )
+                $enableParameters = @{
+                    PrincipalId   = [string] $Pending.PrincipalId
+                    RoleEntry     = $plan.Entry
+                    Justification = $Justification
+                    TicketNumber  = $TicketNumber
+                    TicketSystem  = $TicketSystem
+                }
+
+                if ($null -ne $duration.Minutes) {
+                    $enableParameters.DurationMinutes = $duration.Minutes
+                }
+
+                $activation = Enable-GovernancePimRole @enableParameters
+                $entries = @(Wait-GovernanceRoleActivation -RoleEntry $plan.Entry -TimeoutSeconds $ActivationTimeoutSeconds)
+                $activated = -not $activation.AlreadyActive
+                # Sofort festhalten: Scheitert ein späterer Schritt, ist die Rolle in PIM trotzdem aktiviert.
+                $Session.TerminationRoleActivated = $activated
+                $untilUtc = Get-RoleEndUtc -Entries $entries
+                $untilText = if ($null -ne $untilUtc) { ", gültig bis $(Format-UtcAndLocalTime -Utc $untilUtc)" } else { '' }
+                Write-Log -Symbol Done -Indent 2 -Message "PIM-Rolle zum Beenden '$roleText' in $fqdn aktiviert (Status: $($activation.Status)$untilText)."
+            }
+        }
+        catch {
+            $failureText = ([string] $_.Exception.Message).Trim()
+            $fatal = $failureText.StartsWith('Rolle deaktiviert, Neuaktivierung fehlgeschlagen', [System.StringComparison]::Ordinal)
+            $problem = if ($fatal) {
+                $failureText
+            }
+            else {
+                "Rolle '$roleText' konnte über PIM nicht aktiviert werden ($failureText)"
+            }
         }
 
-        return (
-            "Beziehungen werden in '$($Session.TenantFqdn)' nicht beendet: Für das Konto '$($Session.Account)' ist keine " +
-            "Rolle zum Beenden vorbereitet ('$($script:TerminationRoleName)' oder '$($script:FallbackGovernanceRoleName)'; " +
-            "'$($script:PrimaryGovernanceRoleName)' genügt nicht)."
-        )
+        if (-not $problem) {
+            $activatedLifetime = Get-RoleLifetime -Entries $entries
+
+            if ($activatedLifetime.TooShort) {
+                $problem = (
+                    "aktivierte Rolle '$roleText' gilt nur noch $($activatedLifetime.Minutes) Minuten " +
+                    "(erforderlich sind mindestens $($script:MinimumRemainingMinutes) Minuten)"
+                )
+            }
+        }
     }
 
-    return ''
+    if (-not $problem) {
+        if ($plan.IsFallback) {
+            Write-TerminationFallbackWarning -Session $Session -Plan $plan
+        }
+
+        # Genau eine zweite Anmeldung: Das neue Token trägt die Rolle des Members und die Rolle zum Beenden.
+        $updateParameters = @{
+            Session             = $Session
+            RoleEntry           = [pscustomobject]@{
+                RoleName         = [string] $Session.RoleName
+                RoleDefinitionId = [string] $Session.RoleDefinitionId
+            }
+            AdditionalRoleEntry = @($plan.Entry)
+        }
+
+        if ($action -eq 'Renew') {
+            $updateParameters.AfterRenewal = $true
+            $updateParameters.RenewedRoleName = $roleText
+        }
+
+        try {
+            $tokenUpdate = Update-GovernanceSessionToken @updateParameters
+
+            if (@($tokenUpdate.MissingAdditional).Count -gt 0) {
+                $problem = "Rolle '$roleText' fehlt auch nach der zweiten Anmeldung im Claim wids des Tokens"
+            }
+            elseif (@(Get-SafeArray -InputObject $Session.Claims -Name 'Scopes') -notcontains $script:TerminationScope) {
+                $problem = "Berechtigung $($script:TerminationScope) fehlt im neuen Token"
+            }
+        }
+        catch {
+            $problem = (
+                "zweite Anmeldung für die Rolle zum Beenden '$roleText' fehlgeschlagen; das gehaltene Token " +
+                "bleibt in Gebrauch ($(Protect-SensitiveText -Value ([string] $_.Exception.Message).Trim()))"
+            )
+        }
+    }
+
+    if ($problem) {
+        $Session.TerminationRoleProblem = $problem
+
+        return [pscustomobject]@{ Ready = $false; Missing = $problem; Fatal = $fatal }
+    }
+
+    Set-TerminationRoleState -Session $Session -Plan $plan -Entries $entries -Activated $activated
+
+    return [pscustomobject]@{ Ready = $true; Missing = ''; Fatal = $false }
 }
 
 function Get-DelegatedRoleInUse {
@@ -7450,9 +7912,9 @@ function Stop-GovernanceRelationship {
         PATCH /directory/tenantGovernance/governanceRelationships/{id} (v1.0) mit { "status": "terminated" } über
         Invoke-Graph, in der Member-Sitzung. Es gibt keinen Rückfall auf beta; lehnt Graph ab, geht der Fehler an den
         Aufrufer (Invoke-RelationshipTermination protokolliert Status, error.code und error.message). Die Funktion hat
-        bewusst kein ShouldProcess: Die Rückfrage je Beziehung (Invoke-TerminationScan) ersetzt es, und dort heißt
-        -Confirm:$false "nicht beenden". Unter -WhatIf lässt Invoke-Graph nichts durch. Die Antwort zeigt den Zustand nicht
-        verlässlich; ob die Beziehung nicht mehr aktiv ist, prüft Confirm-RelationshipTerminated im Master.
+        bewusst kein ShouldProcess: Die getippte Rückfrage in Invoke-TerminationPhase ersetzt es; -Confirm:$false
+        bedeutet dort "nicht beenden". Unter -WhatIf lässt Invoke-Graph nichts durch. Die Antwort zeigt den Zustand
+        nicht verlässlich; ob die Beziehung nicht mehr aktiv ist, prüft Confirm-RelationshipTerminated im Master.
     .PARAMETER RelationshipId
         ID der Beziehung.
     #>
@@ -7526,20 +7988,28 @@ function Confirm-RelationshipTerminated {
 function Select-CurrentTermination {
     <#
     .SYNOPSIS
-        Prüft die bestätigten Kandidaten vor dem Beenden noch einmal an den Templates und Beziehungen, die der Master jetzt zeigt.
+        Prüft eine bestätigte Beziehung vor dem PATCH noch einmal an den Templates und Beziehungen, die der Master jetzt zeigt.
     .DESCRIPTION
-        Zwischen der Rückfrage und dem Beenden liegen die Anmeldung des Members, die Rollenvorbereitung sowie Anlegen,
-        Annahme und Prüfung der Requests; die Templates hat der Lauf aber nur einmal gelesen. Ändert der Master in der
-        Zwischenzeit ein Template (etwa erhält ein leeres Template Rollen), darf ein früheres Ja nicht mehr gelten. Die
-        Funktion liest deshalb die Templates der Tenant-Gruppe und die Beziehungen des Members erneut (nur lesend, in der
-        Master-Sitzung) und wendet dieselbe Auswahl an wie die Rückfrage (Get-ReconciliationPlan, Get-TerminationCandidate).
-        Ein Kandidat geht weiter, wenn er noch derselbe Fall ist (gleiche Art Orphan oder Empty, gleiche policyId) oder
-        wenn die Beziehung im Master nicht mehr aktiv ist (Invoke-RelationshipTermination zählt sie dann als Gone). Jeder
-        andere Kandidat wird nicht beendet. Lässt sich nicht erneut lesen, wird nichts beendet.
+        Die Phase BEENDEN liest vor den Fragen nur die Beziehungen erneut; die Templates stammen aus der Ermittlung zu
+        Beginn des Members. Zwischen der Ermittlung, der Frage und dem PATCH kann der Master ein Template ändern (etwa
+        erhält ein leeres Template Rollen, oder das Template einer verwaisten Beziehung ist wieder da). Ein Ja darf dann
+        nicht mehr gelten, denn das Beenden ist nicht umkehrbar. Die Funktion liest deshalb nach dem Ja die Templates der
+        Tenant-Gruppe und die Beziehungen des Members erneut (nur lesend, in der Master-Sitzung) und wendet dieselbe Auswahl
+        an wie die Phase BEENDEN (Get-ReconciliationPlan, Get-TerminationCandidate).
+        Ein Eintrag geht weiter, wenn die Beziehung noch derselbe Fall ist (gleiche Art Orphan oder Empty, gleiche
+        policyId) oder im Master nicht mehr aktiv ist (Invoke-RelationshipTermination zählt sie dann als Gone). Jeder
+        andere Eintrag wird nicht beendet und zählt als übersprungen (TerminationSkipped, kein Fehlschlag des Members, weil
+        nichts gesendet wurde). Lässt sich nicht erneut lesen, ist das Präfix unbekannt oder liefert der Master kein
+        einziges Template, wird nichts beendet: Eine leere Liste darf nie jede Beziehung zum Orphan machen.
+        Jede Entscheidung wird mit Beziehungs-ID, policyId, Templatename, Antwort und Ergebnis protokolliert.
+    .PARAMETER Confirmed
+        Einträge mit Candidate (oder Kandidaten direkt) und Answer (protokollierte Antwort), wie Invoke-RelationshipTermination
+        sie erwartet. Die Einträge werden unverändert weitergegeben.
     .PARAMETER Prefix
         Template-Präfix der Tenant-Gruppe des Members.
     .OUTPUTS
-        PSCustomObject mit Proceed (Kandidaten) und Failed (je Eintrag Candidate und Reason).
+        PSCustomObject mit Proceed (die weitergehenden Einträge), Skipped (je Eintrag Candidate und Reason) und
+        Relationship (die frisch gelesenen Beziehungen des Members; leer, wenn nicht gelesen werden konnte).
     #>
     param(
         [Parameter(Mandatory)]
@@ -7561,53 +8031,107 @@ function Select-CurrentTermination {
     )
 
     $proceed = [System.Collections.Generic.List[object]]::new()
-    $failed = [System.Collections.Generic.List[object]]::new()
+    $skipped = [System.Collections.Generic.List[object]]::new()
 
-    try {
-        $read = Use-GovernanceSession -Session $MasterSession -ScriptBlock {
-            $known = [System.Collections.Generic.List[object]]::new()
-            $managedTemplates = @(Get-ManagedTemplate -Prefix $Prefix -AllTemplate $known)
+    # Je Eintrag der Kandidat und die protokollierte Antwort (wie in Invoke-RelationshipTermination).
+    $entries = [System.Collections.Generic.List[object]]::new()
 
-            [pscustomobject]@{
-                Template      = $managedTemplates
-                KnownTemplate = $known.ToArray()
-                Relationship  = @(Get-GovernanceRelationship -GovernedTenantId $MemberTenantId -GoverningTenantId $MasterTenantId)
+    foreach ($item in @($Confirmed)) {
+        $nestedCandidate = Get-SafeProperty -InputObject $item -Name 'Candidate'
+        $candidate = if ($null -ne $nestedCandidate) { $nestedCandidate } else { $item }
+        $candidateId = [string] $candidate.Id
+        $answerText = if ($null -ne $nestedCandidate) { [string] (Get-SafeProperty -InputObject $item -Name 'Answer' -Default '') } else { '' }
+
+        if (-not $answerText) {
+            $answerText = "'$($candidateId.Substring(0, [Math]::Min(8, $candidateId.Length)))'"
+        }
+
+        $entries.Add([pscustomobject]@{ Item = $item; Candidate = $candidate; Answer = $answerText })
+    }
+
+    $skipEntry = {
+        param(
+            [Parameter(Mandatory)]
+            [object] $Entry,
+
+            [Parameter(Mandatory)]
+            [string] $Reason
+        )
+
+        $skipped.Add([pscustomobject]@{ Candidate = $Entry.Candidate; Reason = $Reason })
+        Write-Log -Level WARN -Indent 2 -Message (
+            "${MemberFqdn}: $(Get-TerminationLabel -Candidate $Entry.Candidate): Antwort $($Entry.Answer), " +
+            "Ergebnis: übersprungen ($Reason)."
+        )
+    }
+
+    $read = $null
+    $failure = ''
+
+    if (-not $Prefix) {
+        $failure = 'das Template-Präfix der Tenant-Gruppe ist nicht bekannt'
+    }
+    else {
+        try {
+            $read = Use-GovernanceSession -Session $MasterSession -ScriptBlock {
+                $known = [System.Collections.Generic.List[object]]::new()
+                $managedTemplates = @(Get-ManagedTemplate -Prefix $Prefix -AllTemplate $known)
+
+                [pscustomobject]@{
+                    Template      = $managedTemplates
+                    KnownTemplate = $known.ToArray()
+                    Relationship  = @(Get-GovernanceRelationship -GovernedTenantId $MemberTenantId -GoverningTenantId $MasterTenantId)
+                }
             }
         }
-        $reconciliationParameters = @{
-            Template      = @($read.Template)
-            KnownTemplate = @($read.KnownTemplate)
-            Relationship  = @($read.Relationship)
+        catch {
+            $failure = Get-GraphFailureMessage -ErrorRecord $_ -ForbiddenMessage $script:MasterForbiddenMessage
         }
-        $reconciliation = Get-ReconciliationPlan @reconciliationParameters
-        $offered = @(Get-TerminationCandidate -Reconciliation $reconciliation -TemplatesLoaded (@($read.KnownTemplate).Count -gt 0))
-        $activeIds = @(
-            @($read.Relationship) |
-                Where-Object { [string] (Get-SafeProperty -InputObject $_ -Name 'status') -eq 'active' } |
-                ForEach-Object { [string] (Get-SafeProperty -InputObject $_ -Name 'id') }
-        )
     }
-    catch {
-        $failure = Get-GraphFailureMessage -ErrorRecord $_ -ForbiddenMessage $script:MasterForbiddenMessage
+
+    if ($null -eq $read) {
         $reason = (
-            'Die Templates und Beziehungen konnten vor dem Beenden im Master nicht erneut gelesen werden: ' +
-            "$failure Es wird nichts beendet."
+            'Die Templates und Beziehungen konnten nach der Bestätigung im Master nicht erneut gelesen werden ' +
+            "($failure); es wird nichts beendet"
         )
 
-        foreach ($candidate in @($Confirmed)) {
-            $failed.Add([pscustomobject]@{ Candidate = $candidate; Reason = $reason })
+        foreach ($entry in $entries) {
+            & $skipEntry $entry $reason
         }
 
-        Write-Log -Level WARN -Message "${MemberFqdn}: $reason"
-
-        foreach ($candidate in @($Confirmed)) {
-            Write-Log -Level WARN -Message "${MemberFqdn}: $(Get-TerminationLabel -Candidate $candidate) wird nicht beendet; der Grund steht in der Meldung davor."
-        }
-
-        return [pscustomobject]@{ Proceed = @(); Failed = $failed.ToArray() }
+        return [pscustomobject]@{ Proceed = @(); Skipped = $skipped.ToArray(); Relationship = @() }
     }
 
-    foreach ($candidate in @($Confirmed)) {
+    $freshRelationships = @($read.Relationship)
+
+    if (@($read.KnownTemplate).Count -eq 0) {
+        $reason = (
+            'Der Master liefert beim erneuten Lesen kein einziges Template; eine leere Liste ist keine Grundlage zum ' +
+            'Beenden, die Beziehung wird nicht beendet'
+        )
+
+        foreach ($entry in $entries) {
+            & $skipEntry $entry $reason
+        }
+
+        return [pscustomobject]@{ Proceed = @(); Skipped = $skipped.ToArray(); Relationship = $freshRelationships }
+    }
+
+    $reconciliationParameters = @{
+        Template      = @($read.Template)
+        KnownTemplate = @($read.KnownTemplate)
+        Relationship  = $freshRelationships
+    }
+    $reconciliation = Get-ReconciliationPlan @reconciliationParameters
+    $offered = @(Get-TerminationCandidate -Reconciliation $reconciliation -TemplatesLoaded $true)
+    $activeIds = @(
+        $freshRelationships |
+            Where-Object { [string] (Get-SafeProperty -InputObject $_ -Name 'status') -eq 'active' } |
+            ForEach-Object { [string] (Get-SafeProperty -InputObject $_ -Name 'id') }
+    )
+
+    foreach ($entry in $entries) {
+        $candidate = $entry.Candidate
         $id = [string] $candidate.Id
         $stillTheSame = @(
             $offered | Where-Object {
@@ -7617,49 +8141,43 @@ function Select-CurrentTermination {
         ).Count -gt 0
 
         if ($stillTheSame -or $activeIds -notcontains $id) {
-            $proceed.Add($candidate)
+            $proceed.Add($entry.Item)
             continue
         }
 
         $reason = (
             "Nach dem erneuten Lesen der Templates im Master ist die Beziehung kein Fall '$($candidate.Kind)' mehr (ein " +
-            'Template oder die Beziehung hat sich seit der Rückfrage geändert); sie wird nicht beendet.'
+            'Template oder die Beziehung hat sich seit der Rückfrage geändert); sie wird nicht beendet'
         )
-        $failed.Add([pscustomobject]@{ Candidate = $candidate; Reason = $reason })
-        Write-Log -Level WARN -Message "${MemberFqdn}: $(Get-TerminationLabel -Candidate $candidate): $reason"
+        & $skipEntry $entry $reason
     }
 
-    return [pscustomobject]@{ Proceed = $proceed.ToArray(); Failed = $failed.ToArray() }
+    return [pscustomobject]@{ Proceed = $proceed.ToArray(); Skipped = $skipped.ToArray(); Relationship = $freshRelationships }
 }
 
 function Invoke-RelationshipTermination {
     <#
     .SYNOPSIS
-        Beendet die bestätigten Beziehungen im Member, eine nach der anderen, und prüft jede im Master.
+        Beendet die durch getippte Eingabe bestätigten Beziehungen im Member einzeln und prüft jede im Master.
     .DESCRIPTION
-        Der Aufruf gehört in die Member-Sitzung und folgt in Phase 2 zuletzt: nach dem Anlegen, der Annahme und der
-        Prüfung der Requests. Gestoppt wird nur das Beenden; angelegte und angenommene Requests bleiben. Ablauf:
-          1. Voraussetzungen (Get-TerminationPrerequisiteProblem): der optionale Scope und die Rolle zum Beenden; dazu
-             beide Sitzungen noch mindestens 5 Minuten. Fehlt etwas, wird keine Beziehung beendet; die Meldung nennt
-             Tenant, Konto und das Fehlende.
-          2. Die Beziehungen des Members frisch im Master lesen (mit den Snapshots; die in diesem Lauf erneuerten sind
-             dabei). Eine Beziehung, die nicht mehr aktiv ist, wird nicht angefasst. Hat sie sich seit der Rückfrage
-             geändert (createdType, policyId), wird sie nicht beendet.
-          3. Selbstaussperrung (nur Weg über Delegation: Die Rolle kommt aus einer Beziehung): Vor jedem Beenden prüft
-             die Funktion an den Snapshots der verbleibenden aktiven Beziehungen, ob sie jede Rolle der Sitzung noch
-             gewähren. Täte das keine, wird diese Beziehung nicht beendet (mit Begründung). Beziehungen, die eine solche
-             Rolle gewähren, kommen zuletzt. Ob das Konto Mitglied der Gruppe ist, die die Rolle erhält, prüft das
-             Skript nicht.
-          4. PATCH status = terminated (Stop-GovernanceRelationship), dann im Master mit Backoff prüfen, dass die Beziehung
-             nicht mehr aktiv ist (Confirm-RelationshipTerminated). Lehnt Graph ab, stehen Status, error.code und
-             error.message im Log; es gibt keinen Rückfall auf beta. Nach der Ablehnung ohne HTTP-Antwort (etwa ein
-             geöffneter Schutzschalter) werden keine weiteren Beziehungen versucht.
-        Jede bestätigte Beziehung endet als beendet (Terminated) oder als nicht beendet (Failed) mit Grund.
+        Der Aufruf gehört in die Member-Sitzung und läuft in der Phase BEENDEN nach den Rückfragen:
+          1. Beziehungen, die eine Rolle der aktuellen Sitzung gewähren (Weg über Delegation), werden ans Ende gestellt,
+             damit sie zuletzt beendet werden.
+          2. Vor jedem PATCH prüft der Schutz vor Selbstaussperrung (Get-TerminationLockout) an den verbleibenden aktiven
+             Beziehungen (einschließlich der in diesem Lauf angelegten und erneuerten), ob jede Rolle der Sitzung weiter
+             gewährt wird. Täte das keine mehr, wird diese Beziehung mit einer Warnung übersprungen (Skipped, kein
+             Fehlschlag des Members).
+          3. PATCH status = terminated (v1.0, Stop-GovernanceRelationship) über Invoke-Graph, einzeln nacheinander, dann im
+             Master mit Backoff prüfen, dass die Beziehung nicht mehr aktiv ist (Confirm-RelationshipTerminated). Es gibt
+             keinen Rückfall auf beta. Scheitert der PATCH oder die Prüfung im Master, zählt die Beziehung als Failed.
     .PARAMETER Confirmed
-        Die bestätigten Kandidaten (Confirmed aus Invoke-TerminationScan).
+        Einträge mit Candidate (oder Kandidaten direkt), Answer (protokollierte Antwort) und optional IsCarrier.
+    .PARAMETER FreshRelationship
+        Optional. Bereits frisch im Master gelesene Beziehungen des Members; ohne Angabe liest die Funktion sie selbst.
+        Die Phase BEENDEN übergibt hier die Beziehungen, die Select-CurrentTermination nach dem Ja gelesen hat.
     .OUTPUTS
-        PSCustomObject mit Terminated (Kandidaten), Failed (je Eintrag Candidate und Reason) und Gone (Kandidaten, die im
-        Master schon nicht mehr aktiv waren; sie zählen weder als beendet noch als fehlgeschlagen).
+        PSCustomObject mit Terminated (Kandidaten), Failed (je Eintrag Candidate und Reason), Skipped (je Eintrag Candidate
+        und Reason) und Gone (Kandidaten, die im Master schon nicht mehr aktiv waren).
     #>
     param(
         [Parameter(Mandatory)]
@@ -7681,7 +8199,14 @@ function Invoke-RelationshipTermination {
         [string] $MemberFqdn,
 
         [Parameter(Mandatory)]
-        [int] $TimeoutSeconds
+        [int] $TimeoutSeconds,
+
+        [AllowNull()]
+        [object[]] $FreshRelationship = $null,
+
+        [int] $PositionOffset = 0,
+
+        [int] $TotalCount = 0
     )
 
     Assert-ActiveSession -Session $MemberSession
@@ -7689,53 +8214,62 @@ function Invoke-RelationshipTermination {
 
     $terminated = [System.Collections.Generic.List[object]]::new()
     $failed = [System.Collections.Generic.List[object]]::new()
+    $skipped = [System.Collections.Generic.List[object]]::new()
     $gone = [System.Collections.Generic.List[object]]::new()
     $terminatedIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
-    $failAll = {
-        param([string] $Reason)
+    $normalized = @(
+        foreach ($item in @($Confirmed)) {
+            $nestedCandidate = Get-SafeProperty -InputObject $item -Name 'Candidate'
 
-        foreach ($candidate in @($Confirmed)) {
-            $failed.Add([pscustomobject]@{ Candidate = $candidate; Reason = $Reason })
-        }
-
-        Write-Log -Level WARN -Message "${MemberFqdn}: Es wurde keine Beziehung beendet: $Reason"
-
-        foreach ($candidate in @($Confirmed)) {
-            Write-Log -Level WARN -Message "${MemberFqdn}: $(Get-TerminationLabel -Candidate $candidate) wird nicht beendet; der Grund steht in der Meldung davor."
-        }
-    }
-
-    $prerequisite = Get-TerminationPrerequisiteProblem -Session $MemberSession
-
-    if ($prerequisite) {
-        & $failAll $prerequisite
-
-        return [pscustomobject]@{ Terminated = @(); Failed = $failed.ToArray(); Gone = @() }
-    }
-
-    try {
-        $null = Assert-SessionLifetime -Session $MemberSession -MinimumMinutes $script:Phase2MinimumMinutes -IncludeTerminationRole
-        $null = Assert-SessionLifetime -Session $MasterSession -MinimumMinutes $script:Phase2MinimumMinutes
-    }
-    catch {
-        & $failAll "$($_.Exception.Message) Es wurde nichts beendet."
-
-        return [pscustomobject]@{ Terminated = @(); Failed = $failed.ToArray(); Gone = @() }
-    }
-
-    try {
-        $fresh = @(
-            Use-GovernanceSession -Session $MasterSession -ScriptBlock {
-                @(Get-GovernanceRelationship -GovernedTenantId $MemberTenantId -GoverningTenantId $MasterTenantId)
+            if ($null -ne $nestedCandidate) {
+                $ans = [string] (Get-SafeProperty -InputObject $item -Name 'Answer' -Default '')
+                [pscustomobject]@{
+                    Candidate = $nestedCandidate
+                    Answer    = if ($ans) { $ans } else { "'$(([string] $nestedCandidate.Id).Substring(0, [Math]::Min(8, ([string] $nestedCandidate.Id).Length)))'" }
+                }
             }
-        )
-    }
-    catch {
-        $failure = Get-GraphFailureMessage -ErrorRecord $_ -ForbiddenMessage $script:MasterForbiddenMessage
-        & $failAll "Die Beziehungen konnten vor dem Beenden im Master nicht gelesen werden: $failure"
+            else {
+                $cid = [string] $item.Id
+                [pscustomobject]@{
+                    Candidate = $item
+                    Answer    = "'$($cid.Substring(0, [Math]::Min(8, $cid.Length)))'"
+                }
+            }
+        }
+    )
 
-        return [pscustomobject]@{ Terminated = @(); Failed = $failed.ToArray(); Gone = @() }
+    if ($null -ne $FreshRelationship) {
+        $fresh = @($FreshRelationship)
+    }
+    else {
+        try {
+            $fresh = @(
+                Use-GovernanceSession -Session $MasterSession -ScriptBlock {
+                    @(Get-GovernanceRelationship -GovernedTenantId $MemberTenantId -GoverningTenantId $MasterTenantId)
+                }
+            )
+        }
+        catch {
+            $failure = Get-GraphFailureMessage -ErrorRecord $_ -ForbiddenMessage $script:MasterForbiddenMessage
+            $reason = "Die Beziehungen konnten vor dem Beenden im Master nicht gelesen werden: $failure"
+            Write-Log -Level WARN -Indent 2 -Message "${MemberFqdn}: $reason"
+
+            foreach ($entry in $normalized) {
+                $skipped.Add([pscustomobject]@{ Candidate = $entry.Candidate; Reason = $reason })
+                Write-Log -Level WARN -Indent 2 -Message (
+                    "${MemberFqdn}: $(Get-TerminationLabel -Candidate $entry.Candidate): Antwort $($entry.Answer), " +
+                    "Ergebnis: übersprungen ($reason)."
+                )
+            }
+
+            return [pscustomobject]@{
+                Terminated = @()
+                Failed     = @()
+                Skipped    = $skipped.ToArray()
+                Gone       = @()
+            }
+        }
     }
 
     $roleInUse = @(Get-DelegatedRoleInUse -Session $MemberSession)
@@ -7749,12 +8283,14 @@ function Invoke-RelationshipTermination {
     $others = [System.Collections.Generic.List[object]]::new()
     $carriers = [System.Collections.Generic.List[object]]::new()
 
-    foreach ($candidate in @($Confirmed)) {
+    foreach ($entry in $normalized) {
+        $candidate = $entry.Candidate
         $isCarrier = $false
+        $relationshipObj = if ($freshById.ContainsKey([string] $candidate.Id)) { $freshById[[string] $candidate.Id] } else { $candidate.Relationship }
 
         foreach ($role in $roleInUse) {
             $grantParameters = @{
-                Relationship     = $freshById[[string] $candidate.Id]
+                Relationship     = $relationshipObj
                 RoleDisplayName  = [string] $role.Name
                 RoleDefinitionId = [string] $role.Id
             }
@@ -7764,10 +8300,12 @@ function Invoke-RelationshipTermination {
             }
         }
 
-        if ($isCarrier) { $carriers.Add($candidate) } else { $others.Add($candidate) }
+        if ($isCarrier) { $carriers.Add($entry) } else { $others.Add($entry) }
     }
 
     $ordered = @($others) + @($carriers)
+    $totalOrdered = $ordered.Count
+    $position = 0
     $abortReason = ''
 
     # Nach einer Rollenaktivierung dieser Sitzung darf Invoke-Graph einmal HTTP 403 wiederholen (Verzeichnisreplikation).
@@ -7776,13 +8314,22 @@ function Invoke-RelationshipTermination {
     }
 
     try {
-        foreach ($candidate in $ordered) {
+        foreach ($entry in $ordered) {
+            $position++
+            $candidate = $entry.Candidate
+            $answerText = [string] $entry.Answer
             $id = [string] $candidate.Id
             $label = Get-TerminationLabel -Candidate $candidate
+            $displayPosition = $PositionOffset + $position
+            $displayTotal = if ($TotalCount -gt 0) { $TotalCount } else { $totalOrdered }
+            $stepCounter = "Beenden $displayPosition von $displayTotal"
 
             if ($abortReason) {
-                $failed.Add([pscustomobject]@{ Candidate = $candidate; Reason = "nicht versucht: $abortReason" })
-                Write-Log -Level WARN -Message "${MemberFqdn}: $label wird nicht beendet (nicht versucht): $abortReason"
+                $reason = "nicht versucht: $abortReason"
+                $skipped.Add([pscustomobject]@{ Candidate = $candidate; Reason = $reason })
+                Write-Log -Level WARN -Indent 2 -Counter $stepCounter -Message (
+                    "${MemberFqdn}: ${label}: Antwort $answerText, Ergebnis: übersprungen ($reason)."
+                )
                 continue
             }
 
@@ -7791,7 +8338,9 @@ function Invoke-RelationshipTermination {
 
             if ($null -eq $current -or $currentStatus -ne 'active') {
                 $gone.Add($candidate)
-                Write-Log -Message "${MemberFqdn}: $label ist im Master nicht mehr aktiv; es wird nichts gesendet."
+                Write-Log -Symbol Info -Indent 2 -Counter $stepCounter -Message (
+                    "${MemberFqdn}: ${label}: Antwort $answerText, Ergebnis: bereits nicht mehr aktiv; es wird nichts gesendet."
+                )
                 continue
             }
 
@@ -7799,8 +8348,10 @@ function Invoke-RelationshipTermination {
 
             if (-not (Test-TerminationEligible -Relationship $current) -or $currentPolicy.PolicyId -ne $candidate.PolicyId) {
                 $reason = 'Die Beziehung hat sich seit der Rückfrage geändert (createdType oder policyId); sie wird nicht beendet.'
-                $failed.Add([pscustomobject]@{ Candidate = $candidate; Reason = $reason })
-                Write-Log -Level WARN -Message "${MemberFqdn}: ${label}: $reason"
+                $skipped.Add([pscustomobject]@{ Candidate = $candidate; Reason = $reason })
+                Write-Log -Level WARN -Indent 2 -Counter $stepCounter -Message (
+                    "${MemberFqdn}: ${label}: Antwort $answerText, Ergebnis: übersprungen ($reason)"
+                )
                 continue
             }
 
@@ -7820,17 +8371,20 @@ function Invoke-RelationshipTermination {
                     $reason = (
                         'Selbstaussperrung: Nach dem Beenden gewährt keine verbleibende aktive Beziehung (Snapshot) mehr die ' +
                         "Rolle $lostText, die dieses Konto über Delegation trägt; $($remaining.Count) aktive Beziehung(en) " +
-                        'bleiben. Die Beziehung wird nicht beendet.'
+                        'bleiben. Die Beziehung wird übersprungen.'
                     )
-                    $failed.Add([pscustomobject]@{ Candidate = $candidate; Reason = $reason })
-                    Write-Log -Level WARN -Message "${MemberFqdn}: ${label}: $reason"
+                    $skipped.Add([pscustomobject]@{ Candidate = $candidate; Reason = $reason })
+                    Write-Log -Level WARN -Indent 2 -Counter $stepCounter -Message (
+                        "${MemberFqdn}: ${label}: Antwort $answerText, Ergebnis: übersprungen ($reason)"
+                    )
                     continue
                 }
             }
 
-            Write-Log -Symbol Action -Indent 2 -Message (
-                "${MemberFqdn}: Beende ${label}: PATCH $($script:RelationshipsEndpoint)/$id mit status = terminated " +
-                "(Rolle: $($MemberSession.TerminationRoleName))."
+            # Der Zähler steht nur einmal in der Zeile: als -Counter vor dem Text.
+            Write-Log -Symbol Action -Indent 2 -Counter $stepCounter -Message (
+                "${MemberFqdn}: Beende ${label}: PATCH $($script:RelationshipsEndpoint)/$id mit status = " +
+                "terminated (Rolle: $($MemberSession.TerminationRoleName), Antwort: $answerText)."
             )
 
             try {
@@ -7846,7 +8400,9 @@ function Invoke-RelationshipTermination {
                     "PATCH nicht abgeschlossen: $(Protect-SensitiveText -Value $_.Exception.Message)"
                 }
                 $failed.Add([pscustomobject]@{ Candidate = $candidate; Reason = $reason })
-                Write-Log -Level WARN -Message "${MemberFqdn}: ${label}: Das Beenden ist fehlgeschlagen (kein Rückfall auf beta): $reason"
+                Write-Log -Level WARN -Indent 2 -Counter $stepCounter -Message (
+                    "${MemberFqdn}: ${label}: Antwort $answerText, Ergebnis: fehlgeschlagen (kein Rückfall auf beta: $reason)"
+                )
 
                 if ($statusCode -eq 0) {
                     $abortReason = 'Der Aufruf hatte keine HTTP-Antwort (Schutzschalter oder Übertragungsfehler); weitere Aufrufe würden ebenfalls scheitern.'
@@ -7856,7 +8412,9 @@ function Invoke-RelationshipTermination {
             }
 
             [void] $terminatedIds.Add($id)
-            Write-Log -Symbol Action -Indent 2 -Message "${MemberFqdn}: PATCH für $label gesendet; prüfe im Master, dass die Beziehung nicht mehr aktiv ist."
+            Write-Log -Symbol Action -Indent 2 -Counter $stepCounter -Message (
+                "${MemberFqdn}: PATCH für $label gesendet; prüfe im Master, dass die Beziehung nicht mehr aktiv ist."
+            )
             $verifyParameters = @{
                 RelationshipId = $id
                 MasterTenantId = $MasterTenantId
@@ -7873,14 +8431,18 @@ function Invoke-RelationshipTermination {
                 $failure = Get-GraphFailureMessage -ErrorRecord $_ -ForbiddenMessage $script:MasterForbiddenMessage
                 $reason = "PATCH gesendet, aber die Prüfung im Master schlug fehl: $failure"
                 $failed.Add([pscustomobject]@{ Candidate = $candidate; Reason = $reason })
-                Write-Log -Level WARN -Message "${MemberFqdn}: ${label}: $reason"
+                Write-Log -Level WARN -Indent 2 -Counter $stepCounter -Message (
+                    "${MemberFqdn}: ${label}: Antwort $answerText, Ergebnis: fehlgeschlagen ($reason)"
+                )
                 continue
             }
 
             if ($verification.Terminated) {
                 $terminated.Add($candidate)
                 $statusText = if ($verification.Found) { "Status im Master: $($verification.Status)" } else { 'im Master nicht mehr gelistet' }
-                Write-Log -Symbol Done -Indent 2 -Message "${MemberFqdn}: ${label}: beendet ($statusText)."
+                Write-Log -Symbol Done -Indent 2 -Counter $stepCounter -Message (
+                    "${MemberFqdn}: ${label}: Antwort $answerText, Ergebnis: beendet ($statusText)."
+                )
             }
             else {
                 $reason = (
@@ -7888,7 +8450,9 @@ function Invoke-RelationshipTermination {
                     '(Propagation-Timeout); ob sie beendet wird, ist im Master zu prüfen.'
                 )
                 $failed.Add([pscustomobject]@{ Candidate = $candidate; Reason = $reason })
-                Write-Log -Level WARN -Message "${MemberFqdn}: ${label}: $reason"
+                Write-Log -Level WARN -Indent 2 -Counter $stepCounter -Message (
+                    "${MemberFqdn}: ${label}: Antwort $answerText, Ergebnis: fehlgeschlagen ($reason)"
+                )
             }
         }
     }
@@ -7899,7 +8463,579 @@ function Invoke-RelationshipTermination {
     return [pscustomobject]@{
         Terminated = $terminated.ToArray()
         Failed     = $failed.ToArray()
+        Skipped    = $skipped.ToArray()
         Gone       = $gone.ToArray()
+    }
+}
+
+function Invoke-TerminationPhase {
+    <#
+    .SYNOPSIS
+        Führt die Phase BEENDEN am Ende eines Members in derselben Member-Sitzung aus.
+    .DESCRIPTION
+        Läuft erst nach Anmeldung, Rolle, Abgleich, Anlegen, Annahme und Prüfung der Requests:
+          1. Gab es beim Anlegen, bei der Annahme oder bei der Prüfung der Requests Probleme (-HasPriorProblem), wird
+             nichts gefragt und nichts beendet; die Kandidaten zählen als TerminationSkipped.
+          2. Liest die aktiven Beziehungen des Members frisch im Master und klassifiziert erneut (Get-ReconciliationPlan,
+             Get-TerminationCandidate). Angeboten werden nur Beziehungen, die weiterhin Orphan oder Empty sind; eine in
+             diesem Lauf erneuerte oder angelegte Beziehung (-ExcludeRelationshipId, -ExcludePolicyId) wird nie angeboten.
+          3. Unter -WhatIf: gibt die Fragen mit allen Angaben als Liste aus, fragt nichts und beendet nichts.
+             Mit -Confirm:$false oder in einer nicht interaktiven Sitzung: fragt nichts, beendet nichts und protokolliert
+             eine WARNING, dass Kandidaten vorliegen.
+          4. Prüft vor jeder Frage die Voraussetzungen (Resolve-TerminationPrerequisite: Scope
+             TenantGovernance-Relationship.ReadWrite.All im Token und die Rolle zum Beenden; dazu mindestens 5 Minuten
+             Restlaufzeit beider Sitzungen). Fehlt etwas, wird nichts gefragt: Es erscheint genau eine WARNING mit Tenant,
+             Konto, dem Fehlenden und der Liste der Beziehungen, die angeboten worden wären, und die Beziehungen zählen als
+             TerminationSkipped (kein Fehlschlag des Members; Status bleibt Ready). Auf dem Weg über PIM wird vor der ersten
+             Frage nichts aktiviert: Muss die Rolle zum Beenden aktiviert, erneuert (nur mit -RenewExpiringRole) oder per
+             zweiter Anmeldung ins Token übernommen werden, geschieht das genau einmal nach der ersten richtig getippten
+             Bestätigung (Complete-TerminationRole, eine zweite Anmeldung für beide Rollen). Scheitert das, erscheint
+             genau eine WARNING; diese und alle folgenden Beziehungen zählen als TerminationSkipped. Scheitert eine
+             Erneuerung nach dem Deaktivieren, liefert RoleFailure die Meldung, und der Member wird Failed.
+          5. Stellt die Frage einzeln je Beziehung nacheinander, nie "Ja, alle": der Operator tippt die ersten 8 Zeichen
+             der Beziehungs-ID (Read-TerminationAnswer, Test-TerminationConfirmation; alles andere einschließlich leer =
+             Nein). Jede Entscheidung wird mit Beziehungs-ID, policyId, Templatename, Antwort und Ergebnis protokolliert.
+             Eine abgelehnte Beziehung zählt als Declined und erscheint in der Zusammenfassung als "nicht beendet".
+          6. Liest nach jedem Ja und vor dem PATCH die Templates der Tenant-Gruppe und die Beziehungen des Members erneut im
+             Master (Select-CurrentTermination); ist die Beziehung nicht mehr derselbe Fall (etwa hat ein leeres Template
+             inzwischen Rollen), wird sie nicht beendet und zählt als TerminationSkipped. Nach einem Nein wird nichts
+             erneut gelesen. Beendet die bestätigten Beziehungen dann einzeln über Invoke-RelationshipTermination (PATCH
+             status = terminated in v1.0, Prüfung im Master mit Backoff; Schutz vor Selbstaussperrung; Träger der
+             Sitzungsrolle zuletzt).
+          7. Nach der letzten Beendigung: liest die aktiven Beziehungen im Master erneut und protokolliert je beendeter
+             Beziehung, welche Rollen weiterhin über aktive Beziehungen gewährt werden und welche entfallen sind
+             (Write-TerminationRoleCoverage; nur anhand der Snapshots, keine Abfrage der Rollenzuweisungen im Member).
+    .OUTPUTS
+        PSCustomObject mit Terminated (int), Failed (Array von { Candidate; Reason }), Skipped (int), Declined (int) und
+        RoleFailure (Text oder leer).
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $MemberSession,
+
+        [Parameter(Mandatory)]
+        [object] $MasterSession,
+
+        [Parameter(Mandatory)]
+        [object] $Plan,
+
+        [object[]] $InitialCandidates = @(),
+
+        [string[]] $ExcludeRelationshipId = @(),
+
+        [string[]] $ExcludePolicyId = @(),
+
+        [int] $PlannedNewCount = 0,
+
+        [switch] $HasPriorProblem,
+
+        [ValidateRange(1, 1440)]
+        [int] $RoleActivationDurationMinutes,
+
+        [ValidateNotNullOrEmpty()]
+        [string] $RoleActivationJustification = $script:DefaultActivationJustification,
+
+        [string] $RoleActivationTicketNumber = '',
+
+        [string] $RoleActivationTicketSystem = '',
+
+        [switch] $RenewExpiringRole,
+
+        [Parameter(Mandatory)]
+        [int] $TimeoutSeconds
+    )
+
+    Assert-ActiveSession -Session $MemberSession
+    Assert-SessionKind -Kind Member -Operation 'Invoke-TerminationPhase'
+
+    $memberFqdn = [string] $MemberSession.TenantFqdn
+    $memberId = [string] $MemberSession.TenantId
+    $masterId = [string] $MasterSession.TenantId
+    $managed = @(Get-SafeArray -InputObject $Plan -Name 'Templates')
+    $knownTemplates = @(Get-SafeArray -InputObject $Plan -Name 'KnownTemplates')
+    $templatesLoaded = [bool] (
+        Get-SafeProperty -InputObject $Plan -Name 'TemplatesLoaded' -Default ($managed.Count -gt 0 -or $knownTemplates.Count -gt 0)
+    )
+
+    Write-Phase -Title 'BEENDEN' -Kind Step
+
+    $formatCandidateList = {
+        param([object[]] $Items)
+
+        @(
+            foreach ($item in @($Items)) {
+                "$($item.Id) ($($item.Kind), policyId '$($item.PolicyId)', Template $(Get-TerminationTemplateText -Candidate $item))"
+            }
+        ) -join '; '
+    }
+
+    if ($HasPriorProblem -and -not $WhatIfPreference) {
+        $initialCount = @($InitialCandidates).Count
+        $initialList = & $formatCandidateList $InitialCandidates
+        Write-Log -Level WARN -Indent 2 -Message (
+            "${memberFqdn}: Phase 2 meldet Probleme beim Anlegen, bei der Annahme oder bei der Prüfung der Requests; " +
+            "es wird nichts gefragt und nichts beendet (TerminationSkipped = $initialCount): $initialList."
+        )
+
+        return [pscustomobject]@{ Terminated = 0; Failed = @(); Skipped = $initialCount; Declined = 0; RoleFailure = '' }
+    }
+
+    try {
+        $freshRelationships = @(
+            Use-GovernanceSession -Session $MasterSession -ScriptBlock {
+                @(Get-GovernanceRelationship -GovernedTenantId $memberId -GoverningTenantId $masterId)
+            }
+        )
+    }
+    catch {
+        $failure = Get-GraphFailureMessage -ErrorRecord $_ -ForbiddenMessage $script:MasterForbiddenMessage
+        $initialCount = @($InitialCandidates).Count
+        $initialList = & $formatCandidateList $InitialCandidates
+        Write-Log -Level WARN -Indent 2 -Message (
+            "${memberFqdn}: Die aktiven Beziehungen konnten in der Phase BEENDEN im Master nicht erneut gelesen werden " +
+            "($failure); es wird nichts gefragt und nichts beendet (TerminationSkipped = $initialCount): $initialList."
+        )
+
+        return [pscustomobject]@{ Terminated = 0; Failed = @(); Skipped = $initialCount; Declined = 0; RoleFailure = '' }
+    }
+
+    $reconciliationParameters = @{
+        Template      = $managed
+        KnownTemplate = $knownTemplates
+        Relationship  = $freshRelationships
+    }
+    $freshReconciliation = Get-ReconciliationPlan @reconciliationParameters
+    $candidateParameters = @{
+        Reconciliation        = $freshReconciliation
+        TemplatesLoaded       = $templatesLoaded
+        ExcludeRelationshipId = $ExcludeRelationshipId
+        ExcludePolicyId       = $ExcludePolicyId
+    }
+    $candidates = @(Get-TerminationCandidate @candidateParameters)
+
+    if ($candidates.Count -eq 0) {
+        Write-Log -Symbol Info -Indent 2 -Message (
+            "${memberFqdn}: Nach dem erneuten Lesen der aktiven Beziehungen liegt keine zu beendende Beziehung (Orphan oder Empty) mehr vor."
+        )
+
+        return [pscustomobject]@{ Terminated = 0; Failed = @(); Skipped = 0; Declined = 0; RoleFailure = '' }
+    }
+
+    $candidateListText = & $formatCandidateList $candidates
+    $mode = Get-TerminationPromptMode
+
+    if ($mode -eq 'WhatIf') {
+        $roleInUse = @(Get-DelegatedRoleInUse -Session $MemberSession)
+        $totalCandidates = $candidates.Count
+        $position = 0
+
+        foreach ($candidate in $candidates) {
+            $position++
+            $contextParameters = @{
+                Candidate           = $candidate
+                Position            = $position
+                Total               = $totalCandidates
+                MemberFqdn          = $memberFqdn
+                MemberTenantId      = $memberId
+                ActiveRelationships = $freshRelationships
+                ExcludedIds         = @()
+                RoleInUse           = $roleInUse
+                PlannedNewCount     = $PlannedNewCount
+            }
+            $promptContext = Get-TerminationPromptContext @contextParameters
+
+            foreach ($detailLine in @($promptContext.Detail)) {
+                Write-Log -Indent 2 -Message "WhatIf: ${memberFqdn}: $detailLine"
+            }
+
+            Write-Log -Indent 2 -Message "WhatIf: ${memberFqdn}: $($promptContext.Prompt)"
+        }
+
+        Write-Log -Symbol Info -Indent 2 -Message (
+            "WhatIf: ${memberFqdn}: $($candidates.Count) Frage(n) zum Beenden aufgelistet; es wird nichts gefragt, " +
+            'nichts gesendet und nichts beendet.'
+        )
+
+        return [pscustomobject]@{ Terminated = 0; Failed = @(); Skipped = 0; Declined = 0; RoleFailure = '' }
+    }
+
+    if ($mode -eq 'ConfirmOff' -or $mode -eq 'NonInteractive') {
+        $reason = if ($mode -eq 'ConfirmOff') {
+            'Mit -Confirm:$false wird nicht nachgefragt'
+        }
+        else {
+            'Die Sitzung ist nicht interaktiv; es wird nicht nachgefragt'
+        }
+        Write-Log -Level WARN -Indent 2 -Message (
+            "${memberFqdn}: Es wurden $($candidates.Count) verwaiste oder leere Beziehung(en) zum Beenden festgestellt: " +
+            "$candidateListText. $reason, und nichts wird beendet."
+        )
+
+        return [pscustomobject]@{ Terminated = 0; Failed = @(); Skipped = 0; Declined = 0; RoleFailure = '' }
+    }
+
+    # Voraussetzungen vor jeder Frage prüfen: Scope im Token, Rolle zum Beenden und Restlaufzeit der Sitzungen. Muss die
+    # Rolle zum Beenden erst aktiviert, erneuert oder per zweiter Anmeldung übernommen werden (Pending), geschieht das erst
+    # nach der ersten richtig getippten Bestätigung.
+    $prerequisite = Resolve-TerminationPrerequisite -Session $MemberSession -RenewExpiringRole:$RenewExpiringRole
+    $pendingRole = Get-SafeProperty -InputObject $prerequisite -Name 'Pending'
+    $missingReasons = [System.Collections.Generic.List[string]]::new()
+
+    foreach ($missingItem in @($prerequisite.Missing)) {
+        $missingReasons.Add([string] $missingItem)
+    }
+
+    if ($prerequisite.Ready) {
+        try {
+            $memberLifetimeParameters = @{
+                Session        = $MemberSession
+                MinimumMinutes = $script:Phase2MinimumMinutes
+            }
+
+            if ($null -eq $pendingRole) {
+                $memberLifetimeParameters.IncludeTerminationRole = $true
+            }
+
+            $null = Assert-SessionLifetime @memberLifetimeParameters
+            $null = Assert-SessionLifetime -Session $MasterSession -MinimumMinutes $script:Phase2MinimumMinutes
+        }
+        catch {
+            $missingReasons.Add(([string] $_.Exception.Message).Trim())
+        }
+    }
+
+    $accountText = if ([string]::IsNullOrWhiteSpace([string] $MemberSession.Account)) {
+        '(unbekannt)'
+    }
+    else {
+        [string] $MemberSession.Account
+    }
+
+    if ($missingReasons.Count -gt 0) {
+        Write-Log -Level WARN -Indent 2 -Message (
+            "Voraussetzung zum Beenden nicht erfüllt im Tenant '$memberFqdn' ($memberId) für das Konto '$accountText': " +
+            "Es fehlt: $($missingReasons -join '; '). Es wird nichts gefragt und nichts beendet " +
+            "(Ergebnis: TerminationSkipped = $($candidates.Count)). Angeboten worden wären: $candidateListText."
+        )
+
+        return [pscustomobject]@{ Terminated = 0; Failed = @(); Skipped = $candidates.Count; Declined = 0; RoleFailure = '' }
+    }
+
+    $completionParameters = @{
+        Session                  = $MemberSession
+        Justification            = $RoleActivationJustification
+        TicketNumber             = $RoleActivationTicketNumber
+        TicketSystem             = $RoleActivationTicketSystem
+        ActivationTimeoutSeconds = [Math]::Min(120, $TimeoutSeconds)
+    }
+
+    if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {
+        $completionParameters.DurationMinutes = $RoleActivationDurationMinutes
+    }
+
+    $roleInUse = @(Get-DelegatedRoleInUse -Session $MemberSession)
+    $confirmedCarriers = [System.Collections.Generic.List[object]]::new()
+    $terminatedResults = [System.Collections.Generic.List[object]]::new()
+    $failedResults = [System.Collections.Generic.List[object]]::new()
+    $skippedResults = [System.Collections.Generic.List[object]]::new()
+    $declinedResults = [System.Collections.Generic.List[string]]::new()
+    $roleSkipped = 0
+    $roleFailure = ''
+    $style = Get-ConsoleStyle
+    $totalCandidates = $candidates.Count
+    $position = 0
+    $executeConfirmed = {
+        param(
+            [Parameter(Mandatory)]
+            [object] $Entry,
+
+            [Parameter(Mandatory)]
+            [int] $CandidatePosition
+        )
+
+        # Nach dem Ja und vor dem PATCH: Templates und Beziehungen im Master erneut lesen; ein geänderter Fall wird nicht
+        # beendet (TerminationSkipped). Nach einem Nein wird nichts erneut gelesen.
+        $selectionParameters = @{
+            Confirmed      = @($Entry)
+            MasterSession  = $MasterSession
+            Prefix         = [string] (Get-SafeProperty -InputObject $Plan -Name 'Prefix' -Default '')
+            MasterTenantId = $masterId
+            MemberTenantId = $memberId
+            MemberFqdn     = $memberFqdn
+        }
+        $selection = Select-CurrentTermination @selectionParameters
+
+        foreach ($skippedSelection in @($selection.Skipped)) {
+            $skippedResults.Add($skippedSelection)
+        }
+
+        if (@($selection.Proceed).Count -eq 0) {
+            return
+        }
+
+        # Der Master zeigt eine eben beendete Beziehung womöglich noch als aktiv (Propagation); für den Schutz vor
+        # Selbstaussperrung zählt sie nicht mehr.
+        $currentRelationships = @($selection.Relationship)
+
+        foreach ($currentRelationship in $currentRelationships) {
+            $currentId = [string] (Get-SafeProperty -InputObject $currentRelationship -Name 'id')
+
+            if (@($terminatedResults | Where-Object { [string] $_.Id -eq $currentId }).Count -gt 0) {
+                Set-PlanValue -Plan $currentRelationship -Name 'status' -Value 'terminated'
+            }
+        }
+
+        $executionParameters = @{
+            MemberSession     = $MemberSession
+            MasterSession     = $MasterSession
+            Confirmed         = @($selection.Proceed)
+            MasterTenantId    = $masterId
+            MemberTenantId    = $memberId
+            MemberFqdn        = $memberFqdn
+            TimeoutSeconds    = $TimeoutSeconds
+            FreshRelationship = $currentRelationships
+            PositionOffset    = $CandidatePosition - 1
+            TotalCount        = $totalCandidates
+        }
+        $execution = Invoke-RelationshipTermination @executionParameters
+
+        foreach ($terminatedCandidate in @($execution.Terminated)) {
+            $terminatedResults.Add($terminatedCandidate)
+            $terminatedRelationship = $freshRelationships |
+                Where-Object { [string] (Get-SafeProperty -InputObject $_ -Name 'id') -eq [string] $terminatedCandidate.Id } |
+                Select-Object -First 1
+
+            if ($null -ne $terminatedRelationship) {
+                Set-PlanValue -Plan $terminatedRelationship -Name 'status' -Value 'terminated'
+            }
+        }
+
+        foreach ($failedCandidate in @($execution.Failed)) {
+            $failedResults.Add($failedCandidate)
+        }
+
+        foreach ($skippedCandidate in @($execution.Skipped)) {
+            $skippedResults.Add($skippedCandidate)
+        }
+    }
+
+    foreach ($candidate in $candidates) {
+        $position++
+        $contextParameters = @{
+            Candidate           = $candidate
+            Position            = $position
+            Total               = $totalCandidates
+            MemberFqdn          = $memberFqdn
+            MemberTenantId      = $memberId
+            ActiveRelationships = $freshRelationships
+            ExcludedIds         = @()
+            RoleInUse           = $roleInUse
+            PlannedNewCount     = 0
+        }
+        $promptContext = Get-TerminationPromptContext @contextParameters
+        # Die Detailzeilen ausdrücklich als Array: Eine einzelne Zeile als [string] würde sonst zeichenweise indiziert.
+        $detailLines = @($promptContext.Detail)
+        $boxParameters = @{
+            Title   = "Beenden $position von $totalCandidates"
+            Row     = @($promptContext.BoxRows)
+            Style   = $style
+            Padding = 2 + 2 * 2
+        }
+        $box = Get-ConsoleBox @boxParameters
+
+        Write-Log -ConsoleLine $box.Segment -Message "${memberFqdn}: $($detailLines[0])"
+
+        for ($detailIndex = 1; $detailIndex -lt $detailLines.Count; $detailIndex++) {
+            Write-Log -Detail -Message "${memberFqdn}: $($detailLines[$detailIndex])"
+        }
+
+        Write-Log -Symbol Wait -Indent 2 -Message "${memberFqdn}: $($promptContext.Prompt)"
+        $answerParameters = @{
+            RelationshipId = [string] $candidate.Id
+            ExpectedInput  = [string] $promptContext.ExpectedInput
+            Prompt         = [string] $promptContext.Prompt
+            Detail         = $detailLines
+        }
+        $rawTyped = Read-TerminationAnswer @answerParameters
+        $safeTyped = Protect-SensitiveText -Value $rawTyped
+        $shownTyped = if ([string]::IsNullOrEmpty($safeTyped)) { '(leer)' } else { "'$safeTyped'" }
+
+        if (Test-TerminationConfirmation -TypedInput $rawTyped -ExpectedInput $promptContext.ExpectedInput) {
+            $candidate.Decision = 'Confirmed'
+            $confirmedEntry = [pscustomobject]@{
+                    Candidate = $candidate
+                    Answer    = $shownTyped
+                }
+            Write-Log -Symbol Info -Indent 2 -Message (
+                "${memberFqdn}: $(Get-TerminationLabel -Candidate $candidate): Eingabe $shownTyped stimmt mit " +
+                "'$($promptContext.ExpectedInput)' überein — Antwort: Ja, Ergebnis: zum Beenden bestätigt."
+            )
+
+            # Erst jetzt (erste richtige Bestätigung) wird die Rolle zum Beenden aktiviert, erneuert oder übernommen.
+            if ($null -ne $pendingRole) {
+                $completion = Complete-TerminationRole -Pending $pendingRole @completionParameters
+                $pendingRole = $null
+                $completionProblem = if ($completion.Ready) { '' } else { [string] $completion.Missing }
+
+                if ($completion.Ready) {
+                    try {
+                        $null = Assert-SessionLifetime -Session $MemberSession -MinimumMinutes $script:Phase2MinimumMinutes -IncludeTerminationRole
+                    }
+                    catch {
+                        $completionProblem = ([string] $_.Exception.Message).Trim()
+                    }
+                }
+
+                if ($completionProblem) {
+                    $candidate.Decision = 'Skipped'
+                    $notTerminated = @($candidates | Select-Object -Skip ($position - 1))
+                    $roleSkipped = $notTerminated.Count
+                    $notTerminatedText = & $formatCandidateList $notTerminated
+
+                    if ($completion.Fatal) {
+                        $roleFailure = $completionProblem
+                        Write-Log -Level ERROR -Indent 2 -Message (
+                            "${memberFqdn}: $completionProblem. Es wird nichts mehr gefragt und nichts beendet " +
+                            "(Ergebnis: TerminationSkipped = $roleSkipped). Nicht beendet: $notTerminatedText."
+                        )
+                    }
+                    else {
+                        Write-Log -Level WARN -Indent 2 -Message (
+                            "Voraussetzung zum Beenden nicht erfüllt im Tenant '$memberFqdn' ($memberId) für das Konto " +
+                            "'$accountText': Es fehlt: $completionProblem. Es wird nichts mehr gefragt und nichts beendet " +
+                            "(Ergebnis: TerminationSkipped = $roleSkipped). Nicht beendet: $notTerminatedText."
+                        )
+                    }
+
+                    break
+                }
+            }
+
+            if ($promptContext.IsCarrier) {
+                $confirmedCarriers.Add([pscustomobject]@{
+                        Entry    = $confirmedEntry
+                        Position = $position
+                    })
+            }
+            else {
+                & $executeConfirmed $confirmedEntry $position
+            }
+        }
+        else {
+            $candidate.Decision = 'Declined'
+            $declinedLabel = Get-TerminationLabel -Candidate $candidate
+            $declinedResults.Add($declinedLabel)
+
+            if (-not $script:DeclinedTerminations.ContainsKey($memberFqdn)) {
+                $script:DeclinedTerminations[$memberFqdn] = [System.Collections.Generic.List[string]]::new()
+            }
+
+            $script:DeclinedTerminations[$memberFqdn].Add($declinedLabel)
+            Write-Log -Symbol Info -Indent 2 -Message (
+                "${memberFqdn}: ${declinedLabel}: Eingabe $shownTyped (erwartet: " +
+                "'$($promptContext.ExpectedInput)') — Antwort: Nein, Ergebnis: nicht beendet; die Beziehung bleibt aktiv."
+            )
+        }
+    }
+
+    foreach ($carrier in $confirmedCarriers) {
+        & $executeConfirmed $carrier.Entry $carrier.Position
+    }
+
+    if ($terminatedResults.Count -gt 0) {
+        $coverageParameters = @{
+            MasterSession  = $MasterSession
+            MemberFqdn     = $memberFqdn
+            MemberTenantId = $memberId
+            MasterTenantId = $masterId
+            Terminated     = $terminatedResults.ToArray()
+        }
+        Write-TerminationRoleCoverage @coverageParameters
+    }
+
+    return [pscustomobject]@{
+        Terminated  = $terminatedResults.Count
+        Failed      = $failedResults.ToArray()
+        Skipped     = $skippedResults.Count + $roleSkipped
+        Declined    = $declinedResults.Count
+        RoleFailure = $roleFailure
+    }
+}
+
+function Write-TerminationRoleCoverage {
+    <#
+    .SYNOPSIS
+        Protokolliert nach dem Beenden je beendeter Beziehung, welche Rollen weiterhin gewährt werden und welche entfallen.
+    .DESCRIPTION
+        Liest die Beziehungen des Members im Master erneut (Get-GovernanceRelationship) und vergleicht den Snapshot jeder
+        beendeten Beziehung mit den Snapshots der verbleibenden aktiven Beziehungen (Get-SnapshotRoleCoverage). Die
+        Prüfung beruht nur auf den Snapshots; die Rollenzuweisungen im Member liest das Skript nicht, und die Zeile sagt
+        das. Scheitert das Lesen, erscheint nur eine WARNING; das Ergebnis des Members ändert sich nicht.
+    .PARAMETER Terminated
+        Die beendeten Kandidaten (Get-TerminationCandidate) mit ihrer Beziehung.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $MasterSession,
+
+        [Parameter(Mandatory)]
+        [string] $MemberFqdn,
+
+        [Parameter(Mandatory)]
+        [string] $MemberTenantId,
+
+        [Parameter(Mandatory)]
+        [string] $MasterTenantId,
+
+        [object[]] $Terminated = @()
+    )
+
+    try {
+        $relationships = @(
+            Use-GovernanceSession -Session $MasterSession -ScriptBlock {
+                @(Get-GovernanceRelationship -GovernedTenantId $MemberTenantId -GoverningTenantId $MasterTenantId)
+            }
+        )
+    }
+    catch {
+        $failure = Get-GraphFailureMessage -ErrorRecord $_ -ForbiddenMessage $script:MasterForbiddenMessage
+        Write-Log -Level WARN -Indent 2 -Message (
+            "${MemberFqdn}: Prüfung nach dem Beenden: Die aktiven Beziehungen konnten im Master nicht erneut gelesen " +
+            "werden ($failure); welche Rollen weiterhin gewährt werden, ist nicht ermittelt."
+        )
+
+        return
+    }
+
+    $terminatedIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($candidate in @($Terminated)) {
+        [void] $terminatedIds.Add([string] $candidate.Id)
+    }
+
+    # Eine gerade beendete Beziehung zählt nie als verbleibend, auch wenn der Master sie noch als aktiv zeigt.
+    $remainingActive = @(
+        $relationships | Where-Object {
+            $null -ne $_ -and
+            [string] (Get-SafeProperty -InputObject $_ -Name 'status') -eq 'active' -and
+            -not $terminatedIds.Contains([string] (Get-SafeProperty -InputObject $_ -Name 'id'))
+        }
+    )
+
+    foreach ($candidate in @($Terminated)) {
+        $coverageParameters = @{
+            Relationship     = $candidate.Relationship
+            RemainingActive  = $remainingActive
+            FallbackRoleName = @(Get-SafeArray -InputObject $candidate -Name 'RoleNames')
+        }
+        $coverage = Get-SnapshotRoleCoverage @coverageParameters
+        $keptText = if ($coverage.Kept.Count -gt 0) { $coverage.Kept -join ', ' } else { 'keine' }
+        $droppedText = if ($coverage.Dropped.Count -gt 0) { $coverage.Dropped -join ', ' } else { 'keine' }
+        Write-Log -Symbol Info -Indent 2 -Message (
+            "${MemberFqdn}: Nach dem Beenden von $(Get-TerminationLabel -Candidate $candidate) (Prüfung anhand der " +
+            'Snapshots der verbleibenden aktiven Beziehungen, keine Abfrage der Rollenzuweisungen im Member): Rollen, ' +
+            "die weiterhin über aktive Beziehungen gewährt werden: $keptText. Rollen, die entfallen sind: $droppedText."
+        )
     }
 }
 
@@ -7908,7 +9044,8 @@ function Format-Phase2Count {
     .SYNOPSIS
         Formatiert die Zählwerte von Phase 2 für Meldungen.
     .DESCRIPTION
-        Terminated und TerminationFailed erscheinen nur, wenn ein Beenden bestätigt wurde (ein Wert größer 0).
+        Terminated, TerminationFailed und TerminationSkipped erscheinen nur, wenn mindestens einer der Werte zum Beenden
+        (einschließlich TerminationDeclined) größer 0 ist; TerminationDeclined erscheint nur, wenn er größer 0 ist.
     #>
     param(
         [Parameter(Mandatory)]
@@ -7917,13 +9054,19 @@ function Format-Phase2Count {
 
     $terminated = [int] (Get-SafeProperty -InputObject $Count -Name 'Terminated' -Default 0)
     $terminationFailed = [int] (Get-SafeProperty -InputObject $Count -Name 'TerminationFailed' -Default 0)
+    $terminationSkipped = [int] (Get-SafeProperty -InputObject $Count -Name 'TerminationSkipped' -Default 0)
+    $terminationDeclined = [int] (Get-SafeProperty -InputObject $Count -Name 'TerminationDeclined' -Default 0)
     $text = (
         "Created $($Count.Created), Renewed $($Count.Renewed), Current $($Count.Current), Pending $($Count.Pending), " +
         "Orphans $($Count.Orphans), Empty $($Count.Empty)"
     )
 
-    if ($terminated + $terminationFailed -gt 0) {
-        $text += ", Terminated $terminated, TerminationFailed $terminationFailed"
+    if ($terminated + $terminationFailed + $terminationSkipped + $terminationDeclined -gt 0) {
+        $text += ", Terminated $terminated, TerminationFailed $terminationFailed, TerminationSkipped $terminationSkipped"
+    }
+
+    if ($terminationDeclined -gt 0) {
+        $text += ", TerminationDeclined $terminationDeclined"
     }
 
     return $text
@@ -7947,62 +9090,63 @@ function New-Phase2Result {
     )
 
     return [pscustomobject]@{
-        Status            = $Status
-        Message           = $Message
-        Created           = [int] $Count.Created
-        Renewed           = [int] $Count.Renewed
-        Current           = [int] $Count.Current
-        Pending           = [int] $Count.Pending
-        Orphans           = [int] $Count.Orphans
-        Empty             = [int] $Count.Empty
-        Terminated        = [int] (Get-SafeProperty -InputObject $Count -Name 'Terminated' -Default 0)
-        TerminationFailed = [int] (Get-SafeProperty -InputObject $Count -Name 'TerminationFailed' -Default 0)
+        Status             = $Status
+        Message            = $Message
+        Created            = [int] $Count.Created
+        Renewed            = [int] $Count.Renewed
+        Current            = [int] $Count.Current
+        Pending            = [int] $Count.Pending
+        Orphans            = [int] $Count.Orphans
+        Empty              = [int] $Count.Empty
+        Terminated         = [int] (Get-SafeProperty -InputObject $Count -Name 'Terminated' -Default 0)
+        TerminationFailed  = [int] (Get-SafeProperty -InputObject $Count -Name 'TerminationFailed' -Default 0)
+        TerminationSkipped = [int] (Get-SafeProperty -InputObject $Count -Name 'TerminationSkipped' -Default 0)
+        TerminationDeclined = [int] (Get-SafeProperty -InputObject $Count -Name 'TerminationDeclined' -Default 0)
     }
 }
 
 function Invoke-MemberPhase2 {
     <#
     .SYNOPSIS
-        Phase 2 in der offenen Member-Sitzung: Abgleich, Requests anlegen, annehmen und die Beziehungen prüfen.
+        Phase 2 in der offenen Member-Sitzung: Abgleich, Requests anlegen, annehmen, prüfen und zuletzt BEENDEN.
     .DESCRIPTION
         Der Aufruf gehört in Use-GovernanceSession mit der Member-Sitzung (Aufruf aus Invoke-MemberPhase1, in beiden
         Modi, bei onboarding nach der bestätigten Einladung). Grundlage sind die verwalteten Templates des Members aus
-        der Template-Ermittlung ($Plan.Templates); ohne sie (kein -ConfigurationPath) entfällt Phase 2 und die
-        Funktion liefert $null. Ablauf:
+        der Template-Ermittlung ($Plan.Templates) bzw. die gelesene Template-Liste ($Plan.TemplatesLoaded); ohne sie
+        (kein -ConfigurationPath) entfällt Phase 2 und die Funktion liefert $null. Ablauf:
           1. Master (verschachtelte Master-Sitzung): die Beziehungen des Members und seine offenen Requests lesen.
           2. Abgleich (Get-ReconciliationPlan) und Ausgabe (Write-ReconciliationReport): Missing, Stale, Current,
-             PendingRequest sowie Orphan, Empty und OtherGroup. Orphan und Empty sind eine WARNING mit dem Ausgang der
-             Rückfrage, die Invoke-TerminationScan vor der Anmeldung des Members gestellt hat; nichts davon wird erneuert.
+             PendingRequest sowie Orphan, Empty und OtherGroup. Orphan und Empty erscheinen als WARNING; hier wird keine
+             Frage gestellt und keine Antwort gesammelt. Ein leeres Template wird nie erneuert, sondern zum Beenden
+             angeboten.
           3. Ein offener Request zu einem Template wird nicht doppelt angelegt und nicht angenommen (angenommen werden
-             nur Requests, die dieser Lauf angelegt hat); der Member ist dann Failed, denn sein Stand ist nicht
-             hergestellt.
-          4. Unter -WhatIf endet die Funktion hier und gibt aus, was gesendet würde (Status Planned).
+             nur Requests, die dieser Lauf angelegt hat); der Member ist dann Failed.
+          4. Unter -WhatIf: nennt, welche Requests gesendet würden, und listet in der Phase BEENDEN die Fragen zum
+             Beenden auf, ohne zu fragen oder zu senden.
           5. Vor dem ersten Schreibzugriff müssen beide Sitzungen noch mindestens 5 Minuten gelten.
           6. Master: je Missing oder Stale ein Request (Invoke-RequestCreation: v1.0, einmaliger Rückfall auf beta).
           7. Member: die angelegten Requests auflisten, über Request-ID und policyId zuordnen, den Snapshot anzeigen und
              annehmen (Invoke-RequestAcceptance; mit Rückfrage je Request, außer mit -Confirm:$false).
           8. Master: die Beziehungen lesen, bis zu jedem angenommenen Request eine aktive Beziehung mit der erwarteten
              policyId und Version besteht (Confirm-AcceptedRelationship; Backoff, Zeitlimit -TimeoutSeconds).
-          9. Zuletzt, nur wenn der Operator ein Beenden bestätigt hat (-Termination aus Invoke-TerminationScan) und die
-             Schritte 6 bis 8 ohne Problem endeten: Select-CurrentTermination liest die Templates und Beziehungen im
-             Master noch einmal und streicht jede bestätigte Beziehung, die nicht mehr derselbe Fall ist; danach beendet
-             Invoke-RelationshipTermination die übrigen (PATCH status = terminated im Member, Prüfung im Master). Gab es
-             Probleme, wird nichts beendet; die bestätigten Beziehungen zählen dann als TerminationFailed.
-        Created zählt neue Beziehungen (Missing), Renewed erneuerte (Stale), jeweils erst nach der Prüfung in Schritt 8.
-        Current zählt die aktuellen Beziehungen und die Ablehnungen wegen einer bestehenden aktiven Beziehung. Pending
-        zählt offene Requests, Orphans und Empty die gemeldeten Beziehungen, Terminated die beendeten und
-        TerminationFailed die bestätigten, aber nicht beendeten (jede Ursache). Ready nur, wenn alles gelang; sonst
-        Failed mit der Meldung der Probleme (bei einem gescheiterten Beenden mit den Beziehungs-IDs; angenommene Requests
-        bleiben). Hat die Tenant-Gruppe keine Templates und gelang jedes bestätigte Beenden, ist der Member Ready, mit
-        einer WARNING, dass die Gruppe keine Templates hat. Ohne bestätigtes Beenden terminiert die Funktion nichts.
+          9. Zuletzt die Phase BEENDEN (Invoke-TerminationPhase), wenn der Abgleich Kandidaten (Orphan oder Empty)
+             ergeben hat: aktive Beziehungen erneut lesen und neu klassifizieren (in diesem Lauf erneuerte oder angelegte
+             Beziehungen werden nie angeboten), zuerst Voraussetzungen prüfen (Scope und Rolle; fehlt etwas: genau eine
+             WARNING, keine Frage, Status bleibt Ready mit TerminationSkipped), dann einzeln je Beziehung mit getippter
+             8-Zeichen-Bestätigung fragen und zuletzt einzeln PATCH status = terminated senden und im Master prüfen. Auf
+             dem Weg über PIM wird die Rolle zum Beenden erst nach der ersten richtigen Bestätigung aktiviert oder (mit
+             -RenewExpiringRole) erneuert. Eine abgelehnte Beziehung zählt als TerminationDeclined; der Member bleibt Ready.
+        Failed wird der Member nur, wenn ein Request, die Annahme oder die Prüfung fehlschlug, wenn ein Beenden
+        versucht wurde und der PATCH oder seine Prüfung fehlschlug, oder wenn die Rolle zum Beenden deaktiviert und nicht
+        wieder aktiviert wurde ('Rolle deaktiviert, Neuaktivierung fehlgeschlagen').
     .PARAMETER Plan
         Der Plan des Members (Get-MemberPlan) mit den Templates und allen bekannten Templates des Masters.
-    .PARAMETER Termination
-        Optional. Das Ergebnis von Invoke-TerminationScan (Kandidaten, bestätigte Beziehungen, Modus der Rückfrage). Ohne
-        Angabe wird nichts beendet.
+    .PARAMETER RenewExpiringRole
+        Erlaubt in der Phase BEENDEN die Erneuerung einer bald ablaufenden, per PIM aktivierten Rolle zum Beenden.
     .OUTPUTS
         PSCustomObject mit Status (Ready, Failed, Planned), Message, Created, Renewed, Current, Pending, Orphans, Empty,
-        Terminated und TerminationFailed; $null, wenn Phase 2 für diesen Member entfällt.
+        Terminated, TerminationFailed, TerminationSkipped und TerminationDeclined; $null, wenn Phase 2 für diesen Member
+        entfällt.
     #>
     param(
         [Parameter(Mandatory)]
@@ -8017,16 +9161,28 @@ function Invoke-MemberPhase2 {
         [Parameter(Mandatory)]
         [int] $TimeoutSeconds,
 
-        [AllowNull()]
-        [object] $Termination = $null
+        [ValidateRange(1, 1440)]
+        [int] $RoleActivationDurationMinutes,
+
+        [ValidateNotNullOrEmpty()]
+        [string] $RoleActivationJustification = $script:DefaultActivationJustification,
+
+        [string] $RoleActivationTicketNumber = '',
+
+        [string] $RoleActivationTicketSystem = '',
+
+        [switch] $RenewExpiringRole
     )
 
     Assert-ActiveSession -Session $MemberSession
 
     $managed = @(Get-SafeArray -InputObject $Plan -Name 'Templates')
-    $confirmedTermination = @(Get-SafeArray -InputObject $Termination -Name 'Confirmed')
+    $knownTemplates = @(Get-SafeArray -InputObject $Plan -Name 'KnownTemplates')
+    $templatesLoaded = [bool] (
+        Get-SafeProperty -InputObject $Plan -Name 'TemplatesLoaded' -Default ($managed.Count -gt 0 -or $knownTemplates.Count -gt 0)
+    )
 
-    if ($managed.Count -eq 0 -and $confirmedTermination.Count -eq 0) {
+    if ($managed.Count -eq 0 -and -not $templatesLoaded) {
         return $null
     }
 
@@ -8035,7 +9191,8 @@ function Invoke-MemberPhase2 {
     $masterId = [string] $MasterSession.TenantId
     $problems = [System.Collections.Generic.List[string]]::new()
     $totals = [ordered]@{
-        Created = 0; Renewed = 0; Current = 0; Pending = 0; Orphans = 0; Empty = 0; Terminated = 0; TerminationFailed = 0
+        Created = 0; Renewed = 0; Current = 0; Pending = 0; Orphans = 0; Empty = 0
+        Terminated = 0; TerminationFailed = 0; TerminationSkipped = 0; TerminationDeclined = 0
     }
 
     Write-Log -Detail -Message "${memberFqdn}: Phase 2 (Abgleich, Request und Annahme) mit $($managed.Count) verwalteten Templates."
@@ -8056,15 +9213,16 @@ function Invoke-MemberPhase2 {
 
     $reconciliationParameters = @{
         Template      = $managed
-        KnownTemplate = @(Get-SafeArray -InputObject $Plan -Name 'KnownTemplates')
+        KnownTemplate = $knownTemplates
         Relationship  = @($read.Relationship)
         Request       = @($read.Request)
     }
     $reconciliation = Get-ReconciliationPlan @reconciliationParameters
     Write-Phase -Title 'ABGLEICH' -Kind Step
-    Write-ReconciliationReport -Member $memberFqdn -Reconciliation $reconciliation -Termination $Termination
+    Write-ReconciliationReport -Member $memberFqdn -Reconciliation $reconciliation -TemplatesLoaded $templatesLoaded
 
     $work = @($reconciliation.Work)
+    $initialCandidates = @(Get-TerminationCandidate -Reconciliation $reconciliation -TemplatesLoaded $templatesLoaded)
     $totals.Current = @($reconciliation.Current).Count
     $totals.Pending = @($reconciliation.PendingRequest).Count
     $totals.Orphans = @($reconciliation.Orphan).Count
@@ -8103,14 +9261,25 @@ function Invoke-MemberPhase2 {
             )
         }
 
-        $offered = @(Get-SafeArray -InputObject $Termination -Name 'Candidates')
+        if ($initialCandidates.Count -gt 0) {
+            $whatIfTerminationParameters = @{
+                MemberSession                 = $MemberSession
+                MasterSession                 = $MasterSession
+                Plan                          = $Plan
+                InitialCandidates             = $initialCandidates
+                PlannedNewCount               = @($reconciliation.Missing).Count
+                RoleActivationJustification   = $RoleActivationJustification
+                RoleActivationTicketNumber    = $RoleActivationTicketNumber
+                RoleActivationTicketSystem    = $RoleActivationTicketSystem
+                RenewExpiringRole             = $RenewExpiringRole
+                TimeoutSeconds                = $TimeoutSeconds
+            }
 
-        if ($offered.Count -gt 0) {
-            Write-Log -Message (
-                "WhatIf: ${memberFqdn}: Für $($offered.Count) verwaiste oder leere Beziehung(en) würde nachgefragt, ob sie " +
-                "beendet werden; bei einem Ja würde zuletzt PATCH $($script:RelationshipsEndpoint)/<ID> mit status = " +
-                'terminated gesendet und im Master geprüft. Es wird nichts gefragt, nichts gesendet und nichts beendet.'
-            )
+            if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {
+                $whatIfTerminationParameters.RoleActivationDurationMinutes = $RoleActivationDurationMinutes
+            }
+
+            $null = Invoke-TerminationPhase @whatIfTerminationParameters
         }
 
         $summary = Format-Phase2Count -Count $totals
@@ -8131,6 +9300,8 @@ function Invoke-MemberPhase2 {
         return New-Phase2Result -Status $status -Message $message -Count $totals
     }
 
+    $renewedRelationshipIds = [System.Collections.Generic.List[string]]::new()
+    $renewedPolicyIds = [System.Collections.Generic.List[string]]::new()
     $canWrite = $work.Count -gt 0
 
     if ($canWrite) {
@@ -8183,6 +9354,26 @@ function Invoke-MemberPhase2 {
             $accepted = @($acceptance.Accepted)
             $verified = @()
             $unverified = @()
+
+            foreach ($acceptedEntry in $accepted) {
+                $acceptedPolicyId = [string] $acceptedEntry.Template.Id
+
+                if ($acceptedPolicyId) {
+                    $renewedPolicyIds.Add($acceptedPolicyId)
+                }
+
+                $workMatch = $work |
+                    Where-Object { [string] $_.Template.Id -eq $acceptedPolicyId -and $null -ne $_.Relationship } |
+                    Select-Object -First 1
+
+                if ($null -ne $workMatch) {
+                    $existingRelId = [string] (Get-SafeProperty -InputObject $workMatch.Relationship -Name 'id')
+
+                    if ($existingRelId) {
+                        $renewedRelationshipIds.Add($existingRelId)
+                    }
+                }
+            }
 
             if ($accepted.Count -gt 0) {
                 $confirmParameters = @{
@@ -8247,65 +9438,39 @@ function Invoke-MemberPhase2 {
         }
     }
 
-    # Beenden: zuletzt und nur, wenn Anlegen, Annahme und Prüfung ohne Problem endeten. Sonst bliebe ein Member womöglich
-    # ohne die neuen Beziehungen und ohne die alten zurück. Angelegte und angenommene Requests bleiben in jedem Fall.
-    if ($confirmedTermination.Count -gt 0) {
-        $terminationFailures = [System.Collections.Generic.List[object]]::new()
-        $terminatedCount = 0
-        Write-Phase -Title 'BEENDEN' -Kind Step
-        if ($problems.Count -gt 0) {
-            $reason = (
-                'Phase 2 meldet Probleme beim Anlegen, bei der Annahme oder bei der Prüfung der Requests; es wird nichts ' +
-                'beendet.'
-            )
-
-            foreach ($candidate in $confirmedTermination) {
-                $terminationFailures.Add([pscustomobject]@{ Candidate = $candidate; Reason = $reason })
-            }
-
-            Write-Log -Level WARN -Message "${memberFqdn}: $reason"
-
-            foreach ($candidate in $confirmedTermination) {
-                Write-Log -Level WARN -Message "${memberFqdn}: $(Get-TerminationLabel -Candidate $candidate) wird nicht beendet; der Grund steht in der Meldung davor."
-            }
-        }
-        else {
-            Write-Log -Message "${memberFqdn}: Beenden: $($confirmedTermination.Count) bestätigte Beziehung(en); zuerst wurden Requests angelegt, angenommen und geprüft."
-            $selectionParameters = @{
-                Confirmed      = $confirmedTermination
-                MasterSession  = $MasterSession
-                Prefix         = [string] (Get-SafeProperty -InputObject $Plan -Name 'Prefix' -Default '')
-                MasterTenantId = $masterId
-                MemberTenantId = $memberId
-                MemberFqdn     = $memberFqdn
-            }
-            $selection = Select-CurrentTermination @selectionParameters
-
-            foreach ($failedEntry in @($selection.Failed)) {
-                $terminationFailures.Add($failedEntry)
-            }
-
-            if (@($selection.Proceed).Count -gt 0) {
-                $terminationParameters = @{
-                    MemberSession  = $MemberSession
-                    MasterSession  = $MasterSession
-                    Confirmed      = @($selection.Proceed)
-                    MasterTenantId = $masterId
-                    MemberTenantId = $memberId
-                    MemberFqdn     = $memberFqdn
-                    TimeoutSeconds = $TimeoutSeconds
-                }
-                $terminationOutcome = Invoke-RelationshipTermination @terminationParameters
-                $terminatedCount = @($terminationOutcome.Terminated).Count
-
-                foreach ($failedEntry in @($terminationOutcome.Failed)) {
-                    $terminationFailures.Add($failedEntry)
-                }
-            }
+    # Phase BEENDEN: erst nach Anmeldung, Rolle, Abgleich, Anlegen, Annahme und Prüfung in derselben Member-Sitzung.
+    if ($initialCandidates.Count -gt 0) {
+        $terminationPhaseParameters = @{
+            MemberSession               = $MemberSession
+            MasterSession               = $MasterSession
+            Plan                        = $Plan
+            InitialCandidates           = $initialCandidates
+            ExcludeRelationshipId       = $renewedRelationshipIds.ToArray()
+            ExcludePolicyId             = $renewedPolicyIds.ToArray()
+            HasPriorProblem             = ($problems.Count -gt 0)
+            RoleActivationJustification = $RoleActivationJustification
+            RoleActivationTicketNumber  = $RoleActivationTicketNumber
+            RoleActivationTicketSystem  = $RoleActivationTicketSystem
+            RenewExpiringRole           = $RenewExpiringRole
+            TimeoutSeconds              = $TimeoutSeconds
         }
 
-        $totals.Terminated = $terminatedCount
+        if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {
+            $terminationPhaseParameters.RoleActivationDurationMinutes = $RoleActivationDurationMinutes
+        }
+
+        $terminationOutcome = Invoke-TerminationPhase @terminationPhaseParameters
+        $totals.Terminated = [int] $terminationOutcome.Terminated
+        $totals.TerminationSkipped = [int] $terminationOutcome.Skipped
+        $totals.TerminationDeclined = [int] (Get-SafeProperty -InputObject $terminationOutcome -Name 'Declined' -Default 0)
+        $terminationFailures = @($terminationOutcome.Failed)
         $totals.TerminationFailed = $terminationFailures.Count
+        $roleFailureText = [string] (Get-SafeProperty -InputObject $terminationOutcome -Name 'RoleFailure' -Default '')
+
+        if ($roleFailureText) {
+            # Die Rolle zum Beenden wurde deaktiviert und nicht wieder aktiviert: wie bei der Rolle des Members ein Fehlschlag.
+            $problems.Add("$roleFailureText Es wurde keine Beziehung beendet.")
+        }
 
         if ($terminationFailures.Count -gt 0) {
             $failureText = (
@@ -8318,10 +9483,19 @@ function Invoke-MemberPhase2 {
         }
     }
 
+    if ($problems.Count -eq 0 -and $managed.Count -eq 0) {
+        $noTemplatesPlanMessage = [string] (Get-SafeProperty -InputObject $Plan -Name 'NoTemplatesMessage' -Default '')
+
+        # Eine abgelehnte Beziehung ist kein Fehlschlag; ohne Templates und ohne Beenden bleibt der Member aber Failed.
+        if ($totals.Terminated -eq 0 -and $totals.TerminationSkipped -eq 0 -and $noTemplatesPlanMessage) {
+            $problems.Add($noTemplatesPlanMessage)
+        }
+    }
+
     $summary = Format-Phase2Count -Count $totals
 
     if ($problems.Count -eq 0 -and $managed.Count -eq 0) {
-        # Eine Tenant-Gruppe ohne Templates ist nur dann kein Fehler, wenn das Beenden gelang; es gab nichts anzulegen.
+        # Eine Tenant-Gruppe ohne Templates ist Ready mit WARNING, wenn das Beenden gelang oder wegen fehlender Voraussetzung übersprungen wurde.
         $group = [string] (Get-SafeProperty -InputObject $Plan -Name 'Group' -Default '')
         $prefix = [string] (Get-SafeProperty -InputObject $Plan -Name 'Prefix' -Default '')
         $noTemplates = "Die Tenant-Gruppe $group (Präfix $prefix) hat keine Templates; es wurde nichts angelegt."
@@ -8583,12 +9757,13 @@ function New-MemberResult {
         ist $true, wenn das Skript sie aktiviert oder erneuert hat (nicht, wenn sie schon aktiv war und genügend Zeit
         hatte, und nie bei einer Rolle über Delegation). Templates sind die im Master
         ermittelten verwalteten Templates der Tenant-Gruppe des Members (leer, wenn nichts ermittelt wurde);
-        TemplateCount ist ihre Anzahl. Created, Renewed, Current, Pending, Orphans, Empty, Terminated und
-        TerminationFailed sind die Zählwerte von Phase 2 (0, wenn Phase 2 nicht lief): neu angelegte und erneuerte
-        Beziehungen (jeweils nach der Prüfung im Master aktiv), aktuelle Beziehungen, offene Requests, gemeldete
-        verwaiste und leere Beziehungen sowie beendete Beziehungen (Terminated: im Master nicht mehr aktiv) und bestätigte,
-        aber nicht beendete (TerminationFailed: PATCH abgelehnt, Prüfung abgelaufen, Voraussetzung, Rolle oder Schutz vor
-        Selbstaussperrung fehlt).
+        TemplateCount ist ihre Anzahl. Created, Renewed, Current, Pending, Orphans, Empty, Terminated, TerminationFailed,
+        TerminationSkipped und TerminationDeclined sind die Zählwerte von Phase 2 (0, wenn Phase 2
+        nicht lief): neu angelegte und erneuerte Beziehungen (jeweils nach der Prüfung im Master aktiv), aktuelle
+        Beziehungen, offene Requests, gemeldete verwaiste und leere Beziehungen, beendete Beziehungen (Terminated),
+        fehlgeschlagene Beendigungsversuche (TerminationFailed: PATCH oder Prüfung fehlgeschlagen), wegen einer
+        fehlenden Voraussetzung oder des Schutzes vor Selbstaussperrung übersprungene Beziehungen (TerminationSkipped)
+        und Beziehungen, deren Beenden der Operator abgelehnt hat (TerminationDeclined; der Member bleibt Ready).
     #>
     param(
         [Parameter(Mandatory)]
@@ -8628,7 +9803,11 @@ function New-MemberResult {
 
         [int] $Terminated = 0,
 
-        [int] $TerminationFailed = 0
+        [int] $TerminationFailed = 0,
+
+        [int] $TerminationSkipped = 0,
+
+        [int] $TerminationDeclined = 0
     )
 
     $discovered = @($Templates | Where-Object { $null -ne $_ })
@@ -8654,6 +9833,8 @@ function New-MemberResult {
         Empty             = $Empty
         Terminated        = $Terminated
         TerminationFailed = $TerminationFailed
+        TerminationSkipped = $TerminationSkipped
+        TerminationDeclined = $TerminationDeclined
     }
 
     $displayProperties = [string[]] @('Member', 'Status', 'InvitationId', 'Duration')
@@ -8719,8 +9900,9 @@ function Get-MemberPlan {
         KnownTemplates (leer; alle Templates des Masters, ebenfalls von Invoke-TemplateDiscovery), TemplatesLoaded
         ($false; Invoke-TemplateDiscovery setzt es erst, wenn der Master mindestens ein Template geliefert hat: die
         Voraussetzung dafür, verwaiste Beziehungen anzubieten) und NoTemplatesMessage (leer; die Meldung für einen
-        Member im Modus reconciliation, dessen Tenant-Gruppe keine Templates hat: Er wird nur dann bearbeitet, wenn ein
-        Beenden bestätigt wird, sonst ist er mit dieser Meldung Failed).
+        Member im Modus reconciliation, dessen Tenant-Gruppe keine Templates hat: Er wird angemeldet, damit die
+        Beendigungsphase nach Requests und Prüfung laufen kann; ohne erfolgreich beendete oder übersprungene Kandidaten
+        bleibt er mit dieser Meldung Failed).
     #>
     param(
         [Parameter(Mandatory)]
@@ -9091,21 +10273,16 @@ function Invoke-MemberPhase1 {
              Anmeldung, Zugriff und Restlaufzeit prüfen. Unter -WhatIf wird eine nur berechtigte oder zu erneuernde
              Rolle nicht aktiviert; der Member ist dann Planned. Ein Konto aus dem Master (Delegation, GDAP) hat im
              Member kein Benutzerobjekt: Seine Rolle wird aus dem Claim wids des Tokens übernommen, ohne PIM-Abfrage,
-             Aktivierung und zweite Anmeldung (Initialize-DelegatedRole). Hat der Operator ein Beenden bestätigt
-             (-Termination), bereitet dieselbe Funktion auch die Rolle zum Beenden vor (-TerminationRole): auf dem Weg über
-             PIM mit höchstens einer zweiten Anmeldung für beide Rollen, auf dem Weg über Delegation allein aus dem Token.
+             Aktivierung und zweite Anmeldung (Initialize-DelegatedRole).
           3. Modus reconciliation: keine Einladung; Status Ready.
           4. Modus onboarding: eine gültige vorhandene Einladung an den Master wiederverwenden, sonst im Member
              senden (unter -WhatIf nicht gesendet: Planned). Danach bestätigt der Master die Einladung über Graph
              (verschachtelte Master-Sitzung, Backoff für die Propagation). Ist sie nach -TimeoutSeconds nicht
              sichtbar, schlägt der Member fehl.
           5. Phase 2 (Invoke-MemberPhase2) in derselben Member-Sitzung, ohne zweite Anmeldung: Abgleich, Requests
-             anlegen, annehmen und prüfen, zuletzt das bestätigte Beenden. Status und Meldung ersetzt dann das Ergebnis
-             von Phase 2. Ohne verwaltete Templates (kein -ConfigurationPath) entfällt Phase 2, und das Ergebnis von
-             Phase 1 bleibt; hat der Operator ein Beenden bestätigt, läuft Phase 2 auch ohne verwaltete Templates.
-    .PARAMETER Termination
-        Optional. Das Ergebnis von Invoke-TerminationScan (die Rückfrage zum Beenden verwaister und leerer Beziehungen,
-        vor der Anmeldung gestellt). Ohne bestätigtes Beenden bleibt alles wie ohne den Parameter.
+             anlegen, annehmen und prüfen, zuletzt die Phase BEENDEN. Dort werden die aktiven Beziehungen frisch im
+             Master gelesen, Voraussetzungen geprüft und bestätigte Beziehungen beendet. Ohne verwaltete Templates
+             (kein -ConfigurationPath) entfällt Phase 2, und das Ergebnis von Phase 1 bleibt.
     .OUTPUTS
         PSCustomObject mit Status, InvitationId, InvitationReused, Message und Phase2 (das Ergebnis von
         Invoke-MemberPhase2 oder $null). Rolle und Dauer ergänzt Invoke-MemberWorkflow.
@@ -9134,10 +10311,7 @@ function Invoke-MemberPhase1 {
         [switch] $RenewExpiringRole,
 
         [Parameter(Mandatory)]
-        [int] $TimeoutSeconds,
-
-        [AllowNull()]
-        [object] $Termination = $null
+        [int] $TimeoutSeconds
     )
 
     Assert-ActiveSession -Session $MemberSession
@@ -9145,7 +10319,6 @@ function Invoke-MemberPhase1 {
     $memberFqdn = $MemberSession.TenantFqdn
     $masterFqdn = $MasterSession.TenantFqdn
     $mode = [string] $Plan.Mode
-    $confirmedTermination = @(Get-SafeArray -InputObject $Termination -Name 'Confirmed')
 
     $null = Connect-GovernanceTenant -Session $MemberSession
 
@@ -9160,11 +10333,6 @@ function Invoke-MemberPhase1 {
 
     if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {
         $roleParameters.DurationMinutes = $RoleActivationDurationMinutes
-    }
-
-    # Nur ein bestätigtes Beenden bereitet die Rolle zum Beenden vor (und unter -WhatIf gibt es keine Bestätigung).
-    if ($confirmedTermination.Count -gt 0) {
-        $roleParameters.TerminationRole = $true
     }
 
     $null = Initialize-GovernanceRole @roleParameters
@@ -9184,15 +10352,6 @@ function Invoke-MemberPhase1 {
             Message          = (
                 "WhatIf (Modus $mode): Die Rolle '$($MemberSession.RoleName)' $($MemberSession.RolePlan). $next"
             )
-        }
-    }
-
-    # Fehlt dem Token nur der optionale Scope, steht das schon jetzt im Log (das Beenden entfällt erst am Ende).
-    if ($confirmedTermination.Count -gt 0 -and [bool] (Get-SafeProperty -InputObject $MemberSession -Name 'TerminationRoleReady' -Default $false)) {
-        $scopeProblem = Get-TerminationPrerequisiteProblem -Session $MemberSession
-
-        if ($scopeProblem) {
-            Write-Log -Level WARN -Message "${memberFqdn}: $scopeProblem Phase 2 läuft unverändert; nur das Beenden entfällt."
         }
     }
 
@@ -9276,8 +10435,16 @@ function Invoke-MemberPhase1 {
         MasterSession  = $MasterSession
         Plan           = $Plan
         TimeoutSeconds = $TimeoutSeconds
-        Termination    = $Termination
+        RoleActivationJustification = $RoleActivationJustification
+        RoleActivationTicketNumber  = $RoleActivationTicketNumber
+        RoleActivationTicketSystem  = $RoleActivationTicketSystem
+        RenewExpiringRole           = $RenewExpiringRole
     }
+
+    if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {
+        $phase2Parameters.RoleActivationDurationMinutes = $RoleActivationDurationMinutes
+    }
+
     $phase2 = Invoke-MemberPhase2 @phase2Parameters
 
     if ($null -ne $phase2) {
@@ -9294,17 +10461,15 @@ function Invoke-MemberWorkflow {
     .SYNOPSIS
         Bearbeitet einen Member in einer eigenen Sitzung und liefert immer ein Ergebnisobjekt, auch bei Fehlern.
     .DESCRIPTION
-        Prüft vor der Anmeldung die Restlaufzeit des Master-Tokens (mindestens 15 Minuten) und sucht dann im Master
-        verwaiste und leere Beziehungen des Members (Invoke-TerminationScan: nur lesend, mit einer Rückfrage je
-        Beziehung, ob sie beendet wird). Das geschieht vor der Anmeldung am Member, damit ein bestätigtes Beenden die
-        Rolle zum Beenden zusammen mit der Rolle des Members vorbereiten kann (eine zweite Anmeldung für beide) und bevor
-        ein Request angelegt ist. Hat die Tenant-Gruppe eines Members mit aktiven Beziehungen keine Templates und wurde
-        kein Beenden bestätigt, ist er mit der Meldung des Plans Failed und meldet sich nicht an. Sonst legt die Funktion
-        die Member-Sitzung an und führt Invoke-MemberPhase1 innerhalb von Use-GovernanceSession aus; darin läuft auch
-        Phase 2 (Abgleich, Request, Annahme, zuletzt das bestätigte Beenden), und die Zählwerte von Phase 2 stehen im
-        Ergebnis. Die Member-Sitzung bleibt offen, bis dieser Member fertig oder gescheitert ist. Jeder Fehler, auch ein
-        geöffneter Schutzschalter der Engine, macht nur diesen Member zu Failed; die Meldung steht im Ergebnis und im
-        Log, und der Aufrufer macht mit dem nächsten Member weiter.
+        Prüft vor der Anmeldung die Restlaufzeit des Master-Tokens (mindestens 15 Minuten), legt die Member-Sitzung an
+        und führt Invoke-MemberPhase1 innerhalb von Use-GovernanceSession aus. Darin laufen Anmeldung, Rolle, Einladung
+        (falls nötig) und Phase 2: Abgleich, Requests, Annahme, Prüfung und zuletzt die Beendigungsphase. Erst dort werden
+        die aktiven Beziehungen frisch gelesen, Orphan und Empty erneut klassifiziert, Voraussetzungen geprüft und je
+        Beziehung die getippte Bestätigung abgefragt. Hat die Tenant-Gruppe eines Members mit aktiven Beziehungen keine
+        Templates, meldet er sich trotzdem an, damit die Phase BEENDEN nach der Prüfung ausgeführt werden kann. Die
+        Zählwerte von Phase 2 stehen im Ergebnis. Die Member-Sitzung bleibt offen, bis dieser Member fertig oder
+        gescheitert ist. Jeder Fehler, auch ein geöffneter Schutzschalter der Engine, macht nur diesen Member zu Failed;
+        die Meldung steht im Ergebnis und im Log, und der Aufrufer macht mit dem nächsten Member weiter.
     .OUTPUTS
         Ergebnisobjekt von New-MemberResult.
     #>
@@ -9350,24 +10515,6 @@ function Invoke-MemberWorkflow {
             )
         }
 
-        # Verwaiste und leere Beziehungen: lesen und fragen, bevor sich der Member anmeldet und bevor etwas angelegt wird.
-        $termination = Invoke-TerminationScan -Plan $Plan -MasterSession $MasterSession
-        $noTemplates = [string] (Get-SafeProperty -InputObject $Plan -Name 'NoTemplatesMessage' -Default '')
-
-        if ($noTemplates -and @($termination.Confirmed).Count -eq 0) {
-            $noTemplatesParameters = @{
-                Member   = $memberFqdn
-                Mode     = $mode
-                Status   = 'Failed'
-                Duration = $stopwatch.Elapsed
-                Message  = $noTemplates
-                Orphans  = [int] $termination.OrphanCount
-                Empty    = [int] $termination.EmptyCount
-            }
-
-            return New-MemberResult @noTemplatesParameters
-        }
-
         $sessionParameters = @{
             Kind              = 'Member'
             Engine            = $Engine
@@ -9388,7 +10535,6 @@ function Invoke-MemberWorkflow {
             RoleActivationTicketSystem  = $RoleActivationTicketSystem
             RenewExpiringRole           = [bool] $RenewExpiringRole
             TimeoutSeconds              = $TimeoutSeconds
-            Termination                 = $termination
         }
 
         if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {
@@ -9422,6 +10568,8 @@ function Invoke-MemberWorkflow {
             $resultParameters.Empty = $phase2.Empty
             $resultParameters.Terminated = [int] (Get-SafeProperty -InputObject $phase2 -Name 'Terminated' -Default 0)
             $resultParameters.TerminationFailed = [int] (Get-SafeProperty -InputObject $phase2 -Name 'TerminationFailed' -Default 0)
+            $resultParameters.TerminationSkipped = [int] (Get-SafeProperty -InputObject $phase2 -Name 'TerminationSkipped' -Default 0)
+            $resultParameters.TerminationDeclined = [int] (Get-SafeProperty -InputObject $phase2 -Name 'TerminationDeclined' -Default 0)
         }
 
         return New-MemberResult @resultParameters
@@ -9573,16 +10721,13 @@ function Invoke-HandshakeBatch {
 
         Phase 2 (nur mit -ConfigurationPath): Ohne die Konfiguration ist die Tenant-Gruppe der Member nicht
         bestimmbar; Template-Ermittlung, Request und Annahme entfallen dann, und das Log nennt den Grund. Mit der
-        Konfiguration ist ein Member ohne eindeutige Tenant-Gruppe oder ohne verwaltete Templates seiner Gruppe Failed
-        und wird nicht angemeldet (Ausnahme: ein Member mit aktiven Beziehungen, dessen Gruppe keine Templates hat, wird
-        angemeldet, wenn ein Beenden bestätigt wird). Vor der Anmeldung eines Members sucht der Master dessen verwaiste
-        und leere Beziehungen und fragt je Beziehung nach, ob sie beendet wird (Invoke-TerminationScan). Jeder andere
-        Member durchläuft nach Phase 1 in seiner offenen Sitzung den Abgleich
-        seiner Beziehungen mit den Templates, legt die Requests für fehlende und veraltete Templates im Master an,
-        nimmt sie im Member an (mit Rückfrage je Request, außer mit -Confirm:$false) und prüft die Beziehungen im
-        Master (Invoke-MemberPhase2). Zuletzt beendet er die bestätigten verwaisten und leeren Beziehungen
-        (Invoke-RelationshipTermination); ohne ausdrückliches Ja, mit -Confirm:$false, unter -WhatIf und in einer nicht
-        interaktiven Sitzung wird nichts beendet.
+        Konfiguration ist ein Member ohne eindeutige Gruppe Failed und wird nicht angemeldet. Ein Member mit aktiven
+        Beziehungen und ohne verwaltete Templates wird angemeldet, damit BEENDEN nach der Request-Prüfung Kandidaten
+        behandeln kann. Nach Phase 1 durchläuft jeder Member in seiner offenen Sitzung den Abgleich, legt Requests für
+        fehlende und veraltete Templates an, nimmt sie im Member an und prüft die Beziehungen im Master
+        (Invoke-MemberPhase2). Erst danach werden die aktiven Beziehungen erneut gelesen und Orphan und Empty
+        klassifiziert; Voraussetzungen werden vor der getippten Einzelbestätigung geprüft. Ohne passende Antwort,
+        mit -Confirm:$false, unter -WhatIf und in einer nicht interaktiven Sitzung wird nichts beendet.
 
         Unter -WhatIf erfolgen nur Anmeldungen und lesende Aufrufe. Eine nur berechtigte Rolle wird nicht
         aktiviert und eine bald ablaufende nicht erneuert (Status Planned), es wird keine Einladung gesendet, und es
@@ -9637,6 +10782,8 @@ function Invoke-HandshakeBatch {
     $script:ConsoleIndent = 0
     $script:BetaNoticeShown = $false
     $script:SignInTotals = @{ Master = 0; Member = 0 }
+    $script:DeclinedTerminations = @{}
+    $script:PhasesRun = [System.Collections.Generic.List[string]]::new()
     Write-Phase -Title 'VORBEREITUNG'
     Write-Log -Symbol Info -Message "Governance-Handshake: Master $GoverningTenantFqdn, $(@($GovernedTenantFqdn).Count) Member."
 
@@ -9840,7 +10987,14 @@ function Invoke-HandshakeBatch {
     Write-Phase -Title 'ZUSAMMENFASSUNG'
 
     if ($null -ne $tenantGroups) {
-        Write-Log -Symbol Info -Message "Phase 1 und 2 abgeschlossen: $summary."
+        # Nur die Schritte, die in diesem Lauf tatsächlich liefen (Banner über Write-Phase), in fester Reihenfolge.
+        $phasesText = @($script:SummaryPhaseNames.Values | Where-Object { $script:PhasesRun.Contains($_) }) -join ', '
+
+        if (-not $phasesText) {
+            $phasesText = 'keine'
+        }
+
+        Write-Log -Symbol Info -Message "Phasen abgeschlossen: $phasesText. Ergebnis: $summary."
     }
     else {
         Write-Log -Symbol Info -Message "Phase 1 abgeschlossen: $summary. Phase 2 (Request und Annahme) entfällt ohne -ConfigurationPath."
