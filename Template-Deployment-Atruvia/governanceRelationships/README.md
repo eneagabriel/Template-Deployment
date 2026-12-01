@@ -8,9 +8,88 @@ Das Skript `Invoke-GovernanceHandshake.ps1` baut den Handshake zwischen einem **
 3. Member             Requests annehmen, je Template besteht eine aktive Beziehung
 ```
 
-Die Hilfe des Skripts ist die maßgebliche Beschreibung aller Parameter: `Get-Help .\governanceRelationships\Invoke-GovernanceHandshake.ps1 -Full`
+Die Hilfe des Skripts ist die maßgebliche Beschreibung aller Parameter: `Get-Help .\governanceRelationships\Invoke-GovernanceRelationship.ps1 -Full` (kompatibler Einstieg: `Invoke-GovernanceHandshake.ps1`).
+
+## Interaktives Governance Relationship Toolkit
+
+Neben dem direkten End-to-End-Aufruf steht mit `Start-GovernanceToolkit.ps1` ein interaktives Operator-Menü bereit, das alle fachlichen Onboarding-, Discovery-, Reconciliation- und End-to-End-Schritte über fokussierte Skripte und gemeinsame Module (`GovernanceToolkit\`) bündelt:
+
+```powershell
+$toolkitParameters = @{
+    GoverningTenantFqdn         = '6hys28.onmicrosoft.com'
+    ConfigurationPath           = '.\governanceRelationships\6hys28.onmicrosoft.com'
+    RoleActivationDurationHours = 4
+}
+.\governanceRelationships\Start-GovernanceToolkit.ps1 @toolkitParameters
+```
+
+Fehlen Master-FQDN oder Konfigurationspfad, fragt das Toolkit die Werte einmalig vor der Anmeldung ab. Der
+Konfigurationsparameter darf auf die Datei `governanceRelationships.json` oder auf deren Verzeichnis zeigen. Nach der
+Master-Anmeldung prüft das Toolkit zuerst aktive und berechtigte Rollen. Fehlt `-RoleActivationDurationHours` und die
+ausgewählte Rolle muss tatsächlich per PIM aktiviert oder erneuert werden, erscheint erst dann die Eingabeaufforderung
+`Dauer der PIM-Rollenaktivierung in Stunden [Standard: 2, Maximum: 8]:`. Ist die erforderliche oder ausgewählte
+Fallback-Rolle bereits dauerhaft oder per PIM aktiv, erfolgt keine Abfrage. Zulässig sind ganze Stunden von 1 bis 8;
+eine leere Eingabe bedeutet 2 Stunden. Die einmal aufgelöste Auswahl wird für weitere Master- oder Member-PIM-
+Aktivierungen dieser Toolkit-Sitzung wiederverwendet. Ein per Parameter übergebener, aber aktuell nicht benötigter Wert
+wird erst beim späteren Aktivierungsbedarf validiert.
+
+Das Toolkit initialisiert anschließend die AzureApiEngine, authentifiziert den Master, stellt dessen Rolle bereit, lädt
+die konfigurierte Member-Liste und zeigt erst danach die Kopfzeile mit Konto, Master, aktiver Rolle, tatsächlichem
+PIM-Zeitfenster bzw. dauerhafter Zuweisung sowie Member-Anzahl und das Hauptmenü an. Member werden während des Starts
+nicht angemeldet; bei passenden Operationen erfolgt ihre Auswahl und Authentifizierung unmittelbar vor ihrer
+Verarbeitung, nacheinander und pro Member isoliert.
+
+| Bereich | Menüpunkt | Fokussiertes Skript |
+| --- | --- | --- |
+| ONBOARDING | `[1]` Invoke-GovernanceRelationship – vollständigen 3-Wege-Handshake für einen oder alle Member ausführen | `Invoke-GovernanceRelationship.ps1` |
+| ERMITTLUNG UND VERGLEICH (lesend) | `[2]` Get-GovernanceTemplate – Templates mit Rollen- und Anwendungszuweisungen anzeigen | `Get-GovernanceTemplate.ps1` |
+| ERMITTLUNG UND VERGLEICH (lesend) | `[3]` Get-GovernanceRelationship – gefilterte Governance-Beziehungen aller Member anzeigen | `Get-GovernanceRelationship.ps1` |
+| ERMITTLUNG UND VERGLEICH (lesend) | `[4]` Get-GovernanceRelationshipForMember – gefilterte Beziehungen eines validierten Member-FQDN anzeigen | `Get-GovernanceRelationship.ps1` |
+| ERMITTLUNG UND VERGLEICH (lesend) | `[5]` Compare-GovernanceRelationship – Templates mit Beziehungen vergleichen | `Compare-GovernanceRelationship.ps1` |
+| ANFRAGEN UND ABGLEICH | `[6]` New-GovernanceRelationshipRequest – fehlende oder veraltete Beziehungen anfragen | `New-GovernanceRelationshipRequest.ps1` |
+| ANFRAGEN UND ABGLEICH | `[7]` Approve-GovernanceRelationshipRequest – ausstehende Anfragen annehmen und prüfen | `Approve-GovernanceRelationshipRequest.ps1` |
+| BEREINIGUNG (lesend) | `[8]` Find-GovernanceRelationshipCandidate – verwaiste oder leere Beziehungen finden | `Find-GovernanceRelationshipCandidate.ps1` |
+| BEREINIGUNG | `[9]` Remove-GovernanceRelationshipCandidate – verwaiste oder leere Beziehungen nach Bestätigung beenden | `Remove-GovernanceRelationshipCandidate.ps1` |
+| VOLLSTÄNDIGER ABLAUF | `[10]` Invoke-GovernanceRelationshipForMember – einen Member vollständig abgleichen | `Invoke-GovernanceRelationship.ps1` |
+| VOLLSTÄNDIGER ABLAUF | `[11]` Invoke-GovernanceRelationship – alle konfigurierten Member vollständig abgleichen | `Invoke-GovernanceRelationship.ps1` |
+
+Die Beziehungsansichten `[3]` und `[4]` fragen im interaktiven Betrieb den Statusfilter ab; `[1] Nur aktive
+Beziehungen` ist die Vorgabe. `[2]` zeigt ausschließlich `terminated`, `[3]` alle zurückgegebenen Beziehungen.
+Ausstehend (`pending`) gehört zu Governance Relationship Requests und ist kein Filterstatus der Governance
+Relationships. `[4]` validiert den Member-FQDN gegen die geladene Konfiguration, löst dessen `governedTenantId` auf und
+filtert Beziehungen serverseitig nach dieser Tenant-ID. Der Statusfilter wird nach der bestehenden vollständigen
+Pagination lokal angewendet. Direkte Aufrufe verwenden dafür `-RelationshipStatus Active|Terminated|All` und geben die
+vollständigen Graph-Objekte zurück; die interaktive Menüansicht unterdrückt deren zusätzliche Rohdarstellung.
+
+Die Bereinigungsoperationen sind bewusst getrennt: `[8] Find-GovernanceRelationshipCandidate` liest nur und findet
+Kandidaten; `[9] Remove-GovernanceRelationshipCandidate` beendet ausschließlich Beziehungen, die aus dem aktuellen
+Abgleich als `Orphan` oder `Empty` klassifiziert wurden. Jeder Kandidat wird einzeln bestätigt und anschließend
+verifiziert. Eine leere Kandidatenmenge ist ein erfolgreiches Ergebnis ohne Zustandsänderung; ein beliebiges aktives,
+aktuelles, veraltetes (`Stale`) oder fremdgruppiges (`OtherGroup`) Beziehungsobjekt ist über diese Operation nicht
+beendbar.
+
+Für Operationen, die einen oder alle Member unterstützen, nennt die Auswahl nun ausdrücklich:
+`Mit [Enter] werden alle konfigurierten Member verarbeitet:`. Ein eingegebener FQDN wird weiterhin vor Beginn gegen
+die Konfiguration geprüft; die bestehende sequenzielle Verarbeitung bleibt erhalten.
+
+Die Optionen `[5]`, `[6]` und `[7]` geben vor `AUSGABE ABGESCHLOSSEN` getrennte Gesamt- und Memberübersichten aus.
+Option `[5]` aggregiert Current, Missing, Stale, PendingRequest, Orphan, Empty und OtherGroup sowie Handlungshinweise
+für `[6]`, `[7]` und `[9]`. Option `[6]` trennt bestehende PendingRequests von neu angelegten oder fehlgeschlagenen
+Requests. Option `[7]` trennt gefundene, angenommene, übersprungene, fehlgeschlagene, verifizierte und weiterhin
+ausstehende Requests. Die Zähler stammen ausschließlich aus den strukturierten Ergebnissen und dem im selben Lauf
+verifizierten Graph-Zustand; keine der Optionen startet die nächste automatisch.
+
+Fehler nach dem Start des Menüs werden zunächst kurz angezeigt und bieten danach `[D] Diagnosedetails anzeigen`,
+`[R] Vorgang erneut versuchen` und `[H] Zurück zum Hauptmenü` an. Die Detailansicht zeigt den originalen ErrorRecord
+kontextuell und bereinigt Tokens, Autorisierungsheader und andere Geheimnisse vor der Ausgabe; mit `[B]` kehrt sie zur
+Fehlerauswahl zurück. Bei einem Fehler der initialen Master-Authentifizierung lautet die Beenden-Option
+`[Q] Toolkit beenden`. Im Hauptmenü ist `[Q]` ausschließlich für das Beenden des gesamten Toolkits reserviert.
+
+Alle fokussierten Skripte lassen sich auch direkt nicht-interaktiv über Parameter aufrufen und nutzen dieselben Module unter `GovernanceToolkit\` (`Diagnostics.ps1`, `Console.ps1`, `Engine.ps1`, `Authentication.ps1`, `Pim.ps1`, `Templates.ps1`, `Relationships.ps1`, `Termination.ps1`).
 
 ## Inhalt
+
+- [Interaktives Governance Relationship Toolkit](#interaktives-governance-relationship-toolkit)
 
 - [Grundregeln](#grundregeln)
 - [Voraussetzungen](#voraussetzungen)
@@ -227,7 +306,7 @@ Alle Schritte laufen in einem Prozess. Die Sitzung des Members bleibt bis zum En
 | Missing | keine aktive Beziehung mit dieser `policyId` | Request anlegen |
 | Stale | Beziehung vorhanden, Version ungleich Version des Templates (als Zahlen) | neuen Request anlegen |
 | Current | gleiche Version | nichts |
-| PendingRequest | für das Template liegt schon ein offener Request vor | keinen weiteren anlegen, Member ist Failed |
+| PendingRequest | für das Template liegt schon ein offener Request vor | keinen weiteren anlegen; im End-to-End-Lauf über dieselbe bestätigte Annahme und Verifikation führen, sonst offen lassen |
 
 Beim Abgleich gemeldet, ohne Frage. Nur die in der späteren Phase BEENDEN nach erneutem Lesen weiterhin passenden Fälle werden gefragt:
 
@@ -245,17 +324,23 @@ Nur gemeldet, nie bearbeitet:
 Die Beziehung zum Template `default` und Beziehungen mit `createdType = addOnTenant` zählen nie. Ein leeres Template ohne Beziehung bekommt weder einen Request noch eine Frage.
 
 5. **Requests anlegen (Master).** Ein `POST governanceRequests` je Missing oder Stale Template, nacheinander. Der Schlüssel für das Template ist in v1.0 `tenantGovernancePolicyTemplate@odata.bind`. **Live lehnte v1.0 ihn ab** (`Invalid bind property name`); der einmalige Rückfall auf beta mit `governancePolicyTemplate@odata.bind` funktionierte. Die Logdatei nennt den Rückfall als WARN, mit der Antwort von v1.0; die Konsole zeigt einmal je Lauf die kurze Zeile `Request über beta angelegt` (die Einzelheiten dort nur mit `-Diagnostic`). Lehnt Graph ab, weil für das Template schon eine aktive Beziehung besteht, zählt das Template als Current.
-6. **Annehmen (Member).** Das Skript wartet, bis die angelegten Requests im Member sichtbar sind, ordnet sie über die Request-ID und die `policyId` zu, zeigt den Snapshot in einem Rahmen (Template mit Version, je Rollenzuweisung Gruppe und Rolle, Anwendungen, der Hinweis auf die Wirkung) und sendet `PATCH status = accepted`. Es fragt vor **jeder** Annahme nach (`ConfirmImpact High`): Die Annahme gewährt dem Master Rollen im Member-Tenant. Im Menü bedeutet `A` „Ja, alle“ und gilt für alle weiteren Rückfragen des Laufs; bei mehreren Requests deshalb mit `J` einzeln bestätigen. Angenommen werden nur Requests, die dieser Lauf angelegt hat.
+6. **Annehmen (Member).** Das Skript wartet, bis neue und bereits bestehende relevante PendingRequests im Member sichtbar sind, ordnet sie über Request-ID und `policyId` zu, zeigt den Snapshot in einem Rahmen und sendet `PATCH status = accepted`. Die eindeutige Tastenfolge lautet `[J] Ja`, `[A] Ja, alle`, `[N] Nein`, `[K] Nein, keine`, `[S] Anhalten`, `[?] Hilfe`. A und K gelten nur für den aktuellen Request-Stapel; S stoppt die weitere Verarbeitung. Option `[6]` legt bestehende Requests nie neu an; Option `[7]` und der End-to-End-Ablauf können sie annehmen.
 7. **Prüfen (Master).** Das Skript liest die Beziehungen mit Backoff, bis zu jedem angenommenen Request eine aktive Beziehung mit erwarteter `policyId` und Version besteht. Erst dann zählt sie als Created (war Missing) oder Renewed (war Stale).
 8. **Beenden (Member), zuletzt.** Nur nach expliziter Eingabe der ersten 8 Zeichen der Beziehungs-ID: je bestätigter Beziehung `PATCH status = terminated`, danach prüft der Master mit Backoff, dass sie nicht mehr aktiv ist ([Beenden verwaister und leerer Beziehungen](#beenden-verwaister-und-leerer-beziehungen)).
 
-Der Member ist **Ready**, wenn alles gelang, sonst **Failed**. Vor dem ersten Schreibzugriff müssen beide Tokens noch mindestens 5 Minuten gelten.
+Der Member ist **Ready**, wenn alles bestätigt ist; bei nur noch gültig offenen Requests ist er **Pending** und nicht Failed. Technische Lese-, PATCH- oder Verifikationsfehler bleiben **Failed**. Vor dem ersten Schreibzugriff müssen beide Tokens noch mindestens 5 Minuten gelten.
 
 Das Skript sendet nur GET sowie POST (Einladung, PIM-Aktivierung, PIM-Deaktivierung nur bei der Erneuerung einer Rolle mit `-RenewExpiringRole`, Request) und PATCH (Annahme eines Requests; Beenden einer Beziehung nur nach einem ausdrücklichen Ja).
 
 ## Anmeldungen und Rollen
 
-Das Skript gibt kein Konto vor. Im Browser das Konto des genannten Tenants wählen und die Anmeldung vollständig abschließen (MFA). Am Member ist auch ein Konto des Masters möglich, das dort per Delegation (GDAP) eine Rolle trägt ([Anmeldung mit einem Master-Konto (GDAP)](#anmeldung-mit-einem-master-konto-gdap)). Das Fenster kann hinter anderen Fenstern liegen. Ein Konto im falschen Tenant stoppt diesen Tenant vor dem ersten Graph-Aufruf. Bei einer zweiten Anmeldung muss dasselbe Konto verwendet werden.
+Das Skript gibt beim ersten Besuch eines neuen Member-Tenants kein Konto vor. Authentifizierungszustände werden intern
+als `Master::<TenantId>` bzw. `Member::<TenantId>` getrennt gehalten. Beim Wechsel von Member002 zu Member001 wird daher
+weder Konto-Hint noch Rolle oder PIM-Zeitfenster des ersten Members übernommen; die AzureApiEngine hält Tokens getrennt nach
+Tenant+Scope. Im Browser darf ein lokales Member-Konto oder ein autorisiertes Master/GDAP-Konto gewählt werden. Nur beim
+erneuten Besuch desselben Tenant oder bei dessen PIM-Zweitanmeldung darf das bereits geprüfte Konto als Hinweis verwendet
+werden; eine abweichende Auswahl wird abgelehnt. Das Fenster kann hinter anderen Fenstern liegen. Der `tid`-Claim und die
+effektive Tenant-ID der Engine müssen vor dem ersten Graph-Aufruf exakt zur Ziel-Tenant-ID passen.
 
 **Rollenwahl, je Tenant in fester Reihenfolge** (Master und Member gleich):
 
@@ -288,7 +373,7 @@ Die Rolle des Members wird vor Phase 2 vorbereitet, weil Requests und Annahme si
 
 Eine Vorgabe von höchstens 15 Minuten stoppt den Tenant, bevor etwas aktiviert oder deaktiviert wird: Nach der Aktivierung kommt die zweite Anmeldung, und danach müssen noch mindestens 15 Minuten bleiben, die Prüfung der Restlaufzeit bestünde also nie. Bleibt nach der Aktivierung ohne Vorgabe weniger als 15 Minuten (der Tenant hat eine kurze Dauer festgelegt), stoppt der Tenant mit `Restlaufzeit ... nur N Minuten`.
 
-**Rolle läuft bald ab (Erneuerung).** Das Log nennt die Restlaufzeit einer aktiven Rolle (`bereits aktiv, Restlaufzeit N Minuten`); die Konsole zeigt nach jeder Rollenauflösung `Restlaufzeit N min (begrenzt durch: Rolle|Token)`. Sie ergibt sich aus dem spätesten Ende aller aktiven Zuweisungen der Rolle; eine Zuweisung ohne Ende macht die Rolle unbefristet (`Restlaufzeit unbefristet`). Bleiben weniger als 15 Minuten, kann das Skript die Rolle vor dem ersten Governance-Aufruf erneuern, für Master und Member gleich, **aber nur mit `-RenewExpiringRole`**:
+**Rolle läuft bald ab (Erneuerung).** Das Log nennt die begrenzende Restlaufzeit einer aktiven Rolle (`bereits aktiv, Restlaufzeit N Minuten`). Die Konsole trennt dagegen den Rollenstatus, das tatsächliche PIM-Aktivierungsfenster (`Rollenaktivierung: HH:mm–HH:mm Uhr`) und die eigenständige Tokenlaufzeit (`Aktuelles Token gültig für weitere N Minuten.`). Die begrenzende Restlaufzeit ergibt sich aus dem früheren Ende von Rolle und Token; eine Zuweisung ohne Ende macht die Rolle unbefristet (`Restlaufzeit unbefristet`). Bleiben weniger als 15 Minuten, kann das Skript die Rolle vor dem ersten Governance-Aufruf erneuern, für Master und Member gleich, **aber nur mit `-RenewExpiringRole`**:
 
 1. **Nur eine PIM-Aktivierung wird erneuert.** Die aktiven Zuweisungen der Rolle müssen `assignmentType = Activated` tragen. `Assigned` (direkt als aktiv zugewiesen) oder ein fehlender oder unbekannter Wert stoppt mit einer klaren Meldung, und nichts wird deaktiviert; dann muss ein Administrator die Zuweisung verlängern.
 2. **Frühestens 5 Minuten nach dem Beginn der Aktivierung.** PIM erlaubt das Deaktivieren früher nicht. Liegt der Beginn weniger als 5 Minuten zurück, stoppt das Skript, nennt die Wartezeit und deaktiviert nichts.
@@ -547,7 +632,7 @@ Eine WARN-Zeile erscheint als Zeile mit ▲, nicht mehr im Warnstrom von PowerSh
 
 **Snapshot vor der Annahme.** Ein Rahmen zeigt Template mit Version, je Rollenzuweisung die Rollen und die Gruppe, die Anwendungen und eine Zeile zur Wirkung: Die Annahme gewährt dem Master diese Rollen im Member-Tenant. Den Namen der Gruppe liefert `groupDisplayName` der Rollenzuweisung im Snapshot, sonst `group.displayName`; fehlt er, steht die Gruppen-ID, sonst `(unbekannt)`, nie eine leere Gruppe. Danach folgt die Rückfrage von `ShouldProcess`. Text und Menü der Rückfrage erzeugt der Host (`[J] Ja [A] Ja, alle ...`); das Skript enthält keinen eigenen Rückfragetext und ändert ihn nicht.
 
-**Restlaufzeit.** Nach jeder Rollenauflösung steht `Rolle '<Rolle>' (bereits aktiv|neu aktiviert|erneuert|Delegation): Restlaufzeit N min (begrenzt durch: Rolle|Token)`.
+**Laufzeitstatus.** Nach jeder regulären PIM-Rollenauflösung erscheinen getrennt `Rolle '<Rolle>' aktiviert.|erneuert.|ist bereits aktiv.`, `Rollenaktivierung: HH:mm–HH:mm Uhr` und `Aktuelles Token gültig für weitere N Minuten.`. Rollen über Delegation behalten die bisherige Tokenzeile `Rolle '<Rolle>' (Delegation): Restlaufzeit N min (begrenzt durch: Token)`.
 
 **Zusammenfassung.** Eine Tabelle je Member (`Status`, `Created`, `Renewed`, `Current`, `Orphans`, `Terminated`, `TerminationSkipped`, `Abgelehnt`, `Dauer`; `Failed` rot, `Planned` gelb, `Ready` grün). `Abgelehnt` ist `TerminationDeclined`. Darunter steht je abgelehnter Beziehung `<Member>: nicht beendet (Antwort Nein): Beziehung <id> (policyId '...', Template ...)` und die Zeile `Anmeldungen: N (Master a, Member b)`. Die Schlusszeile nennt nur die Schritte, die tatsächlich liefen (`Abgleich`, `Requests`, `Annahme`, `Beenden`), und die Zahl der Member je Status, etwa `Phasen abgeschlossen: Abgleich, Requests, Annahme, Beenden. Ergebnis: 1 Ready.` Ohne `-ConfigurationPath` bleibt sie `Phase 1 abgeschlossen: ...`. Danach liefert das Skript dieselben Ergebnisobjekte wie zuvor, ergänzt um `TerminationDeclined` ([Ergebnis lesen](#ergebnis-lesen)).
 
@@ -561,6 +646,7 @@ Eine WARN-Zeile erscheint als Zeile mit ▲, nicht mehr im Warnstrom von PowerSh
 | --- | --- | --- |
 | Invited | Einladung im Master bestätigt. Nur ohne `-ConfigurationPath`; Phase 2 lief nicht. | Lauf mit `-ConfigurationPath`. |
 | Ready | Mit `-ConfigurationPath`: alle verwalteten Templates sind hergestellt oder aktuell. Ohne: eine aktive Beziehung besteht, Anmeldung und Rolle sind bestätigt. | Keiner. |
+| Pending | Mindestens ein gültiger Governance Request bleibt offen; kein technischer Verarbeitungsfehler liegt vor. | Mit Option `[7]` oder erneut mit dem End-to-End-Lauf bestätigen. |
 | Planned | Nur mit `-WhatIf`: hier würde das Skript schreiben. | Lauf ohne `-WhatIf`. |
 | Failed | Fehler bei genau diesem Member. Meldung in der Konsole und in `Message`. | Ursache beheben, Member erneut starten. |
 
@@ -649,7 +735,7 @@ Wiederholt werden HTTP 429, `Group <id> does not exist`, HTTP 404 beim Lesen von
 ## Grenzen
 
 - **Beenden gibt es nur nach einem ausdrücklichen Ja** und nur für Orphan und Empty mit `createdType = approvedByAdmin` ([Beenden verwaister und leerer Beziehungen](#beenden-verwaister-und-leerer-beziehungen)). Eine veraltete Beziehung (Stale) wird nie beendet, sondern nur über einen neuen Request erneuert; OtherGroup, `default` und `addOnTenant` werden nie beendet. Eine Beziehung kann nicht gelöscht werden: Der Master kann das Beenden nur anfordern, der Member beendet direkt (Skript: `PATCH status = terminated` im Member). Das Beenden löscht, was bei der Erstellung der Beziehung bereitgestellt wurde, und ist nicht umkehrbar. Es läuft nur nach fehlerfreiem Anlegen, Annehmen und Prüfen der Requests, mit `TenantGovernance-Relationship.ReadWrite.All` im Member und der Rolle Tenant Governance Relationship Administrator (ersatzweise Global Administrator; Tenant Governance Administrator genügt nicht).
-- Ein vorhandener offener Request (PendingRequest) wird weder ersetzt noch angenommen; sein Member ist Failed.
+- Ein vorhandener offener Request (PendingRequest) wird weder ersetzt noch neu angelegt. Option `[6]` meldet ihn als Pending; Option `[7]` und der End-to-End-Ablauf können ihn bestätigen. Ablehnung oder Anhalten bleibt ein gültiger Status Pending, kein technischer Fehler.
 - Das Anlegen der Requests bricht beim ersten Fehler ab. Bereits angelegte Requests werden noch angenommen und geprüft.
 - Eine Beziehung kann sich auf mehrere Templates mit derselben Rolle stützen. Wird die Rolle aus einem Template entfernt, bleibt der Zugriff bestehen, solange eine andere Beziehung ihn trägt.
 - Jede Anmeldung ist interaktiv. Ist der Administrator eines Members eine andere Person, muss sie die Anmeldung durchführen.
@@ -685,12 +771,10 @@ Wiederholt werden HTTP 429, `Group <id> does not exist`, HTTP 404 beim Lesen von
 - **Beenden: was live noch offen ist.** Tenant Governance Relationship Administrator aus einem Template (über Delegation in `wids`), ein Member-Konto, das die Rolle zum Beenden in PIM aktiviert, ob die Rollen im Member tatsächlich entfernt werden (die Prüfung danach rechnet nur mit Snapshots), leere Beziehungen (Empty) live, außerdem Statuscode der Antwort, Propagationszeit, `creationDateTime` und die zusätzliche Rollen-ID im delegierten Token. Live getestet ist das Beenden zweier Orphans mit einem delegierten Global Administrator (siehe oben). Einzelheiten stehen in [Beenden verwaister und leerer Beziehungen](#beenden-verwaister-und-leerer-beziehungen).
 - **Konsolenausgabe in echten Terminals.** Ob Symbole, Rahmen und Farben in Windows Terminal, in der Konsole von Windows, im Terminal von VS Code und unter ConPTY wie erwartet erscheinen, hängt von der Schriftart und vom Host ab und ist nur mit nachgebildeten Werten geprüft (die Erkennung `Get-ConsoleStyle`). Die Auswahl des Unicode-Modus beruht auf dem Hostnamen (`ConsoleHost`, `Visual Studio Code Host`) und, unter Linux und macOS, auf der Ausgabekodierung. Die Breite der Banner ist fest (60 Zeichen); in einem schmaleren Fenster bricht die Zeile um.
 - **Welches Feld des Snapshots den Gruppennamen trägt.** Das Skript nimmt `groupDisplayName` der Rollenzuweisung an (so liefert das Template im Master), sonst `group.displayName`, sonst die Gruppen-ID. Wie der Snapshot der Anfrage im Member den Namen live liefert, ist nicht geprüft.
-- **Rückfrage vor der Annahme.** Text und Menü von `ShouldProcess` erzeugt der Host; das Skript enthält keinen eigenen Rückfragetext. Zeigt der Host im Menü ein doppeltes `[A]`, bleibt es unverändert.
 
 ## Offene Entscheidungen
 
 - Beta für das Anlegen der Requests: v1.0 lehnt den Schlüssel live ab. Reihenfolge und Dauer der Abhängigkeit mit Lennart klären.
-- Soll ein vorhandener offener Request mit passender Version angenommen werden, statt den Member als Failed zu melden?
 - Umgang mit leeren Templates: Die Beziehung bleibt ohne Rollen aktiv, bis der Operator das Beenden bestätigt (Rückfrage, Vorgabe Nein).
 - Soll `RoleAssignmentSchedule.ReadWrite.Directory` im Consent bleiben, oder aktivieren Operatoren die Rolle immer vorher im Portal?
 - Aktivierungsdauer: Atruvia nennt 2 Stunden. Das Skript sendet ohne `-RoleActivationDurationMinutes` keine Dauer und liest die PIM-Richtlinie nie; ob die Rolleneinstellungen der Tenants dann 2 Stunden ergeben, ist live zu prüfen.

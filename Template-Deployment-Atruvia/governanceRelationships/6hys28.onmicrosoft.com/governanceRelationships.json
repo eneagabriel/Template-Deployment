@@ -5,8 +5,7 @@
   "tenantGroupBank": [
     {
       "tenantPrimaryDomain": "m365x61557987.onmicrosoft.com",
-      "RelationshipId": "11111"
-      "TemplateId": ""
+      "tenantId": ""
     },
     {
       "tenantPrimaryDomain": "m365b494960.onmicrosoft.com",
