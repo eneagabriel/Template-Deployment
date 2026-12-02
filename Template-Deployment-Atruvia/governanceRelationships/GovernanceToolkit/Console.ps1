@@ -661,7 +661,10 @@ function Write-SignInNotice {
         )
     }
 
-    function Read-GovernanceRolePropagationDecision {
+    Write-Log -Message $text -Symbol Wait -Highlight
+}
+
+function Read-GovernanceRolePropagationDecision {
         <#
         .SYNOPSIS
         Liest nach erfolgreicher PIM-Aktivierung die bewusste W/R/A-Entscheidung zur Token-Neuausstellung.
@@ -673,8 +676,8 @@ function Write-SignInNotice {
         und A bricht ausschließlich den aktuellen Member als fachlich ausstehend ab. Die Funktion öffnet selbst kein
         Browserfenster, ruft Microsoft Graph nicht auf und verändert keinen Token.
 
-        .PARAMETER RoleName
-        Anzeigename der erfolgreich über PIM bereitgestellten Rolle.
+        .PARAMETER RoleEntry
+        Erwarteter Rolleneintrag mit Anzeigename und RoleDefinitionId.
 
         .PARAMETER TenantFqdn
         FQDN des unveränderten Ziel-Tenants.
@@ -706,7 +709,7 @@ function Write-SignInNotice {
         #>
         param(
             [Parameter(Mandatory)]
-            [string] $RoleName,
+            [object] $RoleEntry,
 
             [Parameter(Mandatory)]
             [string] $TenantFqdn,
@@ -732,11 +735,12 @@ function Write-SignInNotice {
             [object] $HostUi = $null
         )
 
+        $roleText = [string] $RoleEntry.RoleName
         $startText = if ($null -eq $ActivationStartUtc) { 'unbekannt' } else { ([DateTime] $ActivationStartUtc).ToLocalTime().ToString('dd.MM.yyyy HH:mm:ss') }
         $endText = if ($null -eq $ActivationEndUtc) { 'unbekannt' } else { ([DateTime] $ActivationEndUtc).ToLocalTime().ToString('dd.MM.yyyy HH:mm:ss') }
         $lines = @(
             ''
-            "Die PIM-Rolle „$RoleName“ wurde erfolgreich aktiviert, ist aber noch nicht im neuen Token enthalten."
+            'Die PIM-Rolle „' + $roleText + '“ wurde erfolgreich aktiviert, ist aber noch nicht im neuen Token enthalten.'
             ''
             "Tenant: $TenantFqdn"
             "Konto:  $Account"
@@ -769,9 +773,6 @@ function Write-SignInNotice {
 
             Write-Log -Level WARN -Message 'Bitte [W], [R] oder [A] eingeben.'
         }
-    }
-
-    Write-Log -Message $text -Symbol Wait -Highlight
 }
 
 function Get-ConsoleBox {
@@ -2262,7 +2263,8 @@ function Write-GovernanceOnboardingCandidateSummary {
     Diese reine Konsolenfunktion präsentiert die von der Master-only-Kandidaten-Discovery berechneten vier Zustände.
     Sie authentifiziert weder Master noch Member, ruft Microsoft Graph nicht auf und steuert keine Auswahl. Bereits
     onboardete Member und nicht auflösbare Konfigurationen bleiben sichtbar, ohne als ausführbare Kandidaten angeboten
-    zu werden.
+    zu werden. Die Erläuterungszeile beschreibt ausdrücklich, dass es sich um eine Übersicht der konfigurierten Member
+    und ihres aktuellen Initial-Onboarding-Status handelt.
 
     .PARAMETER Candidate
     Kandidatenobjekte aus Find-GovernanceTenantOnboardingCandidate.
@@ -2283,6 +2285,8 @@ function Write-GovernanceOnboardingCandidateSummary {
     Write-Log -Message ''
     Write-Log -Message 'ONBOARDING-STATUS'
     Write-Log -Message '-----------------'
+    Write-Log -Message 'Übersicht der konfigurierten Member und ihres aktuellen Onboarding-Status'
+    Write-Log -Message ''
     Write-Log -Message ("Konfigurierte Member:       $($overview.ConfiguredMembers)")
     Write-Log -Message ("Bereits onboardet:          $($overview.AlreadyOnboarded)")
     Write-Log -Message ("Onboarding ausstehend:      $($overview.PendingOnboarding)")
@@ -2297,10 +2301,11 @@ function Read-GovernanceOnboardingActionSelection {
     Liest die ausschließlich für vorhandene Onboarding-Kandidaten zulässige Untermenü-Auswahl.
 
     .DESCRIPTION
-    Diese Präsentations- und Eingabefunktion bietet nur One, All, Pending oder Back an. One listet die von Discovery
-    validierten NotOnboarded- und PendingOnboarding-Kandidaten nummeriert auf; der Operator gibt keinen beliebigen FQDN
-    ein. All benennt bei gemischtem Bestand ausdrücklich beide ausführbaren Kategorien. Die Funktion ruft weder
-    AzureApiEngine noch Microsoft Graph auf und verändert keinen Kandidaten.
+    Diese Präsentations- und Eingabefunktion bietet nur One, All, Pending oder Back an. One wählt genau einen Kandidaten
+    aus NotOnboarded oder PendingOnboarding. All verarbeitet beide Kategorien, startet also neue Initial-Onboardings und
+    setzt begonnene fort. Pending verarbeitet ausschließlich PendingOnboarding und lässt neue NotOnboarded-Member
+    unangetastet. Die interne Statusbenennung bleibt unverändert; die Operatoransicht erklärt die drei Mengen auf
+    Deutsch. Die Funktion ruft weder AzureApiEngine noch Microsoft Graph auf und verändert keinen Kandidaten.
 
     .PARAMETER Candidate
     Kandidatenobjekte der aktuellen Master001-Discovery.
@@ -2312,8 +2317,8 @@ function Read-GovernanceOnboardingActionSelection {
     System.String. One, All, Pending oder Back.
 
     .NOTES
-    Die möglichen Tasten hängen vom vorhandenen Bestand ab; AlreadyOnboarded und ResolutionFailed werden nie als
-    ausführbare Auswahl angeboten.
+    Auswahl [3] wird bei fehlendem PendingOnboarding nicht angezeigt, bleibt aber als programmatischer No-action-Wert
+    rückgabefähig. AlreadyOnboarded und ResolutionFailed werden nie als ausführbare Auswahl angeboten.
     #>
     param(
         [Parameter(Mandatory)]
@@ -2325,29 +2330,33 @@ function Read-GovernanceOnboardingActionSelection {
     )
 
     $eligible = @($Candidate | Where-Object { [string] $_.Status -in @('NotOnboarded', 'PendingOnboarding') })
-    $notOnboarded = @($eligible | Where-Object { [string] $_.Status -eq 'NotOnboarded' })
     $pending = @($eligible | Where-Object { [string] $_.Status -eq 'PendingOnboarding' })
     $ui = if ($null -ne $HostUi) { $HostUi } else { $Host.UI }
 
     while ($true) {
-        Write-Log -Message '[1] Einen noch nicht onboardeten Member auswählen' -ConsoleLine @(
-            New-ConsoleSegment -Text '[1] Einen noch nicht onboardeten Member auswählen'
+        Write-Log -Message ''
+        Write-Log -Message 'ONBOARDING-AKTION AUSWÄHLEN'
+        Write-Log -Message '---------------------------'
+        Write-Log -Message ''
+        Write-Log -Message '[1] Einzelnen Onboarding-Kandidaten auswählen' -ConsoleLine @(
+            New-ConsoleSegment -Text '[1] Einzelnen Onboarding-Kandidaten auswählen'
+        )
+        Write-Log -Message '    Einen noch nicht onboardeten oder ausstehenden Member auswählen' -ConsoleLine @(
+            New-ConsoleSegment -Text '    Einen noch nicht onboardeten oder ausstehenden Member auswählen'
+        )
+        Write-Log -Message '[2] Alle Onboarding-Kandidaten verarbeiten' -ConsoleLine @(
+            New-ConsoleSegment -Text '[2] Alle Onboarding-Kandidaten verarbeiten'
+        )
+        Write-Log -Message '    Neue Onboardings starten und ausstehende Onboardings fortsetzen' -ConsoleLine @(
+            New-ConsoleSegment -Text '    Neue Onboardings starten und ausstehende Onboardings fortsetzen'
         )
 
-        if ($notOnboarded.Count -gt 0 -and $pending.Count -gt 0) {
-            Write-Log -Message '[2] Alle noch nicht und ausstehend onboardbaren Member onboarden' -ConsoleLine @(
-                New-ConsoleSegment -Text '[2] Alle noch nicht und ausstehend onboardbaren Member onboarden'
-            )
-        }
-        else {
-            Write-Log -Message '[2] Alle noch nicht onboardeten Member onboarden' -ConsoleLine @(
-                New-ConsoleSegment -Text '[2] Alle noch nicht onboardeten Member onboarden'
-            )
-        }
-
         if ($pending.Count -gt 0) {
-            Write-Log -Message '[3] Ausstehendes Onboarding fortsetzen' -ConsoleLine @(
-                New-ConsoleSegment -Text '[3] Ausstehendes Onboarding fortsetzen'
+            Write-Log -Message '[3] Nur ausstehende Onboardings fortsetzen' -ConsoleLine @(
+                New-ConsoleSegment -Text '[3] Nur ausstehende Onboardings fortsetzen'
+            )
+            Write-Log -Message '    Ausschließlich bereits begonnene Onboardings fortsetzen' -ConsoleLine @(
+                New-ConsoleSegment -Text '    Ausschließlich bereits begonnene Onboardings fortsetzen'
             )
         }
 
@@ -2360,11 +2369,7 @@ function Read-GovernanceOnboardingActionSelection {
         switch ($answer.ToUpperInvariant()) {
             '1' { return 'One' }
             '2' { return 'All' }
-            '3' {
-                if ($pending.Count -gt 0) {
-                    return 'Pending'
-                }
-            }
+            '3' { return 'Pending' }
             'H' { return 'Back' }
         }
 
@@ -2379,8 +2384,10 @@ function Read-GovernanceOnboardingMemberSelection {
 
     .DESCRIPTION
     Diese reine Operator-Eingabefunktion zeigt nur NotOnboarded und PendingOnboarding an und akzeptiert ausschließlich
-    eine sichtbare Nummer oder H. Anzeigename, FQDN und Status dienen nur der Darstellung; der zurückgegebene Member
-    kommt unverändert aus dem validierten Kandidatenobjekt. AzureApiEngine und Microsoft Graph werden nicht aufgerufen.
+    eine sichtbare Nummer oder H. Interne Statuswerte bleiben im Kandidatenobjekt unverändert, werden hier aber als
+    „Noch nicht onboardet“ beziehungsweise „Onboarding ausstehend“ lokalisiert. Anzeigename und FQDN dienen nur der
+    Darstellung; der zurückgegebene Member kommt unverändert aus dem validierten Kandidatenobjekt. AzureApiEngine und
+    Microsoft Graph werden nicht aufgerufen.
 
     .PARAMETER Candidate
     Aktuelle Kandidatenobjekte; nur ausführbare Zustände werden angezeigt.
@@ -2407,12 +2414,17 @@ function Read-GovernanceOnboardingMemberSelection {
 
     while ($true) {
         Write-Log -Message ''
-        Write-Log -Message 'NOCH NICHT ONBOARDETE MEMBER'
-        Write-Log -Message '----------------------------'
+        Write-Log -Message 'ONBOARDING-KANDIDAT AUSWÄHLEN'
+        Write-Log -Message '-----------------------------'
 
         for ($index = 0; $index -lt $eligible.Count; $index++) {
             $item = $eligible[$index]
-            $text = "[$($index + 1)] $($item.MemberName) | $($item.MemberTenantFqdn) | $($item.Status)"
+            $statusLabel = switch ([string] $item.Status) {
+                'NotOnboarded' { 'Noch nicht onboardet' }
+                'PendingOnboarding' { 'Onboarding ausstehend' }
+                default { [string] $item.Status }
+            }
+            $text = "[$($index + 1)] $($item.MemberName) | $($item.MemberTenantFqdn) | $statusLabel"
             Write-Log -Message $text -ConsoleLine @(New-ConsoleSegment -Text $text)
         }
 
@@ -2519,33 +2531,97 @@ function Get-GovernanceOnboardingCompletionSummary {
 function Write-GovernanceOnboardingResultSummary {
     <#
     .SYNOPSIS
-    Zeigt bei direkten Onboarding-Skriptaufrufen eine deutsche fachliche Zusammenfassung je Member.
+    Zeigt Onboarding-Ergebnisse als nummerierte, deutsch beschriftete Statusgruppen an.
 
     .DESCRIPTION
-    Diese reine Konsolenfunktion verwendet ausschließlich das onboarding-spezifische Ergebnisobjekt. Sie unterscheidet
-    Onboarded, AlreadyOnboarded, PendingOnboarding, Skipped und Failed und zeigt keine Wartungszähler. Die Funktion
-    ruft Microsoft Graph nicht auf und verändert weder Rückgabeobjekte noch Tenant-Zustand.
+    Diese reine Konsolenfunktion verwendet ausschließlich das onboarding-spezifische Ergebnisobjekt. Interne Statuswerte
+    bleiben unverändert, werden aber in getrennten, nummerierten Fachabschnitten dargestellt. Jede Abschnittsnummer
+    beginnt bei 1. Die Reihenfolge innerhalb einer Gruppe folgt der bekannten Konfigurationsreihenfolge; ohne diese
+    Reihenfolge wird nach MemberTenantFqdn sortiert. AlreadyOnboarded verwendet wegen großer Umgebungen kompakte
+    Einzeiler und eine gemeinsame No-action-Aussage. Ausgeführte, ausstehende, übersprungene oder fehlgeschlagene
+    Onboardings erhalten detaillierte Blöcke. Die Funktion benötigt keine zusätzlichen Graph-Abfragen und verändert weder
+    Rückgabeobjekte noch Tenant-Zustand.
 
     .PARAMETER Result
     Strukturierte Ergebnisse aus Invoke-GovernanceTenantOnboarding.ps1.
 
+    .PARAMETER MemberOrder
+    Optionale konfigurierte Member-FQDNs in ihrer bereits bestätigten Reihenfolge. Fehlt sie, werden Ergebnisse nach
+    MemberTenantFqdn sortiert.
+
     .OUTPUTS
-    Kein Rückgabewert. Schreibt die Zusammenfassung über Write-Log.
+    Kein Rückgabewert. Schreibt die aggregierte sowie nach Status gruppierte Zusammenfassung über Write-Log.
 
     .NOTES
-    Das Toolkit verwendet stattdessen Get-GovernanceOnboardingCompletionSummary im Abschlussblock.
+    Das Toolkit verwendet Get-GovernanceOnboardingCompletionSummary zusätzlich für den Abschlussblock. Diese Funktion
+    ändert weder die strukturierten Ergebnisse noch die Completion-Zähler.
     #>
     param(
         [AllowNull()]
         [AllowEmptyCollection()]
-        [object[]] $Result = @()
+        [object[]] $Result = @(),
+
+        [AllowEmptyCollection()]
+        [string[]] $MemberOrder = @()
     )
 
     $items = @($Result | Where-Object { $null -ne $_ })
+    $orderIndex = @{}
+    $orderPosition = 0
+
+    # Nur bereits vorhandene Konfigurationsreihenfolge anwenden; bei fehlender Vorgabe bleibt die Anzeige deterministisch nach FQDN.
+    foreach ($configuredMember in @($MemberOrder)) {
+        $normalizedMember = ([string] $configuredMember).Trim()
+
+        if (
+            -not [string]::IsNullOrWhiteSpace($normalizedMember) -and
+            -not $orderIndex.ContainsKey($normalizedMember)
+        ) {
+            $orderIndex[$normalizedMember] = $orderPosition
+            $orderPosition++
+        }
+    }
+
+    $fallbackOrder = [int]::MaxValue
+    $orderedItems = if ($orderIndex.Count -gt 0) {
+        @(
+            $items | Sort-Object -Property @(
+                @{
+                    Expression = {
+                        $fqdn = [string] (Get-SafeProperty -InputObject $_ -Name 'MemberTenantFqdn')
+
+                        if ($orderIndex.ContainsKey($fqdn)) {
+                            [int] $orderIndex[$fqdn]
+                        }
+                        else {
+                            $fallbackOrder
+                        }
+                    }
+                }
+                @{
+                    Expression = {
+                        [string] (Get-SafeProperty -InputObject $_ -Name 'MemberTenantFqdn')
+                    }
+                }
+            )
+        )
+    }
+    else {
+        @(
+            $items | Sort-Object -Property @{
+                Expression = {
+                    [string] (Get-SafeProperty -InputObject $_ -Name 'MemberTenantFqdn')
+                }
+            }
+        )
+    }
+
     $summary = @(Get-GovernanceOnboardingCompletionSummary -Result $items)
     Write-Log -Message ''
-    Write-Log -Message 'ONBOARDING-ZUSAMMENFASSUNG'
-    Write-Log -Message '-------------------------'
+    Write-Log -Message 'ONBOARDING-ERGEBNIS'
+    Write-Log -Message '-------------------'
+    Write-Log -Message 'Ergebnis der in diesem Lauf ausgewählten Onboarding-Vorgänge'
+    Write-Log -Message ''
 
     foreach ($entry in $summary) {
         Write-Log -Message ("$($entry.Label): $($entry.Count)")
@@ -2553,31 +2629,240 @@ function Write-GovernanceOnboardingResultSummary {
 
     Write-Log -Message ''
 
-    foreach ($item in $items) {
-        $status = [string] (Get-SafeProperty -InputObject $item -Name 'Status' -Default '')
-        $state = if ($status -eq 'PendingOnboarding') { 'ausstehend' } else { $status }
-        Write-Log -Message (
-            "$(Get-SafeProperty -InputObject $item -Name 'MemberTenantFqdn') | $state | " +
-            "Erwartet $(Get-SafeProperty -InputObject $item -Name 'RelationshipsExpected' -Default 0) | " +
-            "Verifiziert $(Get-SafeProperty -InputObject $item -Name 'RelationshipsVerified' -Default 0) | " +
-            "Requests gefunden $(Get-SafeProperty -InputObject $item -Name 'InitialRequestsFound' -Default 0), " +
-            "erstellt $(Get-SafeProperty -InputObject $item -Name 'InitialRequestsCreated' -Default 0), " +
-            "angenommen $(Get-SafeProperty -InputObject $item -Name 'RequestsAccepted' -Default 0)"
+    # Anzeigename nur verwenden, wenn er zuverlässig vom FQDN abweicht; andernfalls bleibt die kompakte FQDN-Zeile.
+    $getMemberIdentity = {
+        param(
+            [Parameter(Mandatory)]
+            [object] $Item
         )
+
+        $memberName = ([string] (Get-SafeProperty -InputObject $Item -Name 'MemberName')).Trim()
+        $memberFqdn = ([string] (Get-SafeProperty -InputObject $Item -Name 'MemberTenantFqdn')).Trim()
+
+        if (
+            -not [string]::IsNullOrWhiteSpace($memberName) -and
+            -not [string]::Equals(
+                $memberName,
+                $memberFqdn,
+                [System.StringComparison]::OrdinalIgnoreCase
+            )
+        ) {
+            return "$memberName | $memberFqdn"
+        }
+
+        return $memberFqdn
     }
+
+    # Jeder Status erhält eine eigene Abschnittsnummerierung. Leere Abschnitte werden vollständig ausgelassen.
+    $sectionDefinitions = @(
+        [pscustomobject]@{ Status = 'AlreadyOnboarded'; Title = 'BEREITS ONBOARDETE MEMBER'; Underline = '-------------------------' }
+        [pscustomobject]@{ Status = 'Onboarded'; Title = 'NEU ONBOARDETE MEMBER'; Underline = '---------------------' }
+        [pscustomobject]@{ Status = 'PendingOnboarding'; Title = 'AUSSTEHENDE ONBOARDINGS'; Underline = '-----------------------' }
+        [pscustomobject]@{ Status = 'Skipped'; Title = 'ÜBERSPRUNGENE MEMBER'; Underline = '--------------------' }
+        [pscustomobject]@{ Status = 'Failed'; Title = 'FEHLGESCHLAGENE MEMBER'; Underline = '----------------------' }
+    )
+
+    foreach ($section in $sectionDefinitions) {
+        $sectionItems = @(
+            $orderedItems | Where-Object {
+                [string] (Get-SafeProperty -InputObject $_ -Name 'Status' -Default '') -eq [string] $section.Status
+            }
+        )
+
+        if ($sectionItems.Count -eq 0) {
+            continue
+        }
+
+        Write-Log -Message $section.Title
+        Write-Log -Message $section.Underline
+        Write-Log -Message ''
+
+        # Kompakte No-change-Liste ohne Leerzeilen zwischen den Einträgen skaliert für viele bereits onboardete Member.
+        if ($section.Status -eq 'AlreadyOnboarded') {
+            for ($index = 0; $index -lt $sectionItems.Count; $index++) {
+                $item = $sectionItems[$index]
+                $identity = & $getMemberIdentity -Item $item
+                $activeRelationshipCount = [int] (
+                    Get-SafeProperty -InputObject $item -Name 'RelationshipsVerified' -Default 0
+                )
+                Write-Log -Message "[$($index + 1)] $identity | Aktive Beziehungen: $activeRelationshipCount"
+            }
+
+            Write-Log -Message ''
+            Write-Log -Message 'Für diese Member ist keine Onboarding-Aktion erforderlich.'
+            Write-Log -Message ''
+            continue
+        }
+
+        # Ausgeführte und nicht abgeschlossene Vorgänge detailliert darstellen; Nummerierung je Abschnitt neu beginnen.
+        for ($index = 0; $index -lt $sectionItems.Count; $index++) {
+            $item = $sectionItems[$index]
+            $identity = & $getMemberIdentity -Item $item
+            $expected = [int] (Get-SafeProperty -InputObject $item -Name 'RelationshipsExpected' -Default 0)
+            $verified = [int] (Get-SafeProperty -InputObject $item -Name 'RelationshipsVerified' -Default 0)
+            $requestsFound = [int] (Get-SafeProperty -InputObject $item -Name 'InitialRequestsFound' -Default 0)
+            $requestsCreated = [int] (Get-SafeProperty -InputObject $item -Name 'InitialRequestsCreated' -Default 0)
+            $requestsAccepted = [int] (Get-SafeProperty -InputObject $item -Name 'RequestsAccepted' -Default 0)
+            $reason = ([string] (Get-SafeProperty -InputObject $item -Name 'Reason' -Default '')).Trim()
+            $remainingKnownRequests = [Math]::Max(0, $requestsFound + $requestsCreated - $requestsAccepted)
+            $remainingRelationships = [Math]::Max(0, $expected - $verified)
+            $remainingRequests = [Math]::Max($remainingKnownRequests, $remainingRelationships)
+            Write-Log -Message "[$($index + 1)] $identity"
+
+            switch ($section.Status) {
+                'Onboarded' {
+                    Write-Log -Message "    Erwartete Beziehungen:     $expected"
+                    Write-Log -Message "    Verifizierte Beziehungen: $verified"
+                    Write-Log -Message "    Requests gefunden:         $requestsFound"
+                    Write-Log -Message "    Requests erstellt:         $requestsCreated"
+                    Write-Log -Message "    Requests angenommen:       $requestsAccepted"
+                }
+                'PendingOnboarding' {
+                    $pendingReason = if ([string]::IsNullOrWhiteSpace($reason)) { 'Nicht angegeben' } else { $reason }
+                    Write-Log -Message "    Erwartete Beziehungen:     $expected"
+                    Write-Log -Message "    Verifizierte Beziehungen:  $verified"
+                    Write-Log -Message "    Weiterhin ausstehend:      $remainingRequests"
+                    Write-Log -Message "    Grund:                     $pendingReason"
+                }
+                'Skipped' {
+                    Write-Log -Message '    Keine Änderung durchgeführt.'
+                }
+                'Failed' {
+                    $failure = Protect-SensitiveText -Value (
+                        [string] (Get-SafeProperty -InputObject $item -Name 'Error' -Default 'Unbekannter Fehler.')
+                    )
+                    Write-Log -Message "    Fehler: $failure"
+                }
+            }
+
+            if ($index -lt $sectionItems.Count - 1) {
+                Write-Log -Message ''
+            }
+        }
+
+        Write-Log -Message ''
+    }
+}
+
+function Get-GovernanceToolkitMenuOperation {
+    <#
+    .SYNOPSIS
+    Liefert die deklarative Zielstruktur des sichtbaren Governance-Toolkits mit Verfügbarkeit und Handler-Metadaten.
+
+    .DESCRIPTION
+    Diese rein lokale Definitionsfunktion beschreibt ausschließlich die sichtbaren Menüoperationen [1] bis [7].
+    Verfügbare Einträge besitzen den Namen des fokussierten Skripts; geplante Einträge bleiben ohne Handler, bis ihr
+    finaler Funktionsumfang auditiert, implementiert und validiert wurde. Sie ruft weder AzureApiEngine noch Microsoft
+    Graph auf und ist unabhängig von den weiterhin unterstützten historischen direkten -Action-Werten.
+
+    .PARAMETER Number
+    Optionale sichtbare Menünummer von 1 bis 7. Ohne Angabe werden alle Einträge in ihrer Zielreihenfolge ausgegeben.
+
+    .OUTPUTS
+    PSCustomObject mit Number, Section, Name, Description, TargetDescription, Availability, ScriptName und Handler.
+
+    .NOTES
+    Ein späterer Aktivierungsschritt ändert einen vorhandenen Eintrag auf Availability = Available und ergänzt ScriptName,
+    ohne die sichtbare Nummerierung oder Abschnittsstruktur neu aufzubauen.
+    #>
+    param(
+        [ValidateSet('', '1', '2', '3', '4', '5', '6', '7')]
+        [string] $Number = ''
+    )
+
+    $operations = @(
+        [pscustomobject]@{
+            Number            = '1'
+            Section           = 'ONBOARDING'
+            Name              = 'Invoke-GovernanceTenantOnboarding'
+            Description       = @('Noch nicht verwaltete Member-Tenants über den 3-Wege-Handshake onboarden')
+            TargetDescription = 'Noch nicht verwaltete Member-Tenants über den 3-Wege-Handshake onboarden'
+            Availability      = 'Available'
+            ScriptName        = 'Invoke-GovernanceTenantOnboarding.ps1'
+            Handler           = 'Invoke-GovernanceToolkitSelection'
+        }
+        [pscustomobject]@{
+            Number            = '2'
+            Section           = 'ERMITTLUNG'
+            Name              = 'Get-GovernanceTemplate'
+            Description       = @('Verwaltete Governance Policy Templates und Zuweisungen anzeigen')
+            TargetDescription = 'Verwaltete Governance Policy Templates und Zuweisungen anzeigen'
+            Availability      = 'Available'
+            ScriptName        = 'Get-GovernanceTemplate.ps1'
+            Handler           = 'Invoke-GovernanceToolkitSelection'
+        }
+        [pscustomobject]@{
+            Number            = '3'
+            Section           = 'ERMITTLUNG'
+            Name              = 'Get-GovernanceRelationship'
+            Description       = @(
+                'Governance-Beziehungen für alle oder einen bestimmten Member anzeigen'
+                'Filter: aktiv, beendet oder alle'
+            )
+            TargetDescription = 'Governance-Beziehungen für alle oder einen bestimmten Member anzeigen; Filter: aktiv, beendet oder alle'
+            Availability      = 'Available'
+            ScriptName        = 'Get-GovernanceRelationship.ps1'
+            Handler           = 'Invoke-GovernanceRelationshipInventoryMenuOperation'
+        }
+        [pscustomobject]@{
+            Number            = '4'
+            Section           = 'BEZIEHUNGSPFLEGE'
+            Name              = 'Compare-GovernanceRelationship'
+            Description       = @('Bestehende Beziehungen mit den aktuellen Templates vergleichen')
+            TargetDescription = 'Bestehende Beziehungen mit den aktuellen Templates vergleichen'
+            Availability      = 'Planned'
+            ScriptName        = ''
+            Handler           = ''
+        }
+        [pscustomobject]@{
+            Number            = '5'
+            Section           = 'BEZIEHUNGSPFLEGE'
+            Name              = 'Update-GovernanceRelationship'
+            Description       = @('Fehlende oder veraltete Beziehungen aktualisieren')
+            TargetDescription = 'Fehlende oder veraltete Beziehungen aktualisieren'
+            Availability      = 'Planned'
+            ScriptName        = ''
+            Handler           = ''
+        }
+        [pscustomobject]@{
+            Number            = '6'
+            Section           = 'BEREINIGUNG'
+            Name              = 'Remove-GovernanceRelationshipCandidate'
+            Description       = @('Verwaiste oder leere Beziehungen nach Bestätigung beenden')
+            TargetDescription = 'Verwaiste oder leere Beziehungen nach Bestätigung beenden'
+            Availability      = 'Planned'
+            ScriptName        = ''
+            Handler           = ''
+        }
+        [pscustomobject]@{
+            Number            = '7'
+            Section           = 'BEREINIGUNG'
+            Name              = 'Remove-GovernanceRelationship'
+            Description       = @('Eine oder alle aktiven Beziehungen eines Members nach Bestätigung beenden')
+            TargetDescription = 'Eine oder alle aktiven Beziehungen eines Members nach Bestätigung beenden'
+            Availability      = 'Planned'
+            ScriptName        = ''
+            Handler           = ''
+        }
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($Number)) {
+        return @($operations | Where-Object { [string] $_.Number -eq $Number })[0]
+    }
+
+    return $operations
 }
 
 function Show-GovernanceToolkitMenu {
     <#
     .SYNOPSIS
-    Zeigt das interaktive Hauptmenü des Governance Relationship Toolkits exakt in der vereinbarten Struktur an.
+    Zeigt das sichtbare Zielmenü des Governance Relationship Toolkits mit aktiven und geplanten Operationen.
 
     .DESCRIPTION
-    Diese reine Darstellungsfunktion gibt für Start-GovernanceToolkit.ps1 das deutsche Fachmenü der Bereiche
-    ONBOARDING, ERMITTLUNG UND VERGLEICH, ANFRAGEN UND ABGLEICH, BEREINIGUNG sowie VOLLSTÄNDIGER ABLAUF mit den
-    vorhandenen Operationen [1] bis [11] und dem Beenden-Eintrag [Q] aus. Der bereits zuvor ausgegebene deutsche
-    Sitzungskopf bleibt der einzige Titel. Die Funktion hat keinen Bezug zu Master001 oder einem Member-Tenant, ruft
-    weder AzureApiEngine noch Microsoft Graph auf und trifft keine Routing- oder Fachentscheidungen.
+    Diese reine Darstellungsfunktion rendert die deklarativen Zieloperationen [1] bis [7] aus
+    Get-GovernanceToolkitMenuOperation. [1] bis [3] sind verfügbar; [4] bis [7] werden mit "In Vorbereitung"
+    markiert. Historische direkte -Action-Werte bleiben bewusst unsichtbar. Die Funktion hat keinen Bezug zu Master001
+    oder einem Member-Tenant, ruft weder AzureApiEngine noch Microsoft Graph auf und trifft keine Routingentscheidung.
 
     .OUTPUTS
     Kein Rückgabewert. Schreibt die Menüzeilen ausschließlich über Write-Log.
@@ -2587,66 +2872,114 @@ function Show-GovernanceToolkitMenu {
     #>
     param()
 
-    # Nur den bereits vorhandenen Geschäftsvorgängen [1] bis [11] folgen; Diagnosefunktionen ohne Handler bleiben
-    # bewusst unsichtbar, damit Darstellung und Routing dieselbe fachliche Oberfläche haben.
-    $menuLines = @(
-        [pscustomobject]@{ Text = ''; Color = '' }
-        [pscustomobject]@{ Text = ' ONBOARDING'; Color = 'Cyan' }
-        [pscustomobject]@{ Text = ' ----------'; Color = 'DarkGray' }
-        [pscustomobject]@{ Text = ''; Color = '' }
-        [pscustomobject]@{ Text = ' [1] Invoke-GovernanceTenantOnboarding'; Color = '' }
-        [pscustomobject]@{ Text = '     Noch nicht verwaltete Member-Tenants über den 3-Wege-Handshake onboarden'; Color = 'DarkGray' }
-        [pscustomobject]@{ Text = ''; Color = '' }
-        [pscustomobject]@{ Text = ' ERMITTLUNG UND VERGLEICH'; Color = 'Cyan' }
-        [pscustomobject]@{ Text = ' ------------------------'; Color = 'DarkGray' }
-        [pscustomobject]@{ Text = ''; Color = '' }
-        [pscustomobject]@{ Text = ' [2] Get-GovernanceTemplate'; Color = '' }
-        [pscustomobject]@{ Text = '     Vorhandene Governance Policy Templates anzeigen'; Color = 'DarkGray' }
-        [pscustomobject]@{ Text = ''; Color = '' }
-        [pscustomobject]@{ Text = ' [3] Get-GovernanceRelationship'; Color = '' }
-        [pscustomobject]@{ Text = '     Alle Governance-Beziehungen anzeigen'; Color = 'DarkGray' }
-        [pscustomobject]@{ Text = ''; Color = '' }
-        [pscustomobject]@{ Text = ' [4] Get-GovernanceRelationshipForMember'; Color = '' }
-        [pscustomobject]@{ Text = '     Governance-Beziehungen für einen bestimmten Member-FQDN anzeigen'; Color = 'DarkGray' }
-        [pscustomobject]@{ Text = ''; Color = '' }
-        [pscustomobject]@{ Text = ' [5] Compare-GovernanceRelationship'; Color = '' }
-        [pscustomobject]@{ Text = '     Templates mit vorhandenen Governance-Beziehungen vergleichen'; Color = 'DarkGray' }
-        [pscustomobject]@{ Text = ''; Color = '' }
-        [pscustomobject]@{ Text = ' ANFRAGEN UND ABGLEICH'; Color = 'Cyan' }
-        [pscustomobject]@{ Text = ' ---------------------'; Color = 'DarkGray' }
-        [pscustomobject]@{ Text = ''; Color = '' }
-        [pscustomobject]@{ Text = ' [6] New-GovernanceRelationshipRequest'; Color = '' }
-        [pscustomobject]@{ Text = '     Anfragen für fehlende oder veraltete Beziehungen erstellen'; Color = 'DarkGray' }
-        [pscustomobject]@{ Text = ''; Color = '' }
-        [pscustomobject]@{ Text = ' [7] Approve-GovernanceRelationshipRequest'; Color = '' }
-        [pscustomobject]@{ Text = '     Ausstehende Anfragen annehmen und das Ergebnis überprüfen'; Color = 'DarkGray' }
-        [pscustomobject]@{ Text = ''; Color = '' }
-        [pscustomobject]@{ Text = ' BEREINIGUNG'; Color = 'Cyan' }
-        [pscustomobject]@{ Text = ' -----------'; Color = 'DarkGray' }
-        [pscustomobject]@{ Text = ''; Color = '' }
-        [pscustomobject]@{ Text = ' [8] Find-GovernanceRelationshipCandidate'; Color = '' }
-        [pscustomobject]@{ Text = '     Verwaiste oder leere Governance-Beziehungen finden'; Color = 'DarkGray' }
-        [pscustomobject]@{ Text = ''; Color = '' }
-        [pscustomobject]@{ Text = ' [9] Remove-GovernanceRelationshipCandidate'; Color = '' }
-        [pscustomobject]@{ Text = '     Verwaiste oder leere Governance-Beziehungen nach Bestätigung beenden'; Color = 'DarkGray' }
-        [pscustomobject]@{ Text = ''; Color = '' }
-        [pscustomobject]@{ Text = ' VOLLSTÄNDIGER ABLAUF'; Color = 'Cyan' }
-        [pscustomobject]@{ Text = ' --------------------'; Color = 'DarkGray' }
-        [pscustomobject]@{ Text = ''; Color = '' }
-        [pscustomobject]@{ Text = ' [10] Invoke-GovernanceRelationshipForMember'; Color = '' }
-        [pscustomobject]@{ Text = '      Einen konfigurierten Member vollständig abgleichen'; Color = 'DarkGray' }
-        [pscustomobject]@{ Text = ''; Color = '' }
-        [pscustomobject]@{ Text = ' [11] Invoke-GovernanceRelationship'; Color = '' }
-        [pscustomobject]@{ Text = '      Alle konfigurierten Member vollständig abgleichen'; Color = 'DarkGray' }
-        [pscustomobject]@{ Text = ''; Color = '' }
-        [pscustomobject]@{ Text = ' -----------------------------------------------------------------------'; Color = 'DarkGray' }
-        [pscustomobject]@{ Text = ''; Color = '' }
-        [pscustomobject]@{ Text = ' [Q] Toolkit beenden'; Color = '' }
-    )
+    $menuLines = [System.Collections.Generic.List[object]]::new()
+    $currentSection = ''
+
+    foreach ($operation in @(Get-GovernanceToolkitMenuOperation)) {
+        if ([string] $operation.Section -ne $currentSection) {
+            $currentSection = [string] $operation.Section
+            $menuLines.Add([pscustomobject]@{ Text = ''; Color = '' })
+            $menuLines.Add([pscustomobject]@{ Text = " $currentSection"; Color = 'Cyan' })
+            $menuLines.Add([pscustomobject]@{ Text = ' ' + ('-' * $currentSection.Length); Color = 'DarkGray' })
+            $menuLines.Add([pscustomobject]@{ Text = ''; Color = '' })
+        }
+
+        $menuLines.Add([pscustomobject]@{
+                Text  = " [$($operation.Number)] $($operation.Name)"
+                Color = ''
+            })
+
+        foreach ($descriptionLine in @($operation.Description)) {
+            $menuLines.Add([pscustomobject]@{
+                    Text  = "     $descriptionLine"
+                    Color = 'DarkGray'
+                })
+        }
+
+        if ([string] $operation.Availability -eq 'Planned') {
+            $menuLines.Add([pscustomobject]@{
+                    Text  = '     Status: In Vorbereitung'
+                    Color = 'DarkYellow'
+                })
+        }
+
+        $menuLines.Add([pscustomobject]@{ Text = ''; Color = '' })
+    }
+
+    $menuLines.Add([pscustomobject]@{ Text = ' -----------------------------------------------------------------------'; Color = 'DarkGray' })
+    $menuLines.Add([pscustomobject]@{ Text = ''; Color = '' })
+    $menuLines.Add([pscustomobject]@{ Text = ' [Q] Toolkit beenden'; Color = '' })
 
     foreach ($entry in $menuLines) {
         $segment = New-ConsoleSegment -Text $entry.Text -Color $entry.Color
         Write-Log -Message $entry.Text -ConsoleLine @($segment)
+    }
+}
+
+function Show-GovernancePlannedOperation {
+    <#
+    .SYNOPSIS
+    Zeigt für eine geplante sichtbare Menüoperation den einheitlichen, wirkungslosen Informationsdialog.
+
+    .DESCRIPTION
+    Diese reine Präsentationsfunktion wird nur für Menüeinträge mit Availability = Planned aufgerufen. Sie nennt Name
+    und Ziel der geplanten Operation, bestätigt ausdrücklich, dass keine Änderung in Microsoft Entra erfolgt, und
+    wartet ausschließlich auf H oder h. Ungültige und leere Eingaben werden wiederholt. Sie ruft kein fokussiertes
+    Skript, keine AzureApiEngine-Funktion und keinen Microsoft-Graph-Endpunkt auf und gibt keine Fachobjekte zurück.
+
+    .PARAMETER Operation
+    Der deklarative Menüeintrag aus Get-GovernanceToolkitMenuOperation.
+
+    .PARAMETER HostUi
+    Optionale Host-UI-Instanz für deterministische Offline-Pester-Tests.
+
+    .OUTPUTS
+    Kein Rückgabewert. Kehrt nach H/h zum Aufrufer zurück.
+
+    .NOTES
+    Der Aufrufer zeigt danach den standardisierten HAUPTMENÜ-Trenner; diese Funktion erzeugt keinen Completion-Block.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $Operation,
+
+        [AllowNull()]
+        [object] $HostUi = $null
+    )
+
+    $menuLines = @(
+        ''
+        'FUNKTION IN VORBEREITUNG'
+        '------------------------'
+        ''
+        'Die ausgewählte Funktion ist im Zielmenü bereits vorgesehen, wurde aber noch'
+        'nicht auf ihren endgültigen, eigenständigen Funktionsumfang umgestellt.'
+        ''
+        "Funktion: $([string] $Operation.Name)"
+        "Ziel:     $([string] $Operation.TargetDescription)"
+        ''
+        'Es wurden keine Änderungen in Microsoft Entra vorgenommen.'
+        ''
+        '[H] Zurück zum Hauptmenü'
+        ''
+    )
+
+    foreach ($line in $menuLines) {
+        Write-Log -Message $line -ConsoleLine @(New-ConsoleSegment -Text $line)
+    }
+
+    $ui = if ($null -ne $HostUi) { $HostUi } else { $Host.UI }
+
+    while ($true) {
+        Write-Log -Symbol Wait -Message 'Auswahl eingeben:'
+        $rawAnswer = $ui.ReadLine()
+        $answer = if ($null -eq $rawAnswer) { '' } else { ([string] $rawAnswer).Trim() }
+
+        if ($answer.Equals('H', [System.StringComparison]::OrdinalIgnoreCase)) {
+            return
+        }
+
+        Write-Log -Level WARN -Message 'Bitte [H] eingeben, um zum Hauptmenü zurückzukehren.'
     }
 }
 
@@ -2833,7 +3166,7 @@ function Read-GovernanceToolkitMenuSelection {
 
     .DESCRIPTION
     Diese Konsolenfunktion wird ausschließlich für die interaktive Hauptmenüschleife von Start-GovernanceToolkit.ps1
-    verwendet. Sie erlaubt die vorhandenen Optionen 1 bis 11 und Q, zeigt bei leerer oder ungültiger Eingabe eine deutsche
+    verwendet. Sie erlaubt die sichtbaren Optionen 1 bis 7 und Q, zeigt bei leerer oder ungültiger Eingabe eine deutsche
     Meldung und fragt nur den Auswahlprompt erneut. Dadurch bleibt die bereits authentifizierte Master-Sitzung bestehen.
     In einem nicht interaktiven Aufruf ohne -Action bleibt dagegen der frühere Pflichtparameterfehler erhalten.
 
@@ -2841,7 +3174,7 @@ function Read-GovernanceToolkitMenuSelection {
     Optionale Host-UI-Instanz für deterministische Offline-Pester-Tests.
 
     .OUTPUTS
-    System.String. Eine getrimmte gültige Auswahl von 1 bis 11 oder Q.
+    System.String. Eine getrimmte gültige Auswahl von 1 bis 7 oder Q.
 
     .NOTES
     Direkte nicht interaktive Parameterprüfungen erfolgen weiterhin außerhalb dieser interaktiven Hilfsfunktion.
@@ -2857,7 +3190,7 @@ function Read-GovernanceToolkitMenuSelection {
 
     while ($true) {
         $inputParameters = @{
-            Prompt        = 'Auswahl eingeben (1-11 oder Q)'
+            Prompt        = 'Auswahl eingeben (1-7 oder Q)'
             ParameterName = 'Action'
             AllowEmpty    = $true
             HostUi        = $HostUi
@@ -2865,7 +3198,7 @@ function Read-GovernanceToolkitMenuSelection {
         $selection = Read-GovernanceOperatorInput @inputParameters
         $normalized = ([string] $selection).Trim().ToUpperInvariant()
 
-        if ($normalized -eq 'Q' -or $normalized -in @('1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11')) {
+        if ($normalized -eq 'Q' -or $normalized -in @('1', '2', '3', '4', '5', '6', '7')) {
             return $normalized
         }
 
@@ -2937,6 +3270,154 @@ function Read-GovernanceRelationshipFilter {
     }
 }
 
+function Read-GovernanceRelationshipScope {
+    <#
+    .SYNOPSIS
+    Liest den sichtbaren Beziehungsumfang Alle konfigurierten Member, genau ein Member oder Zurück.
+
+    .DESCRIPTION
+    Diese rein interaktive Präsentationsfunktion gehört zur finalen sichtbaren Menüoperation [3]. Sie liest ausschließlich
+    eine lokale Auswahl, wobei leere Eingabe Alle konfigurierten Member bedeutet. Geplante Businesslogik, Member-Anmeldung
+    und Microsoft Graph werden nicht aufgerufen. H liefert $null und lässt den Menüablauf ohne Fachoperation zum Hauptmenü
+    zurückkehren.
+
+    .PARAMETER HostUi
+    Optionale Host-UI-Instanz für deterministische Offline-Pester-Tests.
+
+    .OUTPUTS
+    System.String. AllConfiguredMembers, OneMember oder $null für H.
+
+    .NOTES
+    Ungültige oder leere Auswahlen außer dem dokumentierten Leerstandard werden korrigierbar wiederholt.
+    #>
+    param(
+        [AllowNull()]
+        [object] $HostUi = $null
+    )
+
+    $menuLines = @(
+        ''
+        'BEZIEHUNGSUMFANG'
+        '----------------'
+        ''
+        '[1] Alle konfigurierten Member'
+        '[2] Einen bestimmten Member auswählen'
+        '[H] Zurück zum Hauptmenü'
+        ''
+    )
+
+    foreach ($line in $menuLines) {
+        Write-Log -Message $line -ConsoleLine @(New-ConsoleSegment -Text $line)
+    }
+
+    while ($true) {
+        $scopeParameters = @{
+            Prompt        = 'Auswahl eingeben'
+            ParameterName = 'RelationshipScope'
+            DefaultValue  = '1'
+            HostUi        = $HostUi
+        }
+        $selection = Read-GovernanceOperatorInput @scopeParameters
+        $normalized = ([string] $selection).Trim().ToUpperInvariant()
+
+        switch ($normalized) {
+            '1' { return 'AllConfiguredMembers' }
+            '2' { return 'OneMember' }
+            'H' { return $null }
+        }
+
+        Write-Log -Level WARN -Message 'Bitte einen gültigen Beziehungsumfang auswählen.'
+    }
+}
+
+function Read-GovernanceConfiguredMemberSelection {
+    <#
+    .SYNOPSIS
+    Wählt genau einen Member aus einer bereits lokal validierten konfigurierten Member-Metadatenliste.
+
+    .DESCRIPTION
+    Diese Präsentationsfunktion zeigt ausschließlich die nummerierte, konfigurierte Member-Liste in ihrer übergebenen
+    Reihenfolge. Beliebige FQDN-Eingaben sind technisch nicht möglich. Sie gibt genau das ausgewählte Metadatenobjekt
+    zurück oder $null bei H und ruft weder AzureApiEngine noch Microsoft Graph auf.
+
+    .PARAMETER ConfiguredMember
+    Geordnete Member-Metadaten aus Get-GovernanceConfiguredMemberMetadata.
+
+    .PARAMETER HostUi
+    Optionale Host-UI-Instanz für deterministische Offline-Pester-Tests.
+
+    .OUTPUTS
+    PSCustomObject des ausgewählten konfigurierten Members oder $null für H.
+
+    .NOTES
+    Die Auswahl ändert keine Konfiguration und authentifiziert erst nach vollständiger Scope- und Filterauswahl keinen
+    Member; der anschließende Handler arbeitet ausschließlich im bestehenden Master-Kontext.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]] $ConfiguredMember,
+
+        [AllowNull()]
+        [object] $HostUi = $null
+    )
+
+    $members = @($ConfiguredMember | Where-Object { $null -ne $_ })
+
+    while ($true) {
+        Write-Log -Message ''
+        Write-Log -Message 'MEMBER AUSWÄHLEN'
+        Write-Log -Message '----------------'
+        Write-Log -Message ''
+
+        for ($index = 0; $index -lt $members.Count; $index++) {
+            $member = $members[$index]
+            $memberName = [string] (Get-SafeProperty -InputObject $member -Name 'MemberName')
+            $memberFqdn = [string] (
+                Get-SafeProperty -InputObject $member -Name 'MemberTenantFqdn' -Default (
+                    Get-SafeProperty -InputObject $member -Name 'TenantPrimaryDomain'
+                )
+            )
+            $memberText = if (
+                -not [string]::IsNullOrWhiteSpace($memberName) -and
+                -not [string]::Equals($memberName, $memberFqdn, [System.StringComparison]::OrdinalIgnoreCase)
+            ) {
+                "$memberName | $memberFqdn"
+            }
+            else {
+                $memberFqdn
+            }
+            $line = "[$($index + 1)] $memberText"
+            Write-Log -Message $line -ConsoleLine @(New-ConsoleSegment -Text $line)
+        }
+
+        if ($members.Count -eq 0) {
+            Write-Log -Level WARN -Message 'Die Konfiguration enthält keine auswählbaren Member.'
+        }
+
+        Write-Log -Message '[H] Zurück' -ConsoleLine @(New-ConsoleSegment -Text '[H] Zurück')
+        Write-Log -Symbol Wait -Message 'Member auswählen:'
+        $ui = if ($null -ne $HostUi) { $HostUi } else { $Host.UI }
+        $answer = if ($null -eq ($raw = $ui.ReadLine())) { '' } else { ([string] $raw).Trim() }
+
+        if ($answer.Equals('H', [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $null
+        }
+
+        $position = 0
+
+        if (
+            [int]::TryParse($answer, [ref] $position) -and
+            $position -ge 1 -and
+            $position -le $members.Count
+        ) {
+            return $members[$position - 1]
+        }
+
+        Write-Log -Level WARN -Message 'Bitte einen gültigen konfigurierten Member auswählen.'
+    }
+}
+
 function Show-GovernanceMainMenuSeparator {
     <#
     .SYNOPSIS
@@ -2986,8 +3467,8 @@ function Show-GovernanceOperationCompletion {
     Deutsche Bezeichnung der Anzahl, etwa Angezeigte Templates oder Verarbeitete Member.
 
     .PARAMETER Summary
-    Optionale ausdrücklich vom Launcher bereitgestellte Zeilen aus Label und Count. Vorhandene Einträge ersetzen die
-    einfache ResultCount-Zeile und ermöglichen unterschiedliche fachliche Zähler, ohne Ergebnisobjekte zu erraten.
+    Optionale ausdrücklich vom Launcher bereitgestellte Zeilen aus Label und Count oder Value. Vorhandene Einträge
+    ersetzen die einfache ResultCount-Zeile und ermöglichen unterschiedliche fachliche Zähler beziehungsweise Texte.
 
     .PARAMETER HostUi
     Optionale Host-UI-Instanz für deterministische Offline-Pester-Tests.
@@ -2996,7 +3477,9 @@ function Show-GovernanceOperationCompletion {
     Kein Rückgabewert. Kehrt erst nach Eingabe h oder H zurück und zeigt anschließend den Hauptmenü-Trenner.
 
     .NOTES
-    Führt weder Authentifizierung noch Graph-Aufrufe aus und verändert keine Ergebnis- oder Sitzungsobjekte.
+    Führt weder Authentifizierung noch Graph-Aufrufe aus und verändert keine Ergebnis- oder Sitzungsobjekte. Label und
+    Wert werden zentral in genau dieser Funktion mit mindestens einem sichtbaren Leerzeichen nach dem Doppelpunkt
+    formatiert; längere Labels können die Ausrichtung erweitern, werden aber nie ohne Abstand an den Wert angehängt.
     #>
     param(
         [Parameter(Mandatory)]
@@ -3020,20 +3503,35 @@ function Show-GovernanceOperationCompletion {
     Write-Log -Message $title -ConsoleLine @(New-ConsoleSegment -Text $title -Color 'Cyan')
     Write-Log -Message $line -ConsoleLine @(New-ConsoleSegment -Text $line -Color 'DarkGray')
     Write-Log -Message ''
-    Write-Log -Message (" {0,-22}{1}" -f 'Vorgang:', $OperationName)
+    $writeCompletionPair = {
+        param(
+            [string] $Label,
+            [AllowNull()]
+            [object] $Value
+        )
+
+        $labelWithColon = "${Label}:"
+        $labelWidth = [Math]::Max(28, $labelWithColon.Length + 1)
+        Write-Log -Message (" $($labelWithColon.PadRight($labelWidth))$Value")
+    }
+    & $writeCompletionPair -Label 'Vorgang' -Value $OperationName
 
     $summaryItems = @($Summary | Where-Object { $null -ne $_ })
 
     if ($summaryItems.Count -gt 0) {
         foreach ($summaryItem in $summaryItems) {
             $summaryLabel = [string] (Get-SafeProperty -InputObject $summaryItem -Name 'Label' -Default '')
-            $summaryCount = [int] (Get-SafeProperty -InputObject $summaryItem -Name 'Count' -Default 0)
+            $summaryValue = Get-SafeProperty -InputObject $summaryItem -Name 'Value'
 
-            Write-Log -Message (" {0,-22}{1}" -f "${summaryLabel}:", $summaryCount)
+            if ($null -eq $summaryValue) {
+                $summaryValue = [int] (Get-SafeProperty -InputObject $summaryItem -Name 'Count' -Default 0)
+            }
+
+            & $writeCompletionPair -Label $summaryLabel -Value $summaryValue
         }
     }
     elseif ($PSBoundParameters.ContainsKey('ResultCount') -and $null -ne $ResultCount) {
-        Write-Log -Message (" {0,-22}{1}" -f "${ResultLabel}:", ([int] $ResultCount))
+        & $writeCompletionPair -Label $ResultLabel -Value ([int] $ResultCount)
     }
 
     Write-Log -Message ''
@@ -3198,7 +3696,7 @@ function Write-GovernanceDiagnosticDetails {
     Kein Rückgabewert. Kehrt erst nach Eingabe [B] zur Fehlerauswahl zurück.
 
     .NOTES
-    Fehlende Korrelations- oder Request-IDs werden mit "Nicht verfügbar" gekennzeichnet, niemals erfunden.
+    Fehlende Korrelations-, Client-Request- oder Request-IDs werden mit "Nicht verfügbar" gekennzeichnet, niemals erfunden.
     #>
     param(
         [Parameter(Mandatory)]
@@ -3213,6 +3711,8 @@ function Write-GovernanceDiagnosticDetails {
     $positionText = if ([string]::IsNullOrWhiteSpace([string] $DiagnosticRecord.ErrorPosition)) { $notAvailable } else { [string] $DiagnosticRecord.ErrorPosition }
     $stackText = if ([string]::IsNullOrWhiteSpace([string] $DiagnosticRecord.ScriptStackTrace)) { $notAvailable } else { [string] $DiagnosticRecord.ScriptStackTrace }
     $correlationText = if ([string]::IsNullOrWhiteSpace([string] $DiagnosticRecord.CorrelationId)) { $notAvailable } else { [string] $DiagnosticRecord.CorrelationId }
+    $clientRequestId = [string] (Get-SafeProperty -InputObject $DiagnosticRecord -Name 'ClientRequestId')
+    $clientRequestText = if ([string]::IsNullOrWhiteSpace($clientRequestId)) { $notAvailable } else { $clientRequestId }
     $requestText = if ([string]::IsNullOrWhiteSpace([string] $DiagnosticRecord.RequestId)) { $notAvailable } else { [string] $DiagnosticRecord.RequestId }
     $timeText = ([DateTime] $DiagnosticRecord.Timestamp).ToString('dd.MM.yyyy HH:mm:ss')
     $httpStatus = Get-SafeProperty -InputObject $DiagnosticRecord -Name 'HttpStatusCode'
@@ -3229,6 +3729,10 @@ function Write-GovernanceDiagnosticDetails {
         $expires = Get-SafeProperty -InputObject $tokenMetadata -Name 'Expires'
         $issuedText = if ($null -eq $issuedAt) { $notAvailable } else { ([DateTime] $issuedAt).ToString('o') }
         $expiresText = if ($null -eq $expires) { $notAvailable } else { ([DateTime] $expires).ToString('o') }
+        $activationStart = Get-SafeProperty -InputObject $tokenMetadata -Name 'PimActivationStartUtc'
+        $activationEnd = Get-SafeProperty -InputObject $tokenMetadata -Name 'PimActivationEndUtc'
+        $activationStartText = if ($null -eq $activationStart) { $notAvailable } else { ([DateTime] $activationStart).ToString('o') }
+        $activationEndText = if ($null -eq $activationEnd) { $notAvailable } else { ([DateTime] $activationEnd).ToString('o') }
         (
             "session=$($tokenMetadata.SessionName); tid=$($tokenMetadata.TenantId); " +
             "homeTid=$($tokenMetadata.HomeTenantId); " +
@@ -3240,7 +3744,15 @@ function Write-GovernanceDiagnosticDetails {
             "hint=$($tokenMetadata.AuthenticationHintSupplied); " +
             "hintReason=$($tokenMetadata.AuthenticationHintReason); " +
             "selectAccount=$($tokenMetadata.ForceAccountSelection); " +
-            "context=$($tokenMetadata.AuthenticationContextState)"
+            "context=$($tokenMetadata.AuthenticationContextState); " +
+            "role=$(Get-SafeProperty -InputObject $tokenMetadata -Name 'RoleName'); " +
+            "roleTemplateId=$(Get-SafeProperty -InputObject $tokenMetadata -Name 'RoleTemplateId'); " +
+            "pimActivationId=$(Get-SafeProperty -InputObject $tokenMetadata -Name 'PimActivationId'); " +
+            "pimStatus=$(Get-SafeProperty -InputObject $tokenMetadata -Name 'PimActivationStatus'); " +
+            "pimStart=$activationStartText; pimEnd=$activationEndText; " +
+            "refreshAttempt=$(Get-SafeProperty -InputObject $tokenMetadata -Name 'RefreshAttempt'); " +
+            "maxAttempts=$(Get-SafeProperty -InputObject $tokenMetadata -Name 'MaximumRefreshAttempts'); " +
+            "expectedWids=$(Get-SafeProperty -InputObject $tokenMetadata -Name 'ExpectedRoleWidsPresent')"
         )
     }
     else {
@@ -3268,6 +3780,7 @@ function Write-GovernanceDiagnosticDetails {
         "Fehlerstelle:      $positionText"
         "ScriptStackTrace:  $stackText"
         "Korrelations-ID:   $correlationText"
+        "Client-Request-ID: $clientRequestText"
         "Request-ID:        $requestText"
         ''
         'Technische Ausnahme:'
@@ -3776,10 +4289,11 @@ function Write-GovernanceTemplateList {
 
     .DESCRIPTION
     Diese Darstellungsfunktion bereitet die Ergebnisse von Get-GovernanceTemplate.ps1 für den Operator auf der Konsole
-    und in der Logdatei auf. Sie zeigt je Template Zusammenfassung, sämtliche delegierte Rollen und sämtliche
-    Anwendungszuweisungen einschließlich vorhandener Berechtigungen. Anzeigenamen stammen aus den bereits in der
-    Graph-Antwort enthaltenen roleTemplates bzw. Anwendungsobjekten; es erfolgt kein zusätzlicher Graph-Aufruf. Die
-    Funktion gibt kein verändertes Objekt zurück.
+        und in der Logdatei auf. Sie zeigt je Template Zusammenfassung, Description, sämtliche delegierte Rollen und
+        sämtliche Anwendungszuweisungen einschließlich vorhandener Berechtigungen. Eine von Graph gelieferte leere
+        Sammlung wird von einer nicht gelieferten oder ungültigen Sammlung getrennt dargestellt. Anzeigenamen stammen aus
+        den bereits in der Graph-Antwort enthaltenen roleTemplates bzw. Anwendungsobjekten; es erfolgt kein zusätzlicher
+        Graph-Aufruf. Die Funktion gibt kein verändertes Objekt zurück.
 
     .PARAMETER GoverningTenantFqdn
     Der FQDN des abgefragten Master001-Tenants.
@@ -3805,7 +4319,13 @@ function Write-GovernanceTemplateList {
     )
 
     $items = @($Template | Where-Object { $null -ne $_ })
-    Write-Log -Symbol Info -Message "Master ${GoverningTenantFqdn}: $($items.Count) verwaltete(s) Governance-Template(s) gelesen."
+    $templateLabel = if ($items.Count -eq 1) {
+        'verwaltetes Governance-Policy-Template'
+    }
+    else {
+        'verwaltete Governance-Policy-Templates'
+    }
+    Write-Log -Symbol Info -Message "Master ${GoverningTenantFqdn}: $($items.Count) $templateLabel gelesen."
 
     foreach ($item in $items) {
         # Die Zuweisungssammlungen direkt am Template lesen; der Launcher und diese Darstellung verändern sie nicht.
@@ -3813,42 +4333,102 @@ function Write-GovernanceTemplateList {
         $applicationAssignments = @(Get-SafeArray -InputObject $item -Name 'multiTenantApplicationsToProvision')
         $displayName = [string] (Get-SafeProperty -InputObject $item -Name 'DisplayName')
         $templateId = [string] (Get-SafeProperty -InputObject $item -Name 'Id')
+        $description = [string] (Get-SafeProperty -InputObject $item -Name 'Description')
         $version = Get-SafeProperty -InputObject $item -Name 'Version'
         $tier = Get-SafeProperty -InputObject $item -Name 'Tier'
         $part = Get-SafeProperty -InputObject $item -Name 'Part'
+        $roleAvailableValue = Get-SafeProperty -InputObject $item -Name 'RoleAssignmentsAvailable'
+        $roleAvailable = if ($null -eq $roleAvailableValue) { $true } else { [bool] $roleAvailableValue }
+        $roleState = [string] (Get-SafeProperty -InputObject $item -Name 'RoleAssignmentsState')
+        $roleIssue = [string] (Get-SafeProperty -InputObject $item -Name 'RoleAssignmentsIssue')
+        $applicationAvailableValue = Get-SafeProperty -InputObject $item -Name 'ApplicationAssignmentsAvailable'
+        $applicationAvailable = if ($null -eq $applicationAvailableValue) { $true } else { [bool] $applicationAvailableValue }
+        $applicationState = [string] (Get-SafeProperty -InputObject $item -Name 'ApplicationAssignmentsState')
+        $applicationIssue = [string] (Get-SafeProperty -InputObject $item -Name 'ApplicationAssignmentsIssue')
 
         Write-Log -Message ''
         Write-Log -Message $displayName
         Write-Log -Message ('-' * [Math]::Max(1, $displayName.Length))
         Write-Log -Indent 1 -Message "Template-ID: $templateId"
+        if (-not [string]::IsNullOrWhiteSpace($description)) {
+            Write-Log -Indent 1 -Message "Beschreibung: $description"
+        }
         Write-Log -Indent 1 -Message "Version: $(Get-VersionText -Value $version)"
         Write-Log -Indent 1 -Message "Tier: $tier"
         Write-Log -Indent 1 -Message "Teil: $part"
-        Write-Log -Indent 1 -Message "Rollenzuweisungen: $($roleAssignments.Count)"
-        Write-Log -Indent 1 -Message "Anwendungszuweisungen: $($applicationAssignments.Count)"
+
+        if ($roleAvailable) {
+            Write-Log -Indent 1 -Message "Rollenzuweisungen: $($roleAssignments.Count)"
+        }
+        else {
+            Write-Log -Indent 1 -Message 'Rollenzuweisungen: nicht verfügbar'
+        }
+
+        if ($applicationAvailable) {
+            Write-Log -Indent 1 -Message "Anwendungszuweisungen: $($applicationAssignments.Count)"
+        }
+        else {
+            Write-Log -Indent 1 -Message 'Anwendungszuweisungen: nicht verfügbar'
+        }
+
         Write-Log -Message ''
-        Write-Log -Message "Rollenzuweisungen ($($roleAssignments.Count)):"
 
-        if ($roleAssignments.Count -eq 0) {
-            Write-Log -Indent 1 -Message 'Keine Rollenzuweisungen vorhanden.'
-        }
-        else {
-            for ($roleIndex = 0; $roleIndex -lt $roleAssignments.Count; $roleIndex++) {
-                Write-GovernanceTemplateRoleAssignment -Assignment $roleAssignments[$roleIndex] -Position ($roleIndex + 1)
-                Write-Log -Message ''
+        if ($roleAvailable) {
+            Write-Log -Message "Rollenzuweisungen ($($roleAssignments.Count)):"
+
+            if ($roleAssignments.Count -eq 0) {
+                Write-Log -Indent 1 -Message 'Keine Rollenzuweisungen vorhanden.'
+            }
+            else {
+                for ($roleIndex = 0; $roleIndex -lt $roleAssignments.Count; $roleIndex++) {
+                    Write-GovernanceTemplateRoleAssignment -Assignment $roleAssignments[$roleIndex] -Position ($roleIndex + 1)
+                    Write-Log -Message ''
+                }
             }
         }
+        else {
+            Write-Log -Message 'Rollenzuweisungen:'
+            $roleUnavailableText = if ([string]::IsNullOrWhiteSpace($roleIssue)) {
+                if ($roleState -eq 'Malformed') {
+                    'Die Eigenschaft enthält ungültige Daten.'
+                }
+                else {
+                    'Die Eigenschaft wurde von Microsoft Graph nicht geliefert.'
+                }
+            }
+            else {
+                $roleIssue
+            }
+            Write-Log -Indent 1 -Message $roleUnavailableText
+        }
 
-        Write-Log -Message "Anwendungszuweisungen ($($applicationAssignments.Count)):"
+        if ($applicationAvailable) {
+            Write-Log -Message "Anwendungszuweisungen ($($applicationAssignments.Count)):"
 
-        if ($applicationAssignments.Count -eq 0) {
-            Write-Log -Indent 1 -Message 'Keine Anwendungszuweisungen vorhanden.'
+            if ($applicationAssignments.Count -eq 0) {
+                Write-Log -Indent 1 -Message 'Keine Anwendungszuweisungen vorhanden.'
+            }
+            else {
+                for ($applicationIndex = 0; $applicationIndex -lt $applicationAssignments.Count; $applicationIndex++) {
+                    Write-GovernanceTemplateApplicationAssignment -Assignment $applicationAssignments[$applicationIndex] -Position ($applicationIndex + 1)
+                    Write-Log -Message ''
+                }
+            }
         }
         else {
-            for ($applicationIndex = 0; $applicationIndex -lt $applicationAssignments.Count; $applicationIndex++) {
-                Write-GovernanceTemplateApplicationAssignment -Assignment $applicationAssignments[$applicationIndex] -Position ($applicationIndex + 1)
-                Write-Log -Message ''
+            Write-Log -Message 'Anwendungszuweisungen:'
+            $applicationUnavailableText = if ([string]::IsNullOrWhiteSpace($applicationIssue)) {
+                if ($applicationState -eq 'Malformed') {
+                    'Die Eigenschaft enthält ungültige Daten.'
+                }
+                else {
+                    'Die Eigenschaft wurde von Microsoft Graph nicht geliefert.'
+                }
             }
+            else {
+                $applicationIssue
+            }
+            Write-Log -Indent 1 -Message $applicationUnavailableText
         }
     }
 }
@@ -4010,6 +4590,196 @@ function Write-GovernanceRelationshipList {
         Write-Log -Indent 1 -Message "Template-ID:   $($policy.PolicyId)"
         Write-Log -Indent 1 -Message "Version:       $(Get-VersionText -Value $policy.Version)"
         Write-Log -Indent 1 -Message "Erstellt:      $createdText"
+    }
+}
+
+function Write-GovernanceRelationshipInventory {
+    <#
+    .SYNOPSIS
+    Rendert das normalisierte finale Beziehungsinventar kompakt für einen oder alle konfigurierten Member.
+
+    .DESCRIPTION
+    Diese rein lesende Präsentationsfunktion gehört ausschließlich zum aktivierten sichtbaren Menüpunkt [3]. Sie zeigt
+    normalisierte Inventarobjekte aus Get-GovernanceRelationship.ps1 in konfigurierte Member-Reihenfolge, sortiert
+    Beziehungen innerhalb jedes Members deterministisch und unterscheidet Einzel-Member-, Mehr-Member- und Leerlauf.
+    Sie liest keine zusätzlichen Graph-Ressourcen, verändert keine Rückgabeobjekte und klassifiziert keine Beziehungen.
+
+    .PARAMETER Member
+    Geordnete konfigurierte Member-Metadaten für die Gruppierung.
+
+    .PARAMETER SelectedMember
+    Optional genau ein ausgewähltes Member-Metadatenobjekt für die Einzel-Member-Ansicht.
+
+    .PARAMETER RelationshipStatus
+    Wirksamer Statusfilter Active, Terminated oder All.
+
+    .PARAMETER Relationship
+    Normalisierte Inventarobjekte aus ConvertTo-GovernanceRelationshipInventoryObject.
+
+    .OUTPUTS
+    Kein Rückgabewert. Schreibt ausschließlich über Write-Log.
+
+    .NOTES
+    OriginalObject bleibt in den Fachobjekten erhalten; diese Funktion verwendet nur die vorbereiteten stabilen Felder.
+    #>
+    param(
+        [AllowEmptyCollection()]
+        [object[]] $Member = @(),
+
+        [AllowNull()]
+        [object] $SelectedMember = $null,
+
+        [ValidateSet('Active', 'Terminated', 'All')]
+        [string] $RelationshipStatus = 'Active',
+
+        [AllowEmptyCollection()]
+        [object[]] $Relationship = @()
+    )
+
+    $members = @($Member | Where-Object { $null -ne $_ })
+    $items = @($Relationship | Where-Object { $null -ne $_ })
+    $statusText = switch ($RelationshipStatus) {
+        'Active' { 'Aktiv' }
+        'Terminated' { 'Beendet' }
+        'All' { 'Alle' }
+    }
+
+    Write-Log -Message ''
+    Write-Log -Message 'GOVERNANCE-BEZIEHUNGEN'
+    Write-Log -Message '----------------------'
+    Write-Log -Message ''
+
+    if ($null -ne $SelectedMember) {
+        $selectedName = [string] (
+            Get-SafeProperty -InputObject $SelectedMember -Name 'MemberName' -Default (
+                Get-SafeProperty -InputObject $SelectedMember -Name 'MemberTenantFqdn'
+            )
+        )
+        $selectedFqdn = [string] (
+            Get-SafeProperty -InputObject $SelectedMember -Name 'MemberTenantFqdn' -Default (
+                Get-SafeProperty -InputObject $SelectedMember -Name 'TenantPrimaryDomain'
+            )
+        )
+        $selectedTenantId = [string] (Get-SafeProperty -InputObject $SelectedMember -Name 'TenantId')
+        Write-Log -Message "Member:           $selectedName"
+        Write-Log -Message "Member-FQDN:      $selectedFqdn"
+        Write-Log -Message "Member-Tenant-ID: $selectedTenantId"
+    }
+    else {
+        Write-Log -Message "Konfigurierte Member: $($members.Count)"
+    }
+
+    Write-Log -Message "Statusfilter:     $statusText"
+    Write-Log -Message "Gefundene Beziehungen: $($items.Count)"
+
+    if ($items.Count -eq 0) {
+        Write-Log -Message ''
+
+        if ($null -ne $SelectedMember) {
+            Write-Log -Message 'Für diesen Member entsprechen keine Governance-Beziehungen dem ausgewählten Filter.'
+        }
+        else {
+            Write-Log -Message 'Keine Governance-Beziehungen entsprechen dem ausgewählten Filter.'
+        }
+
+        return
+    }
+
+    $writeItem = {
+        param(
+            [Parameter(Mandatory)]
+            [object] $Item,
+
+            [Parameter(Mandatory)]
+            [string] $Number
+        )
+
+        $templateName = [string] (
+            Get-SafeProperty -InputObject $Item -Name 'PolicyTemplateDisplayName' -Default (
+                Get-SafeProperty -InputObject $Item -Name 'DisplayName'
+            )
+        )
+        $versionText = Get-VersionText -Value (Get-SafeProperty -InputObject $Item -Name 'PolicyTemplateVersion')
+        $status = [string] (Get-SafeProperty -InputObject $Item -Name 'Status')
+        $created = Get-SafeProperty -InputObject $Item -Name 'CreatedDateTime'
+        $createdText = if ($null -ne $created) {
+            '{0:dd.MM.yyyy HH:mm} Uhr' -f ([DateTime] $created).ToLocalTime()
+        }
+        else {
+            'Nicht verfügbar'
+        }
+
+        Write-Log -Message ''
+        Write-Log -Message "[$Number] $templateName | Version $versionText | Status: $status"
+        Write-Log -Indent 1 -Message "Beziehung-ID: $(Get-SafeProperty -InputObject $Item -Name 'RelationshipId')"
+        Write-Log -Indent 1 -Message "Template-ID:  $(Get-SafeProperty -InputObject $Item -Name 'PolicyTemplateId')"
+        Write-Log -Indent 1 -Message "Erstellt:     $createdText"
+    }
+
+    if ($null -ne $SelectedMember) {
+        $ordered = @(
+            $items |
+                Sort-Object -Property PolicyTemplateDisplayName, PolicyTemplateVersion, RelationshipId
+        )
+
+        for ($index = 0; $index -lt $ordered.Count; $index++) {
+            & $writeItem -Item $ordered[$index] -Number ([string] ($index + 1))
+        }
+
+        return
+    }
+
+    $memberPosition = 0
+
+    foreach ($member in $members) {
+        $memberTenantId = [string] (Get-SafeProperty -InputObject $member -Name 'TenantId')
+        $memberFqdn = [string] (
+            Get-SafeProperty -InputObject $member -Name 'MemberTenantFqdn' -Default (
+                Get-SafeProperty -InputObject $member -Name 'TenantPrimaryDomain'
+            )
+        )
+        $memberItems = @(
+            $items |
+                Where-Object {
+                    (
+                        -not [string]::IsNullOrWhiteSpace($memberTenantId) -and
+                        [string]::Equals(
+                            [string] (Get-SafeProperty -InputObject $_ -Name 'GovernedTenantId'),
+                            $memberTenantId,
+                            [System.StringComparison]::OrdinalIgnoreCase
+                        )
+                    ) -or (
+                        -not [string]::IsNullOrWhiteSpace($memberFqdn) -and
+                        [string]::Equals(
+                            [string] (Get-SafeProperty -InputObject $_ -Name 'MemberTenantFqdn'),
+                            $memberFqdn,
+                            [System.StringComparison]::OrdinalIgnoreCase
+                        )
+                    )
+                } |
+                Sort-Object -Property PolicyTemplateDisplayName, PolicyTemplateVersion, RelationshipId
+        )
+
+        if ($memberItems.Count -eq 0) {
+            continue
+        }
+
+        $memberPosition++
+        $memberName = [string] (
+            Get-SafeProperty -InputObject $member -Name 'MemberName' -Default $memberFqdn
+        )
+        $countLabel = switch ($RelationshipStatus) {
+            'Active' { 'Aktive Beziehungen' }
+            'Terminated' { 'Beendete Beziehungen' }
+            'All' { 'Beziehungen' }
+        }
+        Write-Log -Message ''
+        Write-Log -Message "[$memberPosition] $memberName | $memberFqdn"
+        Write-Log -Indent 1 -Message "${countLabel}: $($memberItems.Count)"
+
+        for ($relationshipIndex = 0; $relationshipIndex -lt $memberItems.Count; $relationshipIndex++) {
+            & $writeItem -Item $memberItems[$relationshipIndex] -Number ("$memberPosition.$($relationshipIndex + 1)")
+        }
     }
 }
 

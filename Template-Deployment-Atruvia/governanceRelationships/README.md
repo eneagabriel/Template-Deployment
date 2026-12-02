@@ -12,7 +12,10 @@ Die Hilfe des Skripts ist die maßgebliche Beschreibung aller Parameter: `Get-He
 
 ## Interaktives Governance Relationship Toolkit
 
-Neben dem direkten End-to-End-Aufruf steht mit `Start-GovernanceToolkit.ps1` ein interaktives Operator-Menü bereit, das alle fachlichen Onboarding-, Discovery-, Reconciliation- und End-to-End-Schritte über fokussierte Skripte und gemeinsame Module (`GovernanceToolkit\`) bündelt:
+Neben dem direkten End-to-End-Aufruf steht mit `Start-GovernanceToolkit.ps1` ein interaktives Operator-Menü bereit.
+Das sichtbare Menü zeigt bereits die Zielarchitektur mit sieben Operationen; ausführbar sind derzeit nur die vollständig
+validierten Operationen `[1]` und `[2]`. Die übrigen Einträge bleiben sichtbar, aber wirkungslos, bis ihr eigener
+Funktionsumfang implementiert und geprüft wurde. Gemeinsame Module liegen weiterhin unter `GovernanceToolkit\`.
 
 ```powershell
 $toolkitParameters = @{
@@ -39,19 +42,87 @@ PIM-Zeitfenster bzw. dauerhafter Zuweisung sowie Member-Anzahl und das Hauptmen�
 nicht angemeldet; bei passenden Operationen erfolgt ihre Auswahl und Authentifizierung unmittelbar vor ihrer
 Verarbeitung, nacheinander und pro Member isoliert.
 
-| Bereich | Menüpunkt | Fokussiertes Skript |
+| Bereich | Sichtbarer Menüpunkt | Status |
 | --- | --- | --- |
-| ONBOARDING | `[1]` Invoke-GovernanceTenantOnboarding – noch nicht verwaltete Member über den initialen 3-Wege-Handshake onboarden | `Invoke-GovernanceTenantOnboarding.ps1` |
-| ERMITTLUNG UND VERGLEICH (lesend) | `[2]` Get-GovernanceTemplate – Templates mit Rollen- und Anwendungszuweisungen anzeigen | `Get-GovernanceTemplate.ps1` |
-| ERMITTLUNG UND VERGLEICH (lesend) | `[3]` Get-GovernanceRelationship – gefilterte Governance-Beziehungen aller Member anzeigen | `Get-GovernanceRelationship.ps1` |
-| ERMITTLUNG UND VERGLEICH (lesend) | `[4]` Get-GovernanceRelationshipForMember – gefilterte Beziehungen eines validierten Member-FQDN anzeigen | `Get-GovernanceRelationship.ps1` |
-| ERMITTLUNG UND VERGLEICH (lesend) | `[5]` Compare-GovernanceRelationship – Templates mit Beziehungen vergleichen | `Compare-GovernanceRelationship.ps1` |
-| ANFRAGEN UND ABGLEICH | `[6]` New-GovernanceRelationshipRequest – fehlende oder veraltete Beziehungen anfragen | `New-GovernanceRelationshipRequest.ps1` |
-| ANFRAGEN UND ABGLEICH | `[7]` Approve-GovernanceRelationshipRequest – ausstehende Anfragen annehmen und prüfen | `Approve-GovernanceRelationshipRequest.ps1` |
-| BEREINIGUNG (lesend) | `[8]` Find-GovernanceRelationshipCandidate – verwaiste oder leere Beziehungen finden | `Find-GovernanceRelationshipCandidate.ps1` |
-| BEREINIGUNG | `[9]` Remove-GovernanceRelationshipCandidate – verwaiste oder leere Beziehungen nach Bestätigung beenden | `Remove-GovernanceRelationshipCandidate.ps1` |
-| VOLLSTÄNDIGER ABLAUF | `[10]` Invoke-GovernanceRelationshipForMember – einen Member vollständig abgleichen | `Invoke-GovernanceRelationship.ps1` |
-| VOLLSTÄNDIGER ABLAUF | `[11]` Invoke-GovernanceRelationship – alle konfigurierten Member vollständig abgleichen | `Invoke-GovernanceRelationship.ps1` |
+| ONBOARDING | `[1]` Invoke-GovernanceTenantOnboarding – noch nicht verwaltete Member-Tenants über den 3-Wege-Handshake onboarden | Verfügbar |
+| ERMITTLUNG | `[2]` Get-GovernanceTemplate – verwaltete Governance Policy Templates und Zuweisungen anzeigen | Verfügbar |
+| ERMITTLUNG | `[3]` Get-GovernanceRelationship – Governance-Beziehungen für alle oder einen bestimmten Member anzeigen; Filter: aktiv, beendet oder alle | In Vorbereitung |
+| BEZIEHUNGSPFLEGE | `[4]` Compare-GovernanceRelationship – bestehende Beziehungen mit den aktuellen Templates vergleichen | In Vorbereitung |
+| BEZIEHUNGSPFLEGE | `[5]` Update-GovernanceRelationship – fehlende oder veraltete Beziehungen aktualisieren | In Vorbereitung |
+| BEREINIGUNG | `[6]` Remove-GovernanceRelationshipCandidate – verwaiste oder leere Beziehungen nach Bestätigung beenden | In Vorbereitung |
+| BEREINIGUNG | `[7]` Remove-GovernanceRelationship – eine oder alle aktiven Beziehungen eines Members nach Bestätigung beenden | In Vorbereitung |
+
+Die Auswahl eines geplanten Eintrags zeigt nur den Informationsdialog `FUNKTION IN VORBEREITUNG`; sie startet kein
+Fachskript, authentifiziert keinen Member, sendet keine Graph-Anfrage, erzeugt kein Fachobjekt und ruft keinen
+Completion-Block auf. Nach `[H]` erscheint der standardisierte `HAUPTMENÜ`-Trenner.
+
+### Übergangskompatibilität für direkte `-Action`-Aufrufe
+
+Historische direkte Werte `-Action 3` bis `-Action 11` bleiben vorübergehend mit ihrer bisherigen Bedeutung
+verfügbar. Sie sind ausdrücklich **nicht** mit den neuen sichtbaren Menüpositionen gleichzusetzen:
+
+| Direkter Wert | Historisches Verhalten |
+| --- | --- |
+| `3` | `Get-GovernanceRelationship.ps1` für alle Beziehungen |
+| `4` | `Get-GovernanceRelationship.ps1` für einen Member |
+| `5` | `Compare-GovernanceRelationship.ps1` |
+| `6` | `New-GovernanceRelationshipRequest.ps1` |
+| `7` | `Approve-GovernanceRelationshipRequest.ps1` |
+| `8` | `Find-GovernanceRelationshipCandidate.ps1` |
+| `9` | `Remove-GovernanceRelationshipCandidate.ps1` |
+| `10` | `Invoke-GovernanceRelationship.ps1` für einen Member |
+| `11` | `Invoke-GovernanceRelationship.ps1` für alle Member |
+
+Das interaktive Menü und der direkte Legacy-Dispatcher sind technisch getrennt. Die sichtbaren geplanten Nummern
+`[3]` bis `[7]` werden deshalb niemals lediglich wegen übereinstimmender Ziffern an diese alten Handler geroutet.
+Sie werden einzeln aktiviert, sobald Audit, Implementierung, Offline-Tests und Live-Validierung abgeschlossen sind.
+
+> Im weiteren Verlauf dieses Dokuments beschreiben Erwähnungen historischer Operationen `[3]` bis `[11]` die direkten
+> Legacy-`-Action`-Werte, sofern sie nicht ausdrücklich als „sichtbare geplante Menüoperation“ bezeichnet sind.
+
+### Fokussierte Template-Ermittlung über Option [2]
+
+Option `[2]` arbeitet ausschließlich im Master-Tenant. Sie liest die paginierte Graph-Sammlung
+`GET /v1.0/directory/tenantGovernance/governancePolicyTemplates` genau einmal, schließt das Template mit der ID
+`default` aus und klassifiziert lokal nur die verwalteten Namensmuster
+`Bnk-Tier<n>-<nn>`, `Atr-Tier<n>-<nn>` und `Rss-Tier<n>-<nn>`. Andere Namen und unbekannte Tenant-Gruppenpräfixe
+gehören nicht zum Ergebnis.
+
+Direkte, unpräfixierte Ermittlung benötigt keine Konfigurationsdatei:
+
+```powershell
+$templates = .\governanceRelationships\Get-GovernanceTemplate.ps1 `
+    -GoverningTenantFqdn '6hys28.onmicrosoft.com'
+```
+
+`-ConfigurationPath` ist weiterhin erforderlich, wenn genau ein `-GovernedTenantFqdn` über seine konfigurierte
+Tenant-Gruppe auf ein Präfix abgebildet werden soll. `-Prefix` und `-GovernedTenantFqdn` sind nicht kombinierbar; mehr
+als ein Member-FQDN wird abgelehnt. Das interaktive Toolkit benötigt weiterhin den Konfigurationspfad beim Start,
+weil die übrigen Menüoperationen ihn verwenden.
+
+Die direkte strukturierte Ausgabe behält die bisherigen Felder und ergänzt `Description`, den Verfügbarkeitszustand
+und eine Diagnosebegründung für beide Zuweisungssammlungen sowie `OriginalObject`:
+
+```text
+Id, DisplayName, Description, Version, Tier, Part, RoleCount, ApplicationCount,
+delegatedAdministrationRoleAssignments, multiTenantApplicationsToProvision,
+RoleAssignmentsAvailable, RoleAssignmentsState, RoleAssignmentsIssue,
+ApplicationAssignmentsAvailable, ApplicationAssignmentsState, ApplicationAssignmentsIssue,
+OriginalObject
+```
+
+Die verschachtelten Rollen- und Anwendungsobjekte werden nicht reduziert. Eine gelieferte leere Sammlung bleibt eine
+gültige leere Liste; eine fehlende oder ungültige Eigenschaft wird als nicht verfügbar dargestellt und diagnostiziert.
+Ein verwaltet benanntes Template ohne gültige ID wird nicht als normales Ergebnis zurückgegeben.
+
+Der direkte Aufruf verwendet für die Graph-Autorisierung den eng gefassten
+`TenantGovernance-PolicyTemplate.Read.All`-Scope samt den für die PIM-Rollenprüfung notwendigen Berechtigungen und
+prüft keinen Settings-, Invitation-, Relationship- oder Request-Endpunkt. Die bereits gestartete interaktive
+Toolkit-Sitzung behält ihre gemeinsame Scope-Union. Eine tatsächlich notwendige PIM-Selbstaktivierung bleibt eine
+zustandsändernde Vorbereitung des Master-Kontexts; die Governance-Template-Daten selbst werden nur gelesen.
+
+Der direkte und der nicht-interaktive `-Action 2`-Aufruf geben die strukturierten Template-Objekte über die Pipeline
+zurück. Der interaktive Menüablauf formatiert sie einmal und unterdrückt anschließend die automatische Rohdarstellung.
 
 ### Fokussiertes Initial-Onboarding über Option [1]
 
@@ -114,7 +185,7 @@ ermittelt und präsentiert die Kandidatenliste; das fokussierte Skript verwendet
 Das Onboarding-Ergebnis enthält:
 
 ```text
-MemberName, MemberTenantFqdn, MemberTenantId, Status, InvitationId,
+MemberName, MemberTenantFqdn, MemberTenantId, Status, Reason, InvitationId,
 InvitationCreated, InvitationReused, TemplatesRequired, InitialRequestsFound,
 InitialRequestsCreated, RequestsAccepted, RequestsSkipped, RequestsFailed,
 RelationshipsExpected, RelationshipsVerified, AuthenticationIdentity,
@@ -131,16 +202,23 @@ Ergebnisstatus:
 | `Skipped` | Die Onboarding-Aktion oder Einladung wurde durch den Operator beziehungsweise `-WhatIf` nicht ausgeführt. |
 | `Failed` | Anmeldung, Autorisierung, Graph, Request-Erstellung/-Annahme, Tenant-Validierung oder Verifikation ist technisch fehlgeschlagen. |
 
+Nach einer erfolgreichen PIM-Aktivierung wird die Aktivierungsanforderung nicht wiederholt. Fehlt nur die erwartete Rolle
+im unmittelbar danach ausgestellten `wids`-Claim, zeigt das Toolkit höchstens drei Tokenversuche mit den eindeutigen
+Auswahlen `[W] warten`, `[R] jetzt erneut anfordern` und `[A] aktuellen Vorgang abbrechen`. Tenant, Konto und Scopes
+werden bei jedem Token erneut strikt geprüft. Abbruch oder eine nicht interaktive Sitzung liefert
+`PendingOnboarding` mit `Reason = RolePropagationPending` und ohne technischen Fehler; nach ausgeschöpften drei
+Tokenversuchen bleibt das bestehende `Failed` mit Rollen- und sicherer Token-Diagnose.
+
 Option `[1]` verarbeitet absichtlich keine `Stale`-Aktualisierung, keinen Wartungs-PendingRequest-Backlog eines bereits
 onboardeten Members, keine `OtherGroup`-, `Orphan`- oder `Empty`-Bereinigung und keine Terminierung. Diese Aufgaben
-bleiben bei `[5]`, `[6]`, `[7]`, `[8]` und `[9]`.
+bleiben vorerst bei den historischen direkten Aktionen `[5]`, `[6]`, `[7]`, `[8]` und `[9]`.
 
-`Invoke-GovernanceRelationship.ps1` bleibt weiterhin direkt aufrufbar. Die sichtbaren Aktionen `[10]` und `[11]` behalten
+`Invoke-GovernanceRelationship.ps1` bleibt weiterhin direkt aufrufbar. Die historischen direkten Aktionen `[10]` und `[11]` behalten
 in diesem Refactor vorübergehend ihre bisherige, uneingeschränkte End-to-End-Semantik und werden nicht still auf den
 neuen Onboarding-Vertrag umgelenkt. Sie sind Übergangseinstiege; eine spätere Maintenance-/Update-Operation ist nicht
 Teil dieser Änderung.
 
-Die Beziehungsansichten `[3]` und `[4]` fragen im interaktiven Betrieb den Statusfilter ab; `[1] Nur aktive
+Die historischen direkten Beziehungsaktionen `[3]` und `[4]` fragen im dortigen interaktiven Betrieb den Statusfilter ab; `[1] Nur aktive
 Beziehungen` ist die Vorgabe. `[2]` zeigt ausschließlich `terminated`, `[3]` alle zurückgegebenen Beziehungen.
 Ausstehend (`pending`) gehört zu Governance Relationship Requests und ist kein Filterstatus der Governance
 Relationships. `[4]` validiert den Member-FQDN gegen die geladene Konfiguration, löst dessen `governedTenantId` auf und
@@ -148,8 +226,8 @@ filtert Beziehungen serverseitig nach dieser Tenant-ID. Der Statusfilter wird na
 Pagination lokal angewendet. Direkte Aufrufe verwenden dafür `-RelationshipStatus Active|Terminated|All` und geben die
 vollständigen Graph-Objekte zurück; die interaktive Menüansicht unterdrückt deren zusätzliche Rohdarstellung.
 
-Die Bereinigungsoperationen sind bewusst getrennt: `[8] Find-GovernanceRelationshipCandidate` liest nur und findet
-Kandidaten; `[9] Remove-GovernanceRelationshipCandidate` beendet ausschließlich Beziehungen, die aus dem aktuellen
+Die historischen Bereinigungsaktionen sind bewusst getrennt: Direktaktion `[8] Find-GovernanceRelationshipCandidate` liest nur und findet
+Kandidaten; Direktaktion `[9] Remove-GovernanceRelationshipCandidate` beendet ausschließlich Beziehungen, die aus dem aktuellen
 Abgleich als `Orphan` oder `Empty` klassifiziert wurden. Jeder Kandidat wird einzeln bestätigt und anschließend
 verifiziert. Eine leere Kandidatenmenge ist ein erfolgreiches Ergebnis ohne Zustandsänderung; ein beliebiges aktives,
 aktuelles, veraltetes (`Stale`) oder fremdgruppiges (`OtherGroup`) Beziehungsobjekt ist über diese Operation nicht
@@ -159,7 +237,7 @@ Für Operationen, die einen oder alle Member unterstützen, nennt die Auswahl nu
 `Mit [Enter] werden alle konfigurierten Member verarbeitet:`. Ein eingegebener FQDN wird weiterhin vor Beginn gegen
 die Konfiguration geprüft; die bestehende sequenzielle Verarbeitung bleibt erhalten.
 
-Die Optionen `[5]`, `[6]` und `[7]` geben vor `AUSGABE ABGESCHLOSSEN` getrennte Gesamt- und Memberübersichten aus.
+Die historischen direkten Aktionen `[5]`, `[6]` und `[7]` geben vor `AUSGABE ABGESCHLOSSEN` getrennte Gesamt- und Memberübersichten aus.
 Option `[5]` aggregiert Current, Missing, Stale, PendingRequest, Orphan, Empty und OtherGroup sowie Handlungshinweise
 für `[6]`, `[7]` und `[9]`. Option `[6]` trennt bestehende PendingRequests von neu angelegten oder fehlgeschlagenen
 Requests. Option `[7]` trennt gefundene, angenommene, übersprungene, fehlgeschlagene, verifizierte und weiterhin
@@ -761,7 +839,8 @@ Alle Berechtigungen sind delegiert. Es gibt keine App-Registrierung und kein Sec
 
 | Tenant | Scopes, die das Token enthalten muss |
 | --- | --- |
-| Master | `TenantGovernance-Setting.Read.All`, `TenantGovernance-Invitation.Read.All`, `TenantGovernance-Relationship.Read.All`, `TenantGovernance-Request.ReadWrite.All`, `TenantGovernance-PolicyTemplate.Read.All`, `RoleEligibilitySchedule.Read.Directory`, `RoleAssignmentSchedule.ReadWrite.Directory`, `User.Read` |
+| Master (interaktives Toolkit und übrige fokussierte Skripte) | `TenantGovernance-Setting.Read.All`, `TenantGovernance-Invitation.Read.All`, `TenantGovernance-Relationship.Read.All`, `TenantGovernance-Request.ReadWrite.All`, `TenantGovernance-PolicyTemplate.Read.All`, `RoleEligibilitySchedule.Read.Directory`, `RoleAssignmentSchedule.ReadWrite.Directory`, `User.Read` |
+| Master (direktes `Get-GovernanceTemplate.ps1`) | `TenantGovernance-PolicyTemplate.Read.All`, `RoleEligibilitySchedule.Read.Directory`, `RoleAssignmentSchedule.ReadWrite.Directory`, `User.Read` |
 | Member | `TenantGovernance-Invitation.ReadWrite.All`, `TenantGovernance-Request.ReadWrite.All`, `RoleEligibilitySchedule.Read.Directory`, `RoleAssignmentSchedule.ReadWrite.Directory`, `User.Read` |
 | Member, **optional** | `TenantGovernance-Relationship.ReadWrite.All`: nur zum Beenden einer Beziehung. Fehlt der Scope im Token, schlägt die Anmeldung nicht fehl, und alles außer dem Beenden läuft. Liegen Kandidaten vor, erscheint vor jeder Frage eine WARNING (Tenant, Konto, Scope, Kandidaten); nichts wird gefragt oder beendet, die Kandidaten zählen als `TerminationSkipped`, der Member bleibt Ready. Weil das Skript mit `.default` anmeldet, gehört der Scope in dieselbe Einwilligung wie die übrigen Scopes des Members. |
 

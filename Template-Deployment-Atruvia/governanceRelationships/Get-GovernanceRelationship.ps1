@@ -2,17 +2,19 @@
 
 <#
 .SYNOPSIS
-    Liest rein lesend gefilterte Governance-Beziehungen aller Member oder eines bestimmten Member-FQDNs aus Master001.
+    Liest rein lesend gefilterte Governance-Beziehungen aus Master001 für Inventar- und Kompatibilitätsaufrufe.
 
 .DESCRIPTION
-    Dieses Discovery-Skript (Menüpunkte [3] und [4] im Governance Relationship Toolkit) initialisiert die
+    Dieses Discovery-Skript (sichtbarer Menüpunkt [3] sowie historische direkte Aktionen [3] und [4]) initialisiert die
     AzureApiEngine, authentifiziert automatisch an Master001, stellt die erforderliche Verzeichnisrolle bereit und liest
     über Microsoft Graph v1.0 (GET /directory/tenantGovernance/governanceRelationships) entweder sämtliche ausgehenden
     Governance-Beziehungen (ohne -GovernedTenantFqdn) oder gezielt die Beziehungen eines angegebenen Member-Tenants
     (mit -GovernedTenantFqdn). Die bestehende Pagination wird vollständig verarbeitet; die Statusauswahl erfolgt danach
     lokal, weil für diesen Endpunkt kein verlässlich unterstützter Status-OData-Filter belegt ist. Standard ist Active,
-    damit historische beendete Beziehungen die skalierbare Operatoransicht nicht überfluten. Das Skript arbeitet
-    ausschließlich lesend und verändert keinen Tenant-Zustand.
+    damit historische beendete Beziehungen die skalierbare Operatoransicht nicht überfluten. Historische Direktaufrufe
+    behalten die bisherige rohe Gesamtsicht. Der neue sichtbare Menühandler aktiviert -ConfiguredMembersOnly und
+    -InventoryContract, um ausschließlich konfigurierte Member zu zeigen und zusätzlich ein stabiles, mit OriginalObject
+    kompatibles Inventarobjekt zurückzugeben. Das Skript arbeitet ausschließlich lesend und verändert keinen Tenant-Zustand.
 
 .PARAMETER GoverningTenantFqdn
     Primärer Domänenname (FQDN) oder Tenant-GUID des Master001-Tenants.
@@ -30,6 +32,15 @@
 .PARAMETER ConfigurationPath
     Optionaler Pfad zur governanceRelationships.json. Bei gesetztem Member-Filter wird der FQDN gegen die konfigurierte
     Member-Liste geprüft, bevor seine governedTenantId verwendet wird.
+
+.PARAMETER ConfiguredMembersOnly
+    Interner Sichtbarkeitsmodus des finalen sichtbaren Menüpunkts [3]. Ohne Member-Filter werden Beziehungen nur für
+    konfigurierte Member zurückgegeben. Historische direkte Aufrufe lassen den Schalter aus und behalten die alte
+    vollständige Master-Sicht.
+
+.PARAMETER InventoryContract
+    Aktiviert für sichtbare Menüausgabe ein stabiles normiertes Ergebnis mit OriginalObject. Ohne Schalter bleibt die
+    bisherige direkte Ausgabe unveränderter Graph-Objekte bestehen.
 
 .PARAMETER EngineModulePath
     Pfad zum bereitgestellten Modulordner der AzureApiEngine (Standard: Unterordner AzureApiEngine neben dem Skript).
@@ -59,7 +70,8 @@
     Zeigt zusätzliche Diagnose-Detailzeilen gedämpft auf der Konsole an.
 
 .OUTPUTS
-    PSCustomObject-Elemente der gefilterten Governance-Beziehungen im unveränderten Graph-Schema.
+    Ohne -InventoryContract unveränderte Graph-Beziehungsobjekte. Mit -InventoryContract stabile Inventarobjekte mit
+    Member-, Template-, Snapshot- und OriginalObject-Feldern.
 
 .NOTES
     Rein lesende Discovery-Operation gegen Master001 ohne Member-Anmeldung.
@@ -82,6 +94,12 @@ param(
 
     [Parameter()]
     [string] $ConfigurationPath = '',
+
+    [Parameter()]
+    [switch] $ConfiguredMembersOnly,
+
+    [Parameter()]
+    [switch] $InventoryContract,
 
     [Parameter()]
     [ValidateNotNullOrEmpty()]
@@ -150,9 +168,7 @@ if (-not [string]::IsNullOrWhiteSpace($GovernedTenantFqdn) -and -not (Test-Tenan
 }
 
 if (-not [string]::IsNullOrWhiteSpace($ConfigurationPath)) {
-    if (-not (Test-Path -LiteralPath $ConfigurationPath -PathType Leaf)) {
-        throw "Die Konfigurationsdatei existiert nicht: $ConfigurationPath"
-    }
+    $ConfigurationPath = Resolve-GovernanceConfigurationFilePath -ConfigurationPath $ConfigurationPath
 
     if (-not [string]::IsNullOrWhiteSpace($GovernedTenantFqdn)) {
         $configuredMember = @(
@@ -161,6 +177,14 @@ if (-not [string]::IsNullOrWhiteSpace($ConfigurationPath)) {
 
         $GovernedTenantFqdn = if ($configuredMember.Count -eq 1) { [string] $configuredMember[0] } else { '' }
     }
+}
+
+if ($ConfiguredMembersOnly -and [string]::IsNullOrWhiteSpace($ConfigurationPath)) {
+    throw '-ConfigurationPath ist für -ConfiguredMembersOnly erforderlich.'
+}
+
+if ($ConfiguredMembersOnly -and -not [string]::IsNullOrWhiteSpace($GovernedTenantFqdn)) {
+    throw '-ConfiguredMembersOnly und -GovernedTenantFqdn können nicht gemeinsam angegeben werden.'
 }
 
 $operationParameters = @{
@@ -172,10 +196,12 @@ $operationParameters = @{
     RoleActivationTicketSystem  = $RoleActivationTicketSystem
     RenewExpiringRole           = [bool] $RenewExpiringRole
     TimeoutMinutes              = $TimeoutMinutes
+    AccessCapability            = 'RelationshipRead'
     Operation                   = {
         param($masterSession)
 
         $memberId = ''
+        $memberMetadata = @()
 
         if (-not [string]::IsNullOrWhiteSpace($GovernedTenantFqdn)) {
             $memberId = [string] (Resolve-GovernanceTenantId -Tenant $GovernedTenantFqdn)
@@ -186,9 +212,79 @@ $operationParameters = @{
             }
 
             $relationships = @(Get-GovernanceRelationship -GovernedTenantId $memberId -GoverningTenantId $masterSession.TenantId)
+
+            if ($InventoryContract) {
+                if (-not [string]::IsNullOrWhiteSpace($ConfigurationPath)) {
+                    $memberMetadata = @(
+                        Get-GovernanceConfiguredMemberMetadata `
+                            -ConfigurationPath $ConfigurationPath `
+                            -GoverningTenantFqdn $GoverningTenantFqdn |
+                            Where-Object {
+                                [string]::Equals(
+                                    [string] $_.MemberTenantFqdn,
+                                    $GovernedTenantFqdn,
+                                    [System.StringComparison]::OrdinalIgnoreCase
+                                )
+                            }
+                    )
+                }
+
+                if ($memberMetadata.Count -eq 0) {
+                    $memberMetadata = @([pscustomobject]@{
+                            Order            = 1
+                            MemberName       = $GovernedTenantFqdn
+                            MemberTenantFqdn = $GovernedTenantFqdn
+                            TenantId         = $memberId
+                        })
+                }
+                else {
+                    $memberMetadata[0].TenantId = $memberId
+                }
+            }
         }
         else {
             $relationships = @(Get-AllGovernanceRelationship -GoverningTenantId $masterSession.TenantId)
+
+            if ($ConfiguredMembersOnly) {
+                $memberMetadata = @(
+                    Get-GovernanceConfiguredMemberMetadata `
+                        -ConfigurationPath $ConfigurationPath `
+                        -GoverningTenantFqdn $GoverningTenantFqdn
+                )
+                $configuredTenantIds = [System.Collections.Generic.HashSet[string]]::new(
+                    [System.StringComparer]::OrdinalIgnoreCase
+                )
+
+                foreach ($configuredMember in $memberMetadata) {
+                    $configuredTenantId = [string] $configuredMember.TenantId
+
+                    if ($configuredTenantId -notmatch $script:GuidPattern) {
+                        $configuredTenantId = [string] (
+                            Resolve-GovernanceTenantId -Tenant $configuredMember.MemberTenantFqdn
+                        )
+                    }
+
+                    $configuredPreflight = Get-MemberPreflightError `
+                        -MemberFqdn $configuredMember.MemberTenantFqdn `
+                        -MemberTenantId $configuredTenantId `
+                        -MasterTenantId $masterSession.TenantId
+
+                    if ($configuredPreflight) {
+                        throw $configuredPreflight
+                    }
+
+                    $configuredMember.TenantId = $configuredTenantId
+                    $null = $configuredTenantIds.Add($configuredTenantId)
+                }
+
+                $relationships = @(
+                    $relationships | Where-Object {
+                        $configuredTenantIds.Contains(
+                            [string] (Get-SafeProperty -InputObject $_ -Name 'governedTenantId')
+                        )
+                    }
+                )
+            }
         }
 
         # Status wird erst nach allen vorhandenen Seiten lokal ausgewertet; die Graph-Objekte bleiben unverändert.
@@ -209,16 +305,68 @@ $operationParameters = @{
             }
         }
 
-        $listParameters = @{
-            GoverningTenantFqdn = $GoverningTenantFqdn
-            GovernedTenantFqdn  = $GovernedTenantFqdn
-            GovernedTenantId    = $memberId
-            RelationshipStatus  = $RelationshipStatus
-            TemplateDisplayName = $templateDisplayNames
-            Relationship        = $filteredRelationships
+        if ($InventoryContract) {
+            $memberByTenantId = @{}
+
+            foreach ($configuredMember in @($memberMetadata)) {
+                $configuredTenantId = [string] $configuredMember.TenantId
+
+                if (-not [string]::IsNullOrWhiteSpace($configuredTenantId)) {
+                    $memberByTenantId[$configuredTenantId] = $configuredMember
+                }
+            }
+
+            $inventory = @(
+                foreach ($relationship in @($filteredRelationships)) {
+                    $relationshipTenantId = [string] (
+                        Get-SafeProperty -InputObject $relationship -Name 'governedTenantId'
+                    )
+                    $relationshipMember = if ($memberByTenantId.ContainsKey($relationshipTenantId)) {
+                        $memberByTenantId[$relationshipTenantId]
+                    }
+                    elseif (@($memberMetadata).Count -eq 1) {
+                        $memberMetadata[0]
+                    }
+                    else {
+                        $null
+                    }
+
+                    ConvertTo-GovernanceRelationshipInventoryObject `
+                        -Relationship $relationship `
+                        -Member $relationshipMember `
+                        -TemplateDisplayName $templateDisplayNames
+                }
+            )
+            $inventory = @(
+                $inventory |
+                    Sort-Object -Property MemberOrder, PolicyTemplateDisplayName, PolicyTemplateVersion, RelationshipId
+            )
+            $inventoryParameters = @{
+                Member             = $memberMetadata
+                SelectedMember     = if (@($memberMetadata).Count -eq 1 -and -not $ConfiguredMembersOnly) {
+                    $memberMetadata[0]
+                }
+                else {
+                    $null
+                }
+                RelationshipStatus = $RelationshipStatus
+                Relationship       = $inventory
+            }
+            Write-GovernanceRelationshipInventory @inventoryParameters
+            $inventory
         }
-        Write-GovernanceRelationshipList @listParameters
-        $filteredRelationships
+        else {
+            $listParameters = @{
+                GoverningTenantFqdn = $GoverningTenantFqdn
+                GovernedTenantFqdn  = $GovernedTenantFqdn
+                GovernedTenantId    = $memberId
+                RelationshipStatus  = $RelationshipStatus
+                TemplateDisplayName = $templateDisplayNames
+                Relationship        = $filteredRelationships
+            }
+            Write-GovernanceRelationshipList @listParameters
+            $filteredRelationships
+        }
     }
 }
 

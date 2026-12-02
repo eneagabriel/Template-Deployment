@@ -1084,19 +1084,20 @@ function Test-GovernanceAccess {
     Diese Prüffunktion verwendet für RequestAcceptance ausschließlich GET
     /v1.0/directory/tenantGovernance/governanceRequests, für RelationshipManagement ausschließlich GET
     /v1.0/directory/tenantGovernance/governanceRelationships, für InvitationManagement den Einladungsendpunkt und für
-    TemplateManagement/GeneralGovernanceRead weiterhin den lesenden Settings-Endpunkt in Master001. Der Member-Filter
-    verwendet immer governedTenantId. Request-Annahme verlangt TenantGovernance-Request.ReadWrite.All und die primäre
-    Tenant Governance Administrator-Rolle (Global Administrator als bestehender Fallback); Tenant Governance
-    Relationship Administrator wird hierfür weder geprüft noch aktiviert. Beendigungen verlangen separat die
-    Relationship-ReadWrite-Berechtigung und die Beendigungsrolle. HTTP-Fehler werden samt originalem ErrorRecord in
-    einem Statusobjekt zurückgegeben.
+    RelationshipRead den Beziehungsendpunkt im Master sowie für TemplateManagement den Policy-Template-Endpunkt.
+    GeneralGovernanceRead verwendet weiterhin den lesenden Settings-Endpunkt in Master001. Der Member-Filter verwendet
+    immer governedTenantId. Request-Annahme verlangt
+    TenantGovernance-Request.ReadWrite.All und die primäre Tenant Governance Administrator-Rolle (Global Administrator
+    als bestehender Fallback); Tenant Governance Relationship Administrator wird hierfür weder geprüft noch aktiviert.
+    Beendigungen verlangen separat die Relationship-ReadWrite-Berechtigung und die Beendigungsrolle. HTTP-Fehler
+    werden samt originalem ErrorRecord in einem Statusobjekt zurückgegeben.
 
     .PARAMETER Session
     Die aktuell aktive Master- oder Member-Sitzung.
 
     .PARAMETER Capability
-    Der konkrete Governance-Fachschritt: RequestAcceptance, RelationshipManagement, InvitationManagement,
-    TemplateManagement oder GeneralGovernanceRead.
+    Der konkrete Governance-Fachschritt: RequestAcceptance, RelationshipManagement, RelationshipRead,
+    InvitationManagement, TemplateManagement oder GeneralGovernanceRead.
 
     .OUTPUTS
     PSCustomObject mit Capability, Method, Uri, RequiredScope, SupportedRoles, Success, StatusCode, Message und dem
@@ -1109,7 +1110,7 @@ function Test-GovernanceAccess {
         [Parameter(Mandatory)]
         [object] $Session,
 
-        [ValidateSet('RequestAcceptance', 'RelationshipManagement', 'InvitationManagement', 'TemplateManagement', 'GeneralGovernanceRead')]
+        [ValidateSet('RequestAcceptance', 'RelationshipManagement', 'RelationshipRead', 'InvitationManagement', 'TemplateManagement', 'GeneralGovernanceRead')]
         [string] $Capability = 'GeneralGovernanceRead'
     )
 
@@ -1158,6 +1159,32 @@ function Test-GovernanceAccess {
             $forbiddenMessage = (
                 'Einladungsverwaltung: TenantGovernance-Invitation.ReadWrite.All sowie Tenant Governance ' +
                 'Administrator (Fallback Global Administrator) sind erforderlich.'
+            )
+        }
+        'RelationshipRead' {
+            if ($Session.Kind -ne 'Master') {
+                throw 'RelationshipRead kann nur in der aktiven Master-Sitzung geprüft werden.'
+            }
+
+            $uri = $script:RelationshipsEndpoint
+            $requiredScope = 'TenantGovernance-Relationship.Read.All'
+            $supportedRoles = @($script:PrimaryGovernanceRoleName, $script:FallbackGovernanceRoleName)
+            $forbiddenMessage = (
+                'Governance-Beziehungsinventar verweigert: TenantGovernance-Relationship.Read.All sowie ' +
+                "Tenant Governance Administrator (Fallback '$($script:FallbackGovernanceRoleName)') sind erforderlich."
+            )
+        }
+        'TemplateManagement' {
+            if ($Session.Kind -ne 'Master') {
+                throw 'TemplateManagement kann nur in der aktiven Master-Sitzung geprüft werden.'
+            }
+
+            $uri = $script:PolicyTemplatesEndpoint
+            $requiredScope = 'TenantGovernance-PolicyTemplate.Read.All'
+            $supportedRoles = @($script:PrimaryGovernanceRoleName, $script:FallbackGovernanceRoleName)
+            $forbiddenMessage = (
+                'Governance-Template-Lesezugriff verweigert: TenantGovernance-PolicyTemplate.Read.All sowie ' +
+                "Tenant Governance Administrator (Fallback '$($script:FallbackGovernanceRoleName)') sind erforderlich."
             )
         }
         default {
@@ -1222,17 +1249,174 @@ function Test-GovernanceAccess {
     }
 }
 
+function Get-GovernanceRolePropagationState {
+    <#
+    .SYNOPSIS
+    Prüft rein lokal, ob für ein erwartetes Rollen-Token der begrenzte PIM-Propagationsretry zulässig ist.
+
+    .DESCRIPTION
+    Diese Schutzfunktion erlaubt den Retry ausschließlich für eine erfolgreich mit Status Provisioned festgestellte
+    PIM-Aktivierung, wenn dieselbe Rollentemplate-ID und ein noch gültiges Aktivierungszeitfenster vorliegen. Sie liest
+    keine Graph-Ressource und verändert weder Token noch Sitzungsstatus. Falscher Tenant, Konto oder Scope wird nicht
+    hier behandelt, sondern vor dem wids-Retry durch Assert-TokenIdentity sofort abgelehnt.
+
+    .PARAMETER Session
+    Die aktuelle Master- oder Member-Sitzung mit gespeicherten sicheren PIM-Metadaten.
+
+    .PARAMETER RoleEntry
+    Erwarteter Rolleneintrag mit RoleDefinitionId.
+
+    .OUTPUTS
+    PSCustomObject mit Eligible, ActivationId, Status, RoleDefinitionId, StartUtc und EndUtc.
+
+    .NOTES
+    Ein fehlender oder abgelaufener Aktivierungsstatus führt bewusst zu einem einzigen herkömmlichen Tokenversuch.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $Session,
+
+        [Parameter(Mandatory)]
+        [object] $RoleEntry
+    )
+
+    $activationId = [string] (Get-SafeProperty -InputObject $Session -Name 'RoleActivationId')
+    $activationStatus = [string] (Get-SafeProperty -InputObject $Session -Name 'RoleActivationStatus')
+    $activationRoleId = [string] (Get-SafeProperty -InputObject $Session -Name 'RoleActivationRoleDefinitionId')
+    $startUtc = Get-SafeProperty -InputObject $Session -Name 'RoleActivationStartUtc'
+    $endUtc = Get-SafeProperty -InputObject $Session -Name 'RoleActivationEndUtc'
+    $sameRole = [string]::Equals(
+        $activationRoleId,
+        [string] $RoleEntry.RoleDefinitionId,
+        [System.StringComparison]::OrdinalIgnoreCase
+    )
+    $withinWindow = $false
+
+    if ($null -ne $startUtc -and $null -ne $endUtc) {
+        $now = [DateTime]::UtcNow
+        $withinWindow = (
+            $now -ge ([DateTime] $startUtc).ToUniversalTime() -and
+            $now -lt ([DateTime] $endUtc).ToUniversalTime()
+        )
+    }
+
+    return [pscustomobject]@{
+        Eligible        = (
+            $sameRole -and
+            [string]::Equals($activationStatus, 'Provisioned', [System.StringComparison]::OrdinalIgnoreCase) -and
+            $withinWindow
+        )
+        ActivationId   = $activationId
+        Status         = $activationStatus
+        RoleDefinitionId = $activationRoleId
+        StartUtc       = $startUtc
+        EndUtc         = $endUtc
+    }
+}
+
+function New-GovernanceRolePropagationException {
+    <#
+    .SYNOPSIS
+    Erzeugt eine sichere technische oder fachlich ausstehende Ausnahme für verzögerte PIM-Rollenpropagation.
+
+    .DESCRIPTION
+    Diese rein lokale Fabrik trägt ausschließlich sichere Token- und PIM-Metadaten in Exception.Data ein. Der Operator
+    oder die fokussierte Onboarding-Orchestrierung kann damit PendingOnboarding mit Reason RolePropagationPending von
+    einem ausgeschöpften technischen Fehler trennen. Access-Token, Refresh-Token und Authorization-Header werden nie
+    gespeichert oder ausgegeben.
+
+    .PARAMETER Message
+    Bereinigte Fehlermeldung oder ausstehender Grund.
+
+    .PARAMETER Session
+    Die aktuelle Tenant-Sitzung.
+
+    .PARAMETER Claims
+    Die Claims des gerade ausgestellten, noch nicht übernommenen Tokens.
+
+    .PARAMETER RoleEntry
+    Erwartete PIM-Rolle.
+
+    .PARAMETER Attempt
+    Nummer des letzten Tokenversuchs.
+
+    .PARAMETER MaximumAttempts
+    Maximale Versuchsanzahl.
+
+    .PARAMETER Pending
+    Kennzeichnet eine bewusste Operatorpause beziehungsweise nicht interaktive Propagationsausholung ohne technischen Fehler.
+
+    .OUTPUTS
+    System.InvalidOperationException mit tokenfreien sicheren Diagnosedaten.
+
+    .NOTES
+    GovernanceRolePropagationPending und GovernanceReason dienen der fachlichen Ergebnisabbildung; Tokeninhalte dürfen
+    niemals in Exception.Data gespeichert werden.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [string] $Message,
+
+        [Parameter(Mandatory)]
+        [object] $Session,
+
+        [AllowNull()]
+        [object] $Claims = $null,
+
+        [Parameter(Mandatory)]
+        [object] $RoleEntry,
+
+        [Parameter(Mandatory)]
+        [int] $Attempt,
+
+        [Parameter(Mandatory)]
+        [int] $MaximumAttempts,
+
+        [switch] $Pending
+    )
+
+    $metadata = Get-GovernanceTokenMetadata -Session $Session
+
+    if ($null -ne $Claims) {
+        $metadata.TenantId = [string] (Get-SafeProperty -InputObject $Claims -Name 'TenantId')
+        $metadata.HomeTenantId = [string] (Get-SafeProperty -InputObject $Claims -Name 'HomeTenantId')
+        $metadata.ObjectId = [string] (Get-SafeProperty -InputObject $Claims -Name 'ObjectId')
+        $metadata.PreferredUsername = [string] (Get-SafeProperty -InputObject $Claims -Name 'PreferredUsername')
+        $metadata.Account = [string] (Get-SafeProperty -InputObject $Claims -Name 'Account')
+        $metadata.ClientAppId = [string] (Get-SafeProperty -InputObject $Claims -Name 'ClientAppId')
+        $metadata.IssuedAt = Get-SafeProperty -InputObject $Claims -Name 'IssuedAt'
+        $metadata.Expires = Get-SafeProperty -InputObject $Claims -Name 'Expires'
+        $metadata.Wids = [string[]] @(Get-SafeArray -InputObject $Claims -Name 'Wids')
+        $metadata.Scopes = [string[]] @(Get-SafeArray -InputObject $Claims -Name 'Scopes')
+    }
+
+    $metadata | Add-Member -MemberType NoteProperty -Name 'RefreshAttempt' -Value $Attempt
+    $metadata | Add-Member -MemberType NoteProperty -Name 'MaximumRefreshAttempts' -Value $MaximumAttempts
+    $metadata | Add-Member -MemberType NoteProperty -Name 'ExpectedRoleWidsPresent' -Value (
+        @(Get-SafeArray -InputObject $Claims -Name 'Wids') -contains [string] $RoleEntry.RoleDefinitionId
+    )
+    $exception = [System.InvalidOperationException]::new($Message)
+    $exception.Data['GovernanceRolePropagationPending'] = [bool] $Pending
+    $exception.Data['GovernanceReason'] = if ($Pending) { 'RolePropagationPending' } else { '' }
+    $exception.Data['GovernanceTokenMetadata'] = $metadata
+    $exception.Data['GovernanceFriendlyMessage'] = Protect-SensitiveText -Value $Message
+
+    return $exception
+}
+
 function Update-GovernanceSessionToken {
     <#
     .SYNOPSIS
-    Führt nach einer PIM-Rollenaktivierung oder -Erneuerung eine zweite Anmeldung durch und übernimmt das frische Token.
+    Führt nach einer PIM-Rollenaktivierung oder -Erneuerung eine begrenzte Token-Neuausstellung durch und übernimmt das Token erst nach Rollensichtbarkeit.
 
     .DESCRIPTION
-    Da Verzeichnisrollen im JWT-Claim wids nur bei der Tokenausstellung eingetragen werden, fordert diese Funktion in
-    Initialize-GovernanceRole und Complete-TerminationRole über Request-EngineToken -NewClient ein frisches Token für
-    Master001 oder den Member-Tenant an. Sie prüft Tenant, Kontoübereinstimmung mit der Erstanmeldung, Pflicht-Scopes
-    sowie das Vorhandensein der primären Rolle im Claim wids, bevor sie das neue Token über SetTokenForTenantAndScope in
-    die Engine einträgt. Sie ruft Microsoft Graph nicht direkt auf und bricht ab, wenn Konto oder Pflichtrolle fehlen.
+    Da Verzeichnisrollen im JWT-Claim wids nur bei der Tokenausstellung eingetragen werden, fordert diese Funktion ein
+    frisches Token über Request-EngineToken -NewClient an. Tenant, Konto, Objekt-ID, Client-App und Pflicht-Scopes werden
+    bei jedem Versuch strikt geprüft. Nur wenn eine Rolle in dieser Sitzung nachweislich mit Status Provisioned und noch
+    innerhalb ihres Aktivierungszeitfensters vorliegt und ausschließlich der wids-Claim fehlt, darf der Operator nach
+    einer informierten W/R/A-Auswahl weitere Tokenanmeldungen auslösen. Maximal drei Tokenversuche sind zulässig; die
+    PIM-Aktivierung wird dabei nie wiederholt. Nicht interaktive Aufrufe eröffnen keine Folgeanmeldung, sondern liefern
+    einen sicheren Pending-Grund.
 
     .PARAMETER Session
     Die zu aktualisierende Master- oder Member-Sitzung.
@@ -1249,11 +1433,21 @@ function Update-GovernanceSessionToken {
     .PARAMETER RenewedRoleName
     Optionaler Anzeigename der erneuerten Rolle, falls eine zusätzliche Beendigungsrolle erneuert wurde.
 
+    .PARAMETER MaximumRolePropagationAttempts
+    Maximale Anzahl frisch angeforderter Tokens nach erfolgreicher PIM-Aktivierung (Standard 3).
+
+    .PARAMETER RolePropagationWaitSeconds
+    Verzögerung für die Operatorauswahl W vor dem nächsten Tokenversuch (Standard 10 Sekunden).
+
+    .PARAMETER HostUi
+    Optionale Host-UI für Offline-Tests; in direkter interaktiver Nutzung wird $Host.UI verwendet.
+
     .OUTPUTS
-    PSCustomObject mit MissingAdditional (Array der zusätzlichen Rollen, die im neuen Token noch fehlen).
+    PSCustomObject mit MissingAdditional, RolePropagationAttempts und MaximumRolePropagationAttempts.
 
     .NOTES
-    Das gehaltene Token in der Engine bleibt unangetastet, falls die zweite Anmeldung abgebrochen wird oder fehlschlägt.
+    Das gehaltene Token in der Engine bleibt unangetastet, solange kein Versuch alle Prüfungen bestanden hat. Falscher
+    Tenant, falsches Konto, fehlender Scope und Authentifizierungsfehler werden nie als Propagationsretry behandelt.
     #>
     param(
         [Parameter(Mandatory)]
@@ -1266,7 +1460,16 @@ function Update-GovernanceSessionToken {
 
         [switch] $AfterRenewal,
 
-        [string] $RenewedRoleName = ''
+        [string] $RenewedRoleName = '',
+
+        [ValidateRange(1, 3)]
+        [int] $MaximumRolePropagationAttempts = 3,
+
+        [ValidateRange(1, 300)]
+        [int] $RolePropagationWaitSeconds = 10,
+
+        [AllowNull()]
+        [object] $HostUi = $null
     )
 
     $fqdn = $Session.TenantFqdn
@@ -1274,94 +1477,169 @@ function Update-GovernanceSessionToken {
     $renewedText = if ($RenewedRoleName) { $RenewedRoleName } else { $roleText }
     $additional = @($AdditionalRoleEntry | Where-Object { $null -ne $_ })
     $result = $null
-    $failure = $null
-    $Session.SignInCount++
-    $script:SignInTotals[[string] $Session.Kind]++
+    $propagationState = Get-GovernanceRolePropagationState -Session $Session -RoleEntry $RoleEntry
+    $maximumAttempts = if ($propagationState.Eligible) { $MaximumRolePropagationAttempts } else { 1 }
+    $attempt = 0
+    $claims = $null
 
-    # Fachlichen Grund für die zweite Anmeldung protokollieren und Operator im Browser zum selben Konto auffordern.
-    $reasonText = if ($AfterRenewal) {
-        "Die Rolle '$renewedText' in '$fqdn' wurde erneuert; das gehaltene Token stammt aus der alten Aktivierung."
-    }
-    else {
-        $heldWids = @(Get-SafeArray -InputObject $Session.Claims -Name 'Wids')
-        $missingNames = @(
-            foreach ($required in (@($RoleEntry) + $additional)) {
-                if ($heldWids -notcontains [string] $required.RoleDefinitionId) {
-                    [string] $required.RoleName
-                }
-            }
-        )
+    # Nur Tokenanmeldungen wiederholen. PIM-POSTs, Rollenauswahl, Einladung und Requests liegen vollständig außerhalb.
+    for ($attempt = 1; $attempt -le $maximumAttempts; $attempt++) {
+        $failure = $null
+        $Session.SignInCount++
+        $script:SignInTotals[[string] $Session.Kind]++
 
-        if ($missingNames.Count -eq 0) {
-            $missingNames = @($roleText)
+        $reasonText = if ($AfterRenewal) {
+            "Die Rolle '$renewedText' in '$fqdn' wurde erneuert; das gehaltene Token stammt aus der alten Aktivierung."
         }
-
-        $missingText = (@($missingNames | ForEach-Object { "'$_'" }) -join ', ')
-        $roleNoun = if ($missingNames.Count -gt 1) { 'die Rollen' } else { 'die Rolle' }
-        "Das gehaltene Token für '$fqdn' enthält $roleNoun $missingText nicht (Claim wids)."
-    }
-
-    Write-Log -Detail -Message (
-        "$reasonText Zweite Anmeldung: Bitte im Browser mit demselben Konto '$($Session.Account)' anmelden und die " +
-        'Anmeldung vollständig abschließen.'
-    )
-    $noticeReason = if ($AfterRenewal) {
-        'Die Rolle wurde erneuert; das gehaltene Token stammt aus der alten Aktivierung.'
-    }
-    else {
-        'Das gehaltene Token enthält die Rolle noch nicht (Claim wids).'
-    }
-    Write-SignInNotice -Session $Session -Second -Reason $noticeReason
-
-    # Frisches Token über separaten MSAL-Client ohne Cache anfordern.
-    try {
-        $Session.AuthenticationHintSupplied = -not [string]::IsNullOrWhiteSpace([string] $Session.Account)
-        $Session.AuthenticationHintReason = 'PIM-Neuanmeldung innerhalb desselben Tenant-Kontexts: dasselbe Konto wiederverwenden.'
-        $result = Request-EngineToken -Engine $Session.Engine -TenantId $Session.TenantId -NewClient -LoginHint $Session.Account
-    }
-    catch {
-        $failure = $_
-    }
-
-    if ($null -eq $result) {
-        Write-Log -Level WARN -Message "Sign-in did not complete for $fqdn"
-        $detail = if ($null -ne $failure) {
-            "Ursprünglicher Fehler: $(Protect-SensitiveText -Value $failure.Exception.Message)"
+        elseif ($attempt -gt 1) {
+            "Die erfolgreich aktivierte Rolle '$roleText' fehlt im zuvor ausgestellten Token weiterhin im Claim wids."
         }
         else {
-            'Die Engine hat kein Token zurückgegeben.'
+            $heldWids = @(Get-SafeArray -InputObject $Session.Claims -Name 'Wids')
+            $missingNames = @(
+                foreach ($required in (@($RoleEntry) + $additional)) {
+                    if ($heldWids -notcontains [string] $required.RoleDefinitionId) {
+                        [string] $required.RoleName
+                    }
+                }
+            )
+
+            if ($missingNames.Count -eq 0) {
+                $missingNames = @($roleText)
+            }
+
+            $missingText = (@($missingNames | ForEach-Object { "'$_'" }) -join ', ')
+            $roleNoun = if ($missingNames.Count -gt 1) { 'die Rollen' } else { 'die Rolle' }
+            "Das gehaltene Token für '$fqdn' enthält $roleNoun $missingText nicht (Claim wids)."
         }
 
-        throw (
-            "Die zweite Anmeldung am Tenant '$fqdn' ($($Session.TenantId)) wurde nicht abgeschlossen; es wurde kein " +
-            "Token ausgestellt. Der Tenant wird nicht weiterverarbeitet. $detail"
+        $attemptText = if ($attempt -eq 1) {
+            'Zweite Anmeldung'
+        }
+        else {
+            "Tokenanmeldung ${attempt}/$maximumAttempts"
+        }
+        Write-Log -Detail -Message (
+            "${reasonText} ${attemptText}: Bitte im Browser mit demselben Konto '$($Session.Account)' anmelden und " +
+            'die Anmeldung vollständig abschließen.'
         )
-    }
+        $noticeReason = if ($AfterRenewal) {
+            'Die Rolle wurde erneuert; das gehaltene Token stammt aus der alten Aktivierung.'
+        }
+        elseif ($attempt -gt 1) {
+            "PIM-Rolle erfolgreich aktiviert; Tokenversuch $attempt von $maximumAttempts."
+        }
+        else {
+            'Das gehaltene Token enthält die Rolle noch nicht (Claim wids).'
+        }
+        Write-SignInNotice -Session $Session -Second -Reason $noticeReason
 
-    # Identität, Kontogleichheit und Rollenpräsenz im Claim wids vor dem Überschreiben des Engine-Tokens prüfen.
-    $claims = $result.Claims
-    $accountText = if ([string]::IsNullOrWhiteSpace($claims.Account)) { '(account unavailable)' } else { $claims.Account }
-    $tenantText = if ([string]::IsNullOrWhiteSpace($claims.TenantId)) { '(tenant unavailable)' } else { $claims.TenantId }
-    Write-Log -Detail -Message "Signed in as $accountText in $tenantText"
+        # Neues Token nur erwerben; eine PIM-Aktivierungsanforderung ist in diesem Pfad technisch ausgeschlossen.
+        try {
+            $Session.AuthenticationHintSupplied = -not [string]::IsNullOrWhiteSpace([string] $Session.Account)
+            $Session.AuthenticationHintReason = 'PIM-Neuanmeldung innerhalb desselben Tenant-Kontexts: dasselbe Konto wiederverwenden.'
+            $result = Request-EngineToken -Engine $Session.Engine -TenantId $Session.TenantId -NewClient -LoginHint $Session.Account
+        }
+        catch {
+            $failure = $_
+        }
 
-    $identityParameters = @{
-        Claims              = $claims
-        ExpectedTenantId    = $Session.TenantId
-        TenantFqdn          = $fqdn
-        RequiredScopes      = $Session.RequiredScopes
-        ForbiddenTenantId   = $Session.ForbiddenTenantId
-        ExpectedAccount     = $Session.Account
-        ExpectedObjectId    = [string] (Get-SafeProperty -InputObject $Session.Claims -Name 'ObjectId')
-        ExpectedClientAppId = [string] (Get-SafeProperty -InputObject $Session.Claims -Name 'ClientAppId')
-    }
-    Assert-TokenIdentity @identityParameters
+        if ($null -eq $result) {
+            Write-Log -Level WARN -Message "Sign-in did not complete for $fqdn"
+            $detail = if ($null -ne $failure) {
+                "Ursprünglicher Fehler: $(Protect-SensitiveText -Value $failure.Exception.Message)"
+            }
+            else {
+                'Die Engine hat kein Token zurückgegeben.'
+            }
 
-    if ($claims.Wids -notcontains $RoleEntry.RoleDefinitionId) {
-        throw (
-            "Die Rolle '$roleText' fehlt auch nach der zweiten Anmeldung im Claim wids des Tokens für '$fqdn'. Der " +
-            'Tenant wird nicht weiterverarbeitet (Failed). Mögliche Ursachen: Die Aktivierung ist noch nicht ' +
-            'wirksam, oder die Zuweisung wirkt nicht im Token.'
-        )
+            $attemptLead = if ($attempt -eq 1) {
+                'Die zweite Anmeldung'
+            }
+            else {
+                "Die Tokenanmeldung $attempt von $maximumAttempts"
+            }
+
+            throw (
+                "$attemptLead am Tenant '$fqdn' ($($Session.TenantId)) wurde nicht abgeschlossen; es wurde kein Token " +
+                "ausgestellt. Der Tenant wird nicht weiterverarbeitet. $detail"
+            )
+        }
+
+        # Jeder Tokenversuch muss vor jeder wids-Entscheidung Tenant, Konto und Pflicht-Scopes bestehen.
+        $claims = $result.Claims
+        $accountText = if ([string]::IsNullOrWhiteSpace($claims.Account)) { '(account unavailable)' } else { $claims.Account }
+        $tenantText = if ([string]::IsNullOrWhiteSpace($claims.TenantId)) { '(tenant unavailable)' } else { $claims.TenantId }
+        Write-Log -Detail -Message "Signed in as $accountText in $tenantText"
+        $identityParameters = @{
+            Claims              = $claims
+            ExpectedTenantId    = $Session.TenantId
+            TenantFqdn          = $fqdn
+            RequiredScopes      = $Session.RequiredScopes
+            ForbiddenTenantId   = $Session.ForbiddenTenantId
+            ExpectedAccount     = $Session.Account
+            ExpectedObjectId    = [string] (Get-SafeProperty -InputObject $Session.Claims -Name 'ObjectId')
+            ExpectedClientAppId = [string] (Get-SafeProperty -InputObject $Session.Claims -Name 'ClientAppId')
+        }
+        Assert-TokenIdentity @identityParameters
+
+        if (@(Get-SafeArray -InputObject $claims -Name 'Wids') -contains [string] $RoleEntry.RoleDefinitionId) {
+            break
+        }
+
+        $propagationState = Get-GovernanceRolePropagationState -Session $Session -RoleEntry $RoleEntry
+
+        if (-not $propagationState.Eligible) {
+            $message = (
+                "Die Rolle '$roleText' fehlt auch nach der zweiten Anmeldung im Claim wids des Tokens für '$fqdn'. Der " +
+                'Tenant wird nicht weiterverarbeitet (Failed). Mögliche Ursachen: Die Aktivierung ist noch nicht ' +
+                'wirksam, oder die Zuweisung wirkt nicht im Token.'
+            )
+            throw (New-GovernanceRolePropagationException -Message $message -Session $Session -Claims $claims -RoleEntry $RoleEntry -Attempt $attempt -MaximumAttempts $maximumAttempts)
+        }
+
+        if ($attempt -ge $maximumAttempts) {
+            $message = (
+                "Die Rolle '$roleText' fehlt nach $maximumAttempts Tokenversuchen weiterhin im Claim wids des Tokens für " +
+                "'$fqdn'. Die PIM-Aktivierung wird nicht wiederholt; der Tenant wird nicht weiterverarbeitet (Failed)."
+            )
+            throw (New-GovernanceRolePropagationException -Message $message -Session $Session -Claims $claims -RoleEntry $RoleEntry -Attempt $attempt -MaximumAttempts $maximumAttempts)
+        }
+
+        $interactiveDecision = $null -ne $HostUi -or (Test-InteractiveHost)
+
+        if (-not $interactiveDecision) {
+            $message = (
+                "Die Rolle '$roleText' fehlt auch nach der zweiten Anmeldung im Claim wids des Tokens für '$fqdn'. " +
+                'In einer nicht interaktiven Sitzung wird kein weiteres Browserfenster geöffnet; die Aktivierung wurde ' +
+                'nicht wiederholt.'
+            )
+            throw (New-GovernanceRolePropagationException -Message $message -Session $Session -Claims $claims -RoleEntry $RoleEntry -Attempt $attempt -MaximumAttempts $maximumAttempts)
+        }
+
+        $decisionParameters = @{
+            RoleEntry          = $RoleEntry
+            TenantFqdn         = $fqdn
+            Account            = [string] $Session.Account
+            ActivationStartUtc = $propagationState.StartUtc
+            ActivationEndUtc   = $propagationState.EndUtc
+            Attempt            = $attempt
+            MaximumAttempts    = $maximumAttempts
+            HostUi             = $HostUi
+        }
+        $decision = Read-GovernanceRolePropagationDecision @decisionParameters
+
+        if ($decision -eq 'Abort') {
+            $message = (
+                "Die PIM-Rolle '$roleText' ist erfolgreich aktiviert, aber der Operator hat nach Tokenversuch " +
+                "$attempt von $maximumAttempts vor der nächsten Anmeldung abgebrochen."
+            )
+            throw (New-GovernanceRolePropagationException -Message $message -Session $Session -Claims $claims -RoleEntry $RoleEntry -Attempt $attempt -MaximumAttempts $maximumAttempts -Pending)
+        }
+
+        if ($decision -eq 'Wait') {
+            Start-Sleep -Seconds $RolePropagationWaitSeconds
+        }
     }
 
     # Verifiziertes Token in die Engine übernehmen und optionale Zusatzrollen auswerten.
@@ -1391,7 +1669,9 @@ function Update-GovernanceSessionToken {
     }
 
     return [pscustomobject]@{
-        MissingAdditional = $missingAdditional.ToArray()
+        MissingAdditional            = $missingAdditional.ToArray()
+        RolePropagationAttempts      = $attempt
+        MaximumRolePropagationAttempts = $maximumAttempts
     }
 }
 
@@ -1656,6 +1936,11 @@ function Invoke-MasterGovernanceOperation {
     .PARAMETER Operation
     Skriptblock, der innerhalb der aktiven Master001-Sitzung ausgeführt wird und MasterSession sowie Engine erhält.
 
+    .PARAMETER AccessCapability
+    Fachliche Zugriffskategorie der direkten Master-Rollenvorbereitung. TemplateManagement und RelationshipRead verwenden
+    jeweils den eng gefassten Inventar-Scope-Satz; bestehende Toolkit-Sitzungen behalten ihre bereits validierte gemeinsame
+    Scope-Union.
+
     .PARAMETER RoleActivationDurationMinutes
     Optionale PIM-Aktivierungsdauer (1 bis 1440 Minuten); wird nur weitergegeben, wenn der Operator sie angegeben hat.
 
@@ -1695,6 +1980,9 @@ function Invoke-MasterGovernanceOperation {
 
         [Parameter(Mandatory)]
         [scriptblock] $Operation,
+
+        [ValidateSet('GeneralGovernanceRead', 'TemplateManagement', 'RelationshipRead')]
+        [string] $AccessCapability = 'GeneralGovernanceRead',
 
         [ValidateRange(1, 1440)]
         [int] $RoleActivationDurationMinutes,
@@ -1766,12 +2054,17 @@ function Invoke-MasterGovernanceOperation {
     # Engine starten, Master001-Sitzung anmelden, Rolle vorbereiten und im finally-Block immer stoppen.
     $timeoutSeconds = $TimeoutMinutes * 60
     $engine = $null
+    $requiredMasterScopes = switch ($AccessCapability) {
+        'TemplateManagement' { $script:TemplateMasterRequiredScopes }
+        'RelationshipRead' { $script:RelationshipReadMasterRequiredScopes }
+        default { $script:MasterRequiredScopes }
+    }
 
     try {
         $engine = New-GovernanceEngine
         Write-Log -Symbol Done -Message 'AzureApiEngine gestartet (eine Engine für alle Tenants; Tokens nur im Arbeitsspeicher).'
 
-        $masterSession = New-GovernanceSession -Kind 'Master' -Engine $engine -TenantFqdn $GoverningTenantFqdn -TenantId $masterTenantId -RequiredScopes $script:MasterRequiredScopes
+        $masterSession = New-GovernanceSession -Kind 'Master' -Engine $engine -TenantFqdn $GoverningTenantFqdn -TenantId $masterTenantId -RequiredScopes $requiredMasterScopes
         $roleParameters = @{
             Session                  = $masterSession
             Justification            = $RoleActivationJustification
@@ -1779,6 +2072,7 @@ function Invoke-MasterGovernanceOperation {
             TicketSystem             = $RoleActivationTicketSystem
             RenewExpiringRole        = [bool] $RenewExpiringRole
             ActivationTimeoutSeconds = [Math]::Min(120, $timeoutSeconds)
+            AccessCapability         = $AccessCapability
         }
 
         if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {

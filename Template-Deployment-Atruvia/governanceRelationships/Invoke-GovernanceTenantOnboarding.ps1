@@ -240,7 +240,7 @@ $onboardingResults = @(Invoke-MasterGovernanceOperation @operationParameters)
 
 # Direkte Aufrufe zeigen die fokussierte Übersicht selbst; das interaktive Toolkit zeigt den gemeinsamen Abschlussblock.
 if ($null -eq (Get-GovernanceToolkitSessionContext -GoverningTenantFqdn $GoverningTenantFqdn)) {
-    Write-GovernanceOnboardingResultSummary -Result $onboardingResults
+    Write-GovernanceOnboardingResultSummary -Result $onboardingResults -MemberOrder $targetMembers
 }
 
 $onboardingResults

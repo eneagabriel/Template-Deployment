@@ -781,7 +781,7 @@ function Invoke-MgGraphRequest {
             )
         }
 
-        # Strukturierten Graph-Fehlerdatensatz inkl. request-id aufbauen und Wiederholbarkeit prüfen.
+        # Strukturierten Graph-Fehlerdatensatz inkl. sicherer request-id/client-request-id aufbauen und Wiederholbarkeit prüfen.
         $fallbackMessage = if ($engineError) { $engineError } else { "HTTP $statusCode" }
         $errorInfo = Get-GraphErrorInfo -Value $reference.Body -FallbackMessage $fallbackMessage
         $message = $errorInfo.Message
@@ -792,12 +792,41 @@ function Invoke-MgGraphRequest {
 
         $requestId = Get-GraphHeaderValue -Headers $reference.Headers -Name 'request-id'
 
+        if (-not $requestId) {
+            $requestId = Get-GraphHeaderValue -Headers $reference.Headers -Name 'x-ms-request-id'
+        }
+
+        if ($requestId -and $requestId -notmatch $script:SafeIdPattern) {
+            $requestId = ''
+        }
+
+        $clientRequestId = Get-GraphHeaderValue -Headers $reference.Headers -Name 'client-request-id'
+
+        if (-not $clientRequestId) {
+            $clientRequestId = Get-GraphHeaderValue -Headers $reference.Headers -Name 'x-ms-client-request-id'
+        }
+
+        if ($clientRequestId -and $clientRequestId -notmatch $script:SafeIdPattern) {
+            $clientRequestId = ''
+        }
+
         if ($requestId) {
             $message += " (request-id: $requestId)"
         }
 
         $record = New-GraphHttpErrorRecord -StatusCode $statusCode -Code $errorInfo.Code -Message $message
         $record.Exception.Data['GraphStatusCode'] = $statusCode
+
+        if ($requestId) {
+            $record.Exception.Data['GraphRequestId'] = $requestId
+            $record.Exception.Data['request-id'] = $requestId
+        }
+
+        if ($clientRequestId) {
+            $record.Exception.Data['GraphClientRequestId'] = $clientRequestId
+            $record.Exception.Data['ClientRequestId'] = $clientRequestId
+        }
+
         $errorText = Get-GraphErrorText -ErrorRecord $record
 
         $throttled = $statusCode -eq 429

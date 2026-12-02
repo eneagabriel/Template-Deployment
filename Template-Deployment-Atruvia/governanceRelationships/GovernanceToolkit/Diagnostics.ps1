@@ -53,6 +53,13 @@ $script:MasterRequiredScopes = @(
     'TenantGovernance-Request.ReadWrite.All'
     'TenantGovernance-PolicyTemplate.Read.All'
 ) + $script:PimRequiredScopes
+$script:TemplateMasterRequiredScopes = @(
+    'TenantGovernance-PolicyTemplate.Read.All'
+) + $script:PimRequiredScopes
+$script:RelationshipReadMasterRequiredScopes = @(
+    'TenantGovernance-Relationship.Read.All'
+    'TenantGovernance-PolicyTemplate.Read.All'
+) + $script:PimRequiredScopes
 $script:MemberRequiredScopes = @(
     'TenantGovernance-Invitation.ReadWrite.All'
     'TenantGovernance-Request.ReadWrite.All'
@@ -349,7 +356,7 @@ function Get-GovernanceDiagnosticCorrelation {
     Der original abgefangene ErrorRecord.
 
     .OUTPUTS
-    PSCustomObject mit CorrelationId und RequestId; fehlende Werte sind $null.
+    PSCustomObject mit CorrelationId, ClientRequestId und RequestId; fehlende Werte sind $null.
 
     .NOTES
     Die Funktion maskiert gelesene Werte zusätzlich über Protect-SensitiveText, behandelt IDs aber nie als Beleg für Tokens.
@@ -360,21 +367,35 @@ function Get-GovernanceDiagnosticCorrelation {
     )
 
     $correlationId = $null
+    $clientRequestId = $null
     $requestId = $null
 
     # Strukturierte IDs aus Exception.Data auslesen, soweit Invoke-Graph oder der Engine-Fehler sie dort hinterlegt hat.
     $data = $ErrorRecord.Exception.Data
 
     if ($null -ne $data) {
-        foreach ($key in @('CorrelationId', 'correlation-id', 'ClientRequestId', 'request-id')) {
+        foreach ($key in @(
+                'CorrelationId'
+                'correlation-id'
+                'GraphCorrelationId'
+                'ClientRequestId'
+                'client-request-id'
+                'GraphClientRequestId'
+                'RequestId'
+                'request-id'
+                'GraphRequestId'
+            )) {
             if ($data.Contains($key)) {
                 $value = [string] $data[$key]
 
                 if (-not [string]::IsNullOrWhiteSpace($value)) {
-                    if ($key -eq 'request-id') {
+                    if ($key -in @('RequestId', 'request-id', 'GraphRequestId')) {
                         $requestId = $value
                     }
-                    else {
+                    elseif ($key -in @('ClientRequestId', 'client-request-id', 'GraphClientRequestId')) {
+                        $clientRequestId = $value
+                    }
+                    elseif ($null -eq $correlationId) {
                         $correlationId = $value
                     }
                 }
@@ -394,11 +415,18 @@ function Get-GovernanceDiagnosticCorrelation {
         $errorObject = Get-SafeProperty -InputObject $detailObject -Name 'error'
         $innerError = Get-SafeProperty -InputObject $errorObject -Name 'innerError'
 
+        if ($null -eq $clientRequestId) {
+            $candidate = [string] (
+                Get-SafeProperty -InputObject $innerError -Name 'client-request-id'
+            )
+            if (-not [string]::IsNullOrWhiteSpace($candidate)) {
+                $clientRequestId = $candidate
+            }
+        }
+
         if ($null -eq $correlationId) {
             $candidate = [string] (
-                Get-SafeProperty -InputObject $innerError -Name 'client-request-id' -Default (
-                    Get-SafeProperty -InputObject $innerError -Name 'correlation-id'
-                )
+                Get-SafeProperty -InputObject $innerError -Name 'correlation-id'
             )
             if (-not [string]::IsNullOrWhiteSpace($candidate)) {
                 $correlationId = $candidate
@@ -419,8 +447,9 @@ function Get-GovernanceDiagnosticCorrelation {
     $searchText = Protect-SensitiveText -Value (
         (Get-GraphErrorText -ErrorRecord $ErrorRecord) + ' ' + $detailText
     )
-    $requestMatch = [regex]::Match($searchText, '(?i)request-id\s*[:=]\s*([^\s,;)\]]+)')
-    $correlationMatch = [regex]::Match($searchText, '(?i)(?:correlation-id|client-request-id)\s*[:=]\s*([^\s,;)\]]+)')
+    $requestMatch = [regex]::Match($searchText, '(?i)(?<!client-)request-id\s*[:=]\s*([^\s,;)\]]+)')
+    $clientRequestMatch = [regex]::Match($searchText, '(?i)client-request-id\s*[:=]\s*([^\s,;)\]]+)')
+    $correlationMatch = [regex]::Match($searchText, '(?i)correlation-id\s*[:=]\s*([^\s,;)\]]+)')
 
     if ($null -eq $requestId -and $requestMatch.Success) {
         $requestId = $requestMatch.Groups[1].Value.TrimEnd('.')
@@ -430,9 +459,20 @@ function Get-GovernanceDiagnosticCorrelation {
         $correlationId = $correlationMatch.Groups[1].Value.TrimEnd('.')
     }
 
+    if ($null -eq $clientRequestId -and $clientRequestMatch.Success) {
+        $clientRequestId = $clientRequestMatch.Groups[1].Value.TrimEnd('.')
+    }
+
+    # Die bisherige Diagnose stellte ClientRequestId als Korrelationsersatz bereit. Diese Abwärtskompatibilität bleibt
+    # erhalten, während ClientRequestId nun zusätzlich in einem eigenständigen Feld verfügbar ist.
+    if ($null -eq $correlationId -and $null -ne $clientRequestId) {
+        $correlationId = $clientRequestId
+    }
+
     return [pscustomobject]@{
-        CorrelationId = if ($null -eq $correlationId) { $null } else { Protect-SensitiveText -Value $correlationId }
-        RequestId     = if ($null -eq $requestId) { $null } else { Protect-SensitiveText -Value $requestId }
+        CorrelationId   = if ($null -eq $correlationId) { $null } else { Protect-SensitiveText -Value $correlationId }
+        ClientRequestId = if ($null -eq $clientRequestId) { $null } else { Protect-SensitiveText -Value $clientRequestId }
+        RequestId       = if ($null -eq $requestId) { $null } else { Protect-SensitiveText -Value $requestId }
     }
 }
 
@@ -463,7 +503,7 @@ function New-GovernanceDiagnosticRecord {
     .OUTPUTS
     PSCustomObject mit ErrorRecord, Exception, ConciseMessage, Vorgangs-/Tenant-Kontext, HTTP- und Graph-Fehlerdaten,
     Governance-Request-, Template- und sicheren Tokenmetadaten, Fehlerstelle, ScriptStackTrace, Korrelations-ID,
-    Request-ID und ExceptionText.
+    Client-Request-ID, Request-ID und ExceptionText.
 
     .NOTES
     Tokens und andere Geheimnisse bleiben im originalen ErrorRecord erhalten, werden aber vor jeder Detailausgabe durch
@@ -524,6 +564,7 @@ function New-GovernanceDiagnosticRecord {
         ErrorPosition = $position
         ScriptStackTrace = $diagnosticStackTrace
         CorrelationId = $correlation.CorrelationId
+        ClientRequestId = $correlation.ClientRequestId
         RequestId     = $correlation.RequestId
         HttpStatusCode = Get-GraphStatusCode -ErrorRecord $ErrorRecord
         GraphErrorCode = Protect-SensitiveText -Value ([string] $graphError.Code)

@@ -1061,7 +1061,16 @@ namespace GovernanceHandshakeTests {
             $configuration[$key] = @(
                 foreach ($member in @($Group[$key])) {
                     if ($member -is [hashtable]) {
-                        [ordered]@{ tenantPrimaryDomain = [string] $member.Domain; tenantId = [string] $member.Id }
+                        $entry = [ordered]@{
+                            tenantPrimaryDomain = [string] $member.Domain
+                            tenantId            = [string] $member.Id
+                        }
+
+                        if ($member.ContainsKey('Name')) {
+                            $entry.memberName = [string] $member.Name
+                        }
+
+                        $entry
                     }
                     else {
                         [ordered]@{ tenantPrimaryDomain = [string] $member; tenantId = '' }
@@ -2985,6 +2994,11 @@ Describe 'Connect-GovernanceTenant' {
         Connect-GovernanceTenant -Session $script:Session
         $script:Session.RoleName = $script:TgaName
         $script:Session.RoleEndUtc = [datetime]::UtcNow.AddHours(1)
+        $script:Session.RoleActivationId = 'activation-context'
+        $script:Session.RoleActivationStatus = 'Provisioned'
+        $script:Session.RoleActivationRoleDefinitionId = $script:TgaId
+        $script:Session.RoleActivationStartUtc = [DateTime]::UtcNow.AddMinutes(-5)
+        $script:Session.RoleActivationEndUtc = $script:Session.RoleEndUtc
         Save-GovernanceAuthenticationContext -Session $script:Session
 
         $sameTenant = New-TestSession -Kind Member
@@ -2998,11 +3012,17 @@ Describe 'Connect-GovernanceTenant' {
         $sameTenant.ExpectedAccount | Should -BeExactly 'admin@member.example.com'
         $sameTenant.RoleName | Should -BeExactly ''
         $sameTenant.RoleEndUtc | Should -BeNullOrEmpty
+        $sameTenant.RoleActivationId | Should -BeExactly 'activation-context'
+        $sameTenant.RoleActivationStatus | Should -BeExactly 'Provisioned'
+        $sameTenant.RoleActivationRoleDefinitionId | Should -BeExactly $script:TgaId
+        $sameTenant.RoleActivationEndUtc | Should -BeExactly $script:Session.RoleEndUtc
         $otherTenant.SessionKey | Should -BeExactly "Member::$otherTenantId"
         $otherTenant.AuthenticationContextState | Should -BeExactly 'New'
         $otherTenant.LoginHint | Should -BeExactly ''
         $otherTenant.AuthenticationHintSupplied | Should -BeFalse
         $otherTenant.ForceAccountSelection | Should -BeTrue
+        $otherTenant.RoleActivationId | Should -BeNullOrEmpty
+        $otherTenant.RoleActivationStatus | Should -BeNullOrEmpty
         $masterTenant = New-GovernanceSession -Kind Master -Engine (New-FakeEngine) -TenantFqdn 'master.example.com' -TenantId $script:MasterId -RequiredScopes $script:MasterRequiredScopes
         $masterTenant.SessionKey | Should -BeExactly "Master::$script:MasterId"
         $masterTenant.LoginHint | Should -BeExactly ''
@@ -3011,6 +3031,8 @@ Describe 'Connect-GovernanceTenant' {
         $stored.Account | Should -BeExactly 'admin@member.example.com'
         $stored.RoleName | Should -BeExactly $script:TgaName
         $stored.RoleEndUtc | Should -BeExactly $script:Session.RoleEndUtc
+        $stored.RoleActivationId | Should -BeExactly 'activation-context'
+        $stored.RoleActivationStatus | Should -BeExactly 'Provisioned'
         @($stored.PSObject.Properties.Name | Where-Object {
                 $_ -match 'AccessToken|RefreshToken|Authorization'
             }).Count | Should -Be 0
@@ -3620,7 +3642,10 @@ Describe 'Invoke-Graph' {
 
         It 'raises an error record with status, code, message and request ID' {
             $script:Responses = @(
-                New-TestResult -StatusCode 403 -Headers @{ 'request-id' = 'abc-123' } -Body (
+                New-TestResult -StatusCode 403 -Headers @{
+                    'request-id'        = 'abc-123'
+                    'client-request-id' = 'client-456'
+                } -Body (
                     [pscustomobject]@{ error = [pscustomobject]@{ code = 'Authorization_RequestDenied'; message = 'Insufficient privileges' } }
                 )
             )
@@ -3639,6 +3664,36 @@ Describe 'Invoke-Graph' {
             $info = Get-GraphErrorInfo -Value $record
             $info.Code | Should -Be 'Authorization_RequestDenied'
             $info.Message | Should -Be 'Insufficient privileges (request-id: abc-123)'
+            $record.Exception.Data['GraphRequestId'] | Should -BeExactly 'abc-123'
+            $record.Exception.Data['GraphClientRequestId'] | Should -BeExactly 'client-456'
+            $correlation = Get-GovernanceDiagnosticCorrelation -ErrorRecord $record
+            $correlation.RequestId | Should -BeExactly 'abc-123'
+            $correlation.ClientRequestId | Should -BeExactly 'client-456'
+        }
+
+        It 'does not retain malformed or secret-like diagnostic headers' {
+            $script:Responses = @(
+                New-TestResult -StatusCode 500 -Headers @{
+                    'request-id'        = 'eyJheader.payload.signature'
+                    'client-request-id' = 'Bearer sensitive-value'
+                } -Body (
+                    [pscustomobject]@{ error = [pscustomobject]@{ code = 'InternalError'; message = 'Server error' } }
+                )
+            )
+            $record = $null
+
+            try {
+                Use-GovernanceSession -Session $script:Session -ScriptBlock {
+                    Invoke-Graph -Method GET -Uri 'https://graph.microsoft.com/v1.0/x'
+                }
+            }
+            catch {
+                $record = $_
+            }
+
+            $record.Exception.Data.Contains('GraphRequestId') | Should -BeFalse
+            $record.Exception.Data.Contains('GraphClientRequestId') | Should -BeFalse
+            (Get-GraphErrorText -ErrorRecord $record) | Should -Not -Match 'sensitive-value|eyJheader'
         }
 
         It 'keeps PIM policy errors readable for the PIM helpers' {
@@ -5977,6 +6032,38 @@ Describe 'Test-GovernanceAccess' {
         $script:Requested | Should -Be @($script:SettingsEndpoint)
     }
 
+    It 'uses the policy template endpoint for TemplateManagement in the Master' {
+        $script:Session = New-TestSession -Kind Master
+        $script:Session.Claims = New-TestClaims -TenantId $script:MasterId -Scopes @(
+            'TenantGovernance-PolicyTemplate.Read.All'
+        ) -Wids @($script:TgaId)
+
+        $result = Use-GovernanceSession -Session $script:Session -ScriptBlock {
+            Test-GovernanceAccess -Session $script:Session -Capability TemplateManagement
+        }
+
+        $result.Success | Should -BeTrue
+        $result.RequiredScope | Should -BeExactly 'TenantGovernance-PolicyTemplate.Read.All'
+        $script:Requested | Should -Be @($script:PolicyTemplatesEndpoint)
+        $script:Requested | Should -Not -Match '/settings'
+    }
+
+    It 'uses the relationship endpoint for RelationshipRead in the Master' {
+        $script:Session = New-TestSession -Kind Master
+        $script:Session.Claims = New-TestClaims -TenantId $script:MasterId -Scopes @(
+            'TenantGovernance-Relationship.Read.All'
+        ) -Wids @($script:TgaId)
+
+        $result = Use-GovernanceSession -Session $script:Session -ScriptBlock {
+            Test-GovernanceAccess -Session $script:Session -Capability RelationshipRead
+        }
+
+        $result.Success | Should -BeTrue
+        $result.RequiredScope | Should -BeExactly 'TenantGovernance-Relationship.Read.All'
+        $script:Requested | Should -Be @($script:RelationshipsEndpoint)
+        $script:Requested | Should -Not -Match '/settings'
+    }
+
     It 'reads the invitations of the own tenant for a Member with one call' {
         $script:Session = New-TestSession -Kind Member
 
@@ -6244,6 +6331,346 @@ Describe 'Update-GovernanceSessionToken' {
         $failure | Should -Match 'nicht abgeschlossen.*authentication_canceled'
         $failure | Should -Not -Match ([regex]::Escape($script:Jwt))
         $engine.Stored.Count | Should -Be 0
+    }
+
+    It 'continues immediately when the first post-activation token already contains wids' {
+        $engine = New-FakeEngine
+        $session = New-ConnectedSession -Kind Member -Engine $engine
+        $session.RoleActivationId = 'activation-01'
+        $session.RoleActivationStatus = 'Provisioned'
+        $session.RoleActivationRoleDefinitionId = $script:TgaId
+        $session.RoleActivationStartUtc = [DateTime]::UtcNow.AddMinutes(-2)
+        $session.RoleActivationEndUtc = [DateTime]::UtcNow.AddHours(2)
+        Mock Request-EngineToken {
+            [pscustomobject]@{
+                Entry  = [pscustomobject]@{ TenantId = $script:MemberId; Token = 'safe-test-token-1' }
+                Claims = New-TestClaims -TenantId $script:MemberId -Account $session.Account -Scopes $session.RequiredScopes -Wids @($script:TgaId)
+            }
+        }
+        Mock Read-GovernanceRolePropagationDecision { throw 'No retry prompt expected' }
+
+        $result = Update-GovernanceSessionToken -Session $session -RoleEntry $script:RoleEntry -HostUi ([pscustomobject]@{})
+
+        $result.RolePropagationAttempts | Should -Be 1
+        $engine.Stored.Count | Should -Be 1
+        Should -Invoke Request-EngineToken -Times 1 -Exactly
+        Should -Invoke Read-GovernanceRolePropagationDecision -Times 0 -Exactly
+    }
+
+    It 'reissues the token with the same account and tenant when wids appears on the second attempt' {
+        $engine = New-FakeEngine
+        $session = New-ConnectedSession -Kind Member -Engine $engine
+        $session.RoleActivationId = 'activation-02'
+        $session.RoleActivationStatus = 'Provisioned'
+        $session.RoleActivationRoleDefinitionId = $script:TgaId
+        $session.RoleActivationStartUtc = [DateTime]::UtcNow.AddMinutes(-2)
+        $session.RoleActivationEndUtc = [DateTime]::UtcNow.AddHours(2)
+        $script:PropagationTokens = [System.Collections.Generic.Queue[object]]::new()
+        $script:PropagationTokens.Enqueue(
+            [pscustomobject]@{
+                Entry  = [pscustomobject]@{ TenantId = $script:MemberId; Token = 'safe-test-token-1' }
+                Claims = New-TestClaims -TenantId $script:MemberId -Account $session.Account -Scopes $session.RequiredScopes -Wids @($script:GaId)
+            }
+        )
+        $script:PropagationTokens.Enqueue(
+            [pscustomobject]@{
+                Entry  = [pscustomobject]@{ TenantId = $script:MemberId; Token = 'safe-test-token-2' }
+                Claims = New-TestClaims -TenantId $script:MemberId -Account $session.Account -Scopes $session.RequiredScopes -Wids @($script:TgaId)
+            }
+        )
+        Mock Request-EngineToken {
+            $script:PropagationTokens.Dequeue()
+        }
+        Mock Read-GovernanceRolePropagationDecision { 'Retry' }
+        Mock Start-Sleep {}
+
+        $result = Update-GovernanceSessionToken -Session $session -RoleEntry $script:RoleEntry -HostUi ([pscustomobject]@{})
+
+        $result.RolePropagationAttempts | Should -Be 2
+        $session.SignInCount | Should -Be 3
+        $session.Claims.Wids | Should -Contain $script:TgaId
+        $engine.Stored.Count | Should -Be 1
+        Should -Invoke Request-EngineToken -Times 2 -Exactly -ParameterFilter {
+            $TenantId -eq $script:MemberId -and $LoginHint -eq $session.Account
+        }
+        Should -Invoke Read-GovernanceRolePropagationDecision -Times 1 -Exactly
+        Should -Invoke Start-Sleep -Times 0 -Exactly
+    }
+
+    It 'succeeds when wids appears on the third and final post-activation token' {
+        $engine = New-FakeEngine
+        $session = New-ConnectedSession -Kind Member -Engine $engine
+        $session.RoleActivationId = 'activation-03'
+        $session.RoleActivationStatus = 'Provisioned'
+        $session.RoleActivationRoleDefinitionId = $script:TgaId
+        $session.RoleActivationStartUtc = [DateTime]::UtcNow.AddMinutes(-2)
+        $session.RoleActivationEndUtc = [DateTime]::UtcNow.AddHours(2)
+        $script:PropagationAttempt = 0
+        Mock Request-EngineToken {
+            $script:PropagationAttempt++
+            $wids = if ($script:PropagationAttempt -lt 3) { @($script:GaId) } else { @($script:TgaId) }
+            [pscustomobject]@{
+                Entry  = [pscustomobject]@{ TenantId = $script:MemberId; Token = "safe-test-token-$script:PropagationAttempt" }
+                Claims = New-TestClaims -TenantId $script:MemberId -Account $session.Account -Scopes $session.RequiredScopes -Wids $wids
+            }
+        }
+        Mock Read-GovernanceRolePropagationDecision { 'Retry' }
+        Mock Start-Sleep {}
+
+        $result = Update-GovernanceSessionToken -Session $session -RoleEntry $script:RoleEntry -HostUi ([pscustomobject]@{})
+
+        $result.RolePropagationAttempts | Should -Be 3
+        $result.MaximumRolePropagationAttempts | Should -Be 3
+        Should -Invoke Request-EngineToken -Times 3 -Exactly
+        Should -Invoke Read-GovernanceRolePropagationDecision -Times 2 -Exactly
+        $engine.Stored.Count | Should -Be 1
+    }
+
+    It 'waits ten seconds for W and retries without a delay for R' {
+        $session = New-ConnectedSession -Kind Member -Engine (New-FakeEngine)
+        $session.RoleActivationId = 'activation-04'
+        $session.RoleActivationStatus = 'Provisioned'
+        $session.RoleActivationRoleDefinitionId = $script:TgaId
+        $session.RoleActivationStartUtc = [DateTime]::UtcNow.AddMinutes(-2)
+        $session.RoleActivationEndUtc = [DateTime]::UtcNow.AddHours(2)
+        $script:PropagationAttempt = 0
+        Mock Request-EngineToken {
+            $script:PropagationAttempt++
+            $wids = if ($script:PropagationAttempt -eq 1) { @($script:GaId) } else { @($script:TgaId) }
+            [pscustomobject]@{
+                Entry  = [pscustomobject]@{ TenantId = $script:MemberId; Token = "safe-test-token-$script:PropagationAttempt" }
+                Claims = New-TestClaims -TenantId $script:MemberId -Account $session.Account -Scopes $session.RequiredScopes -Wids $wids
+            }
+        }
+        Mock Read-GovernanceRolePropagationDecision { 'Wait' }
+        Mock Start-Sleep {}
+
+        $null = Update-GovernanceSessionToken -Session $session -RoleEntry $script:RoleEntry -HostUi ([pscustomobject]@{})
+
+        Should -Invoke Start-Sleep -Times 1 -Exactly -ParameterFilter { $Seconds -eq 10 }
+    }
+
+    It 'rejects an account change that occurs on the second propagation attempt' {
+        $engine = New-FakeEngine
+        $session = New-ConnectedSession -Kind Member -Engine $engine
+        $session.RoleActivationId = 'activation-account-retry'
+        $session.RoleActivationStatus = 'Provisioned'
+        $session.RoleActivationRoleDefinitionId = $script:TgaId
+        $session.RoleActivationStartUtc = [DateTime]::UtcNow.AddMinutes(-2)
+        $session.RoleActivationEndUtc = [DateTime]::UtcNow.AddHours(2)
+        $script:PropagationTokens = [System.Collections.Generic.Queue[object]]::new()
+        $script:PropagationTokens.Enqueue(
+            [pscustomobject]@{
+                Entry  = [pscustomobject]@{ TenantId = $script:MemberId; Token = 'safe-test-token-1' }
+                Claims = New-TestClaims -TenantId $script:MemberId -Account $session.Account -Scopes $session.RequiredScopes -Wids @($script:GaId)
+            }
+        )
+        $script:PropagationTokens.Enqueue(
+            [pscustomobject]@{
+                Entry  = [pscustomobject]@{ TenantId = $script:MemberId; Token = 'safe-test-token-2' }
+                Claims = New-TestClaims -TenantId $script:MemberId -Account 'other@member.example.com' -Scopes $session.RequiredScopes -Wids @($script:TgaId)
+            }
+        )
+        Mock Request-EngineToken { $script:PropagationTokens.Dequeue() }
+        Mock Read-GovernanceRolePropagationDecision { 'Retry' }
+
+        {
+            Update-GovernanceSessionToken -Session $session -RoleEntry $script:RoleEntry -HostUi ([pscustomobject]@{})
+        } | Should -Throw -ExpectedMessage "*dasselbe Konto 'admin@member.example.com'*"
+
+        Should -Invoke Request-EngineToken -Times 2 -Exactly
+        Should -Invoke Read-GovernanceRolePropagationDecision -Times 1 -Exactly
+        $engine.Stored.Count | Should -Be 0
+    }
+
+    It 'rejects a tenant change that occurs on the second propagation attempt' {
+        $engine = New-FakeEngine
+        $session = New-ConnectedSession -Kind Member -Engine $engine
+        $session.RoleActivationId = 'activation-tenant-retry'
+        $session.RoleActivationStatus = 'Provisioned'
+        $session.RoleActivationRoleDefinitionId = $script:TgaId
+        $session.RoleActivationStartUtc = [DateTime]::UtcNow.AddMinutes(-2)
+        $session.RoleActivationEndUtc = [DateTime]::UtcNow.AddHours(2)
+        $script:PropagationTokens = [System.Collections.Generic.Queue[object]]::new()
+        $script:PropagationTokens.Enqueue(
+            [pscustomobject]@{
+                Entry  = [pscustomobject]@{ TenantId = $script:MemberId; Token = 'safe-test-token-1' }
+                Claims = New-TestClaims -TenantId $script:MemberId -Account $session.Account -Scopes $session.RequiredScopes -Wids @($script:GaId)
+            }
+        )
+        $script:PropagationTokens.Enqueue(
+            [pscustomobject]@{
+                Entry  = [pscustomobject]@{ TenantId = '00000000-0000-0000-0000-0000000000c3'; Token = 'safe-test-token-2' }
+                Claims = New-TestClaims -TenantId '00000000-0000-0000-0000-0000000000c3' -Account $session.Account -Scopes $session.RequiredScopes -Wids @($script:TgaId)
+            }
+        )
+        Mock Request-EngineToken { $script:PropagationTokens.Dequeue() }
+        Mock Read-GovernanceRolePropagationDecision { 'Retry' }
+
+        {
+            Update-GovernanceSessionToken -Session $session -RoleEntry $script:RoleEntry -HostUi ([pscustomobject]@{})
+        } | Should -Throw -ExpectedMessage "*erwartet wird member.example.com*"
+
+        Should -Invoke Request-EngineToken -Times 2 -Exactly
+        Should -Invoke Read-GovernanceRolePropagationDecision -Times 1 -Exactly
+        $engine.Stored.Count | Should -Be 0
+    }
+
+    It 'aborts only the current propagation flow with a structured nontechnical pending reason' {
+        $session = New-ConnectedSession -Kind Member -Engine (New-FakeEngine)
+        $session.RoleActivationId = 'activation-05'
+        $session.RoleActivationStatus = 'Provisioned'
+        $session.RoleActivationRoleDefinitionId = $script:TgaId
+        $session.RoleActivationStartUtc = [DateTime]::UtcNow.AddMinutes(-2)
+        $session.RoleActivationEndUtc = [DateTime]::UtcNow.AddHours(2)
+        Mock Request-EngineToken {
+            [pscustomobject]@{
+                Entry  = [pscustomobject]@{ TenantId = $script:MemberId; Token = 'safe-test-token' }
+                Claims = New-TestClaims -TenantId $script:MemberId -Account $session.Account -Scopes $session.RequiredScopes -Wids @($script:GaId)
+            }
+        }
+        Mock Read-GovernanceRolePropagationDecision { 'Abort' }
+        $caught = $null
+
+        try {
+            Update-GovernanceSessionToken -Session $session -RoleEntry $script:RoleEntry -HostUi ([pscustomobject]@{})
+        }
+        catch {
+            $caught = $_
+        }
+
+        $caught | Should -Not -BeNullOrEmpty
+        [bool] $caught.Exception.Data['GovernanceRolePropagationPending'] | Should -BeTrue
+        [string] $caught.Exception.Data['GovernanceReason'] | Should -BeExactly 'RolePropagationPending'
+        Should -Invoke Request-EngineToken -Times 1 -Exactly
+        $session.Engine.Stored.Count | Should -Be 0
+    }
+
+    It 'fails after all three post-activation tokens omit wids and preserves safe diagnostics without token contents' {
+        $engine = New-FakeEngine
+        $session = New-ConnectedSession -Kind Member -Engine $engine
+        $session.RoleActivationId = 'activation-06'
+        $session.RoleActivationStatus = 'Provisioned'
+        $session.RoleActivationRoleDefinitionId = $script:TgaId
+        $session.RoleActivationStartUtc = [DateTime]::UtcNow.AddMinutes(-2)
+        $session.RoleActivationEndUtc = [DateTime]::UtcNow.AddHours(2)
+        $script:PropagationSecret = 'top-secret-access-token'
+        Mock Request-EngineToken {
+            [pscustomobject]@{
+                Entry  = [pscustomobject]@{ TenantId = $script:MemberId; Token = $script:PropagationSecret }
+                Claims = New-TestClaims -TenantId $script:MemberId -Account $session.Account -Scopes $session.RequiredScopes -Wids @($script:GaId)
+            }
+        }
+        Mock Read-GovernanceRolePropagationDecision { 'Retry' }
+        $caught = $null
+
+        try {
+            Update-GovernanceSessionToken -Session $session -RoleEntry $script:RoleEntry -HostUi ([pscustomobject]@{})
+        }
+        catch {
+            $caught = $_
+        }
+
+        $caught | Should -Not -BeNullOrEmpty
+        [bool] $caught.Exception.Data['GovernanceRolePropagationPending'] | Should -BeFalse
+        $metadata = $caught.Exception.Data['GovernanceTokenMetadata']
+        $metadata.RefreshAttempt | Should -Be 3
+        $metadata.MaximumRefreshAttempts | Should -Be 3
+        $metadata.PimActivationId | Should -BeExactly 'activation-06'
+        $metadata.PimActivationStatus | Should -BeExactly 'Provisioned'
+        $metadata.ExpectedRoleWidsPresent | Should -BeFalse
+        $metadata.TenantId | Should -BeExactly $script:MemberId
+        $metadata.Account | Should -BeExactly $session.Account
+        $metadata.ObjectId | Should -BeExactly '00000000-0000-0000-0000-0000000000aa'
+        $metadata.IssuedAt | Should -Not -BeNullOrEmpty
+        $metadata.Expires | Should -Not -BeNullOrEmpty
+        ($metadata | ConvertTo-Json -Compress) | Should -Not -Match ([regex]::Escape($script:PropagationSecret))
+        Should -Invoke Request-EngineToken -Times 3 -Exactly
+        $engine.Stored.Count | Should -Be 0
+    }
+
+    It 'fails without a prompt or another token in a non-interactive direct run after the first missing wids' {
+        $session = New-ConnectedSession -Kind Member -Engine (New-FakeEngine)
+        $session.RoleActivationId = 'activation-07'
+        $session.RoleActivationStatus = 'Provisioned'
+        $session.RoleActivationRoleDefinitionId = $script:TgaId
+        $session.RoleActivationStartUtc = [DateTime]::UtcNow.AddMinutes(-2)
+        $session.RoleActivationEndUtc = [DateTime]::UtcNow.AddHours(2)
+        Mock Test-InteractiveHost { $false }
+        Mock Request-EngineToken {
+            [pscustomobject]@{
+                Entry  = [pscustomobject]@{ TenantId = $script:MemberId; Token = 'safe-test-token' }
+                Claims = New-TestClaims -TenantId $script:MemberId -Account $session.Account -Scopes $session.RequiredScopes -Wids @($script:GaId)
+            }
+        }
+        Mock Read-GovernanceRolePropagationDecision { throw 'Non-interactive execution must not prompt' }
+        $caught = $null
+
+        try {
+            Update-GovernanceSessionToken -Session $session -RoleEntry $script:RoleEntry
+        }
+        catch {
+            $caught = $_
+        }
+
+        [bool] $caught.Exception.Data['GovernanceRolePropagationPending'] | Should -BeFalse
+        $caught.Exception.Message | Should -Match 'fehl.*zweiten Anmeldung.*wids'
+        Should -Invoke Request-EngineToken -Times 1 -Exactly
+        Should -Invoke Read-GovernanceRolePropagationDecision -Times 0 -Exactly
+    }
+
+    It 'rejects <Case> before any propagation prompt' -ForEach @(
+        @{ Case = 'wrong tenant'; NewTenantId = '00000000-0000-0000-0000-0000000000c3'; NewAccount = 'admin@member.example.com'; NewScopes = $null }
+        @{ Case = 'wrong account'; NewTenantId = $script:MemberId; NewAccount = 'other@member.example.com'; NewScopes = $null }
+        @{ Case = 'missing scopes'; NewTenantId = $script:MemberId; NewAccount = 'admin@member.example.com'; NewScopes = @('User.Read') }
+    ) {
+        $session = New-ConnectedSession -Kind Member -Engine (New-FakeEngine)
+        $session.RoleActivationId = 'activation-08'
+        $session.RoleActivationStatus = 'Provisioned'
+        $session.RoleActivationRoleDefinitionId = $script:TgaId
+        $session.RoleActivationStartUtc = [DateTime]::UtcNow.AddMinutes(-2)
+        $session.RoleActivationEndUtc = [DateTime]::UtcNow.AddHours(2)
+        $tokenScopes = if ($null -eq $NewScopes) { $session.RequiredScopes } else { $NewScopes }
+        Mock Request-EngineToken {
+            [pscustomobject]@{
+                Entry  = [pscustomobject]@{ TenantId = $script:MemberId; Token = 'safe-test-token' }
+                Claims = New-TestClaims -TenantId $NewTenantId -Account $NewAccount -Scopes $tokenScopes -Wids @($script:TgaId)
+            }
+        }
+        Mock Read-GovernanceRolePropagationDecision { throw 'Identity failures must not prompt' }
+
+        {
+            Update-GovernanceSessionToken -Session $session -RoleEntry $script:RoleEntry -HostUi ([pscustomobject]@{})
+        } | Should -Throw
+
+        Should -Invoke Request-EngineToken -Times 1 -Exactly
+        Should -Invoke Read-GovernanceRolePropagationDecision -Times 0 -Exactly
+    }
+
+    It 'does not retry when the PIM activation is <Case>' -ForEach @(
+        @{ Case = 'expired'; Status = 'Provisioned'; EndUtc = [DateTime]::UtcNow.AddMinutes(-1) }
+        @{ Case = 'not Provisioned'; Status = 'PendingApproval'; EndUtc = [DateTime]::UtcNow.AddHours(1) }
+    ) {
+        $session = New-ConnectedSession -Kind Member -Engine (New-FakeEngine)
+        $session.RoleActivationId = 'activation-ineligible'
+        $session.RoleActivationStatus = $Status
+        $session.RoleActivationRoleDefinitionId = $script:TgaId
+        $session.RoleActivationStartUtc = [DateTime]::UtcNow.AddMinutes(-2)
+        $session.RoleActivationEndUtc = $EndUtc
+        Mock Request-EngineToken {
+            [pscustomobject]@{
+                Entry  = [pscustomobject]@{ TenantId = $script:MemberId; Token = 'safe-test-token' }
+                Claims = New-TestClaims -TenantId $script:MemberId -Account $session.Account -Scopes $session.RequiredScopes -Wids @($script:GaId)
+            }
+        }
+        Mock Read-GovernanceRolePropagationDecision { throw 'Ineligible activation must not prompt' }
+
+        {
+            Update-GovernanceSessionToken -Session $session -RoleEntry $script:RoleEntry -HostUi ([pscustomobject]@{})
+        } | Should -Throw -ExpectedMessage "*'Tenant Governance Administrator' fehlt auch nach der zweiten Anmeldung*"
+
+        Should -Invoke Request-EngineToken -Times 1 -Exactly
+        Should -Invoke Read-GovernanceRolePropagationDecision -Times 0 -Exactly
     }
 }
 
@@ -6668,6 +7095,49 @@ Describe 'Initialize-GovernanceRole' {
             }
 
             Should -Invoke Write-Log -Times $expectedWarnings -Exactly -ParameterFilter { $Level -eq 'WARN' }
+        }
+
+        It 'stores Provisioned metadata and never repeats PIM activation while token wids propagates' {
+            Set-EligibleScenario -Role TGA
+            $flow = New-RoleFlow -Kind Member
+            $firstToken = New-SignInToken -TenantId $flow.TenantId -Account 'admin@member.example.com' -Scopes $flow.Session.RequiredScopes -Wids @($script:GaId)
+            $secondToken = New-SignInToken -TenantId $flow.TenantId -Account 'admin@member.example.com' -Scopes $flow.Session.RequiredScopes -Wids @($script:TgaId)
+            $tokenQueue = [System.Collections.Generic.Queue[string]]::new()
+            $tokenQueue.Enqueue($firstToken)
+            $tokenQueue.Enqueue($secondToken)
+            $acquireInteractive = {
+                param($TenantId, $Scopes, $ClientId, $RedirectUri, $LoginHint, $CancellationToken)
+
+                $entry = [pscustomobject]@{
+                    Token     = $tokenQueue.Dequeue()
+                    TenantId  = $TenantId
+                    ExpiresAt = [datetimeoffset]::UtcNow.AddHours(1)
+                }
+
+                return [System.Threading.Tasks.Task]::FromResult([object] $entry)
+            }.GetNewClosure()
+            $flow.Engine.Msal | Add-Member -MemberType ScriptMethod -Name AcquireInteractiveAsync -Force -Value $acquireInteractive
+            Mock Test-InteractiveHost { $true }
+            Mock Read-GovernanceRolePropagationDecision { 'Retry' }
+
+            Invoke-RoleFlow -Session $flow.Session
+
+            $activationPosts = @(
+                $script:Calls | Where-Object {
+                    $_.Method -eq 'POST' -and
+                    $_.Url -match 'roleAssignmentScheduleRequests' -and
+                    ([string] ($_.Body | ConvertFrom-Json).action) -eq 'selfActivate'
+                }
+            )
+            $activationPosts.Count | Should -Be 1
+            $flow.Session.SignInCount | Should -Be 3
+            $flow.Session.Claims.Wids | Should -Contain $script:TgaId
+            $flow.Session.RoleActivationStatus | Should -BeExactly 'Provisioned'
+            $flow.Session.RoleActivationId | Should -Not -BeNullOrEmpty
+            $flow.Session.RoleActivationRoleDefinitionId | Should -BeExactly $script:TgaId
+            $flow.Session.RoleActivationStartUtc | Should -Not -BeNullOrEmpty
+            $flow.Session.RoleActivationEndUtc | Should -Not -BeNullOrEmpty
+            Should -Invoke Read-GovernanceRolePropagationDecision -Times 1 -Exactly
         }
 
         # Die Graph-Engine darf bei PIM value einen einzelnen PSCustomObject statt object[] liefern. Vor dem
@@ -9836,6 +10306,29 @@ Describe 'Configuration file' {
         { Get-GovernedTenantList @parameters -GovernedTenantFqdn 'x.example.com' } |
             Should -Throw -ExpectedMessage "*Der Member 'x.example.com' steht nicht in der Konfiguration*"
     }
+
+    It 'builds ordered configured-Member metadata with names, FQDNs, groups and prefixes' {
+        $path = New-TestConfiguration -Group @{
+            tenantGroupBank = @(
+                @{ Domain = 'bank.example.com'; Id = 'id-1'; Name = 'Member002' }
+                @{ Domain = 'fallback.example.com'; Id = 'id-2' }
+            )
+            tenantGroupInhouse = @(
+                @{ Domain = 'atr.example.com'; Id = 'id-3'; Name = 'Member001' }
+            )
+        }
+
+        $members = @(
+            Get-GovernanceConfiguredMemberMetadata `
+                -ConfigurationPath $path `
+                -GoverningTenantFqdn 'master.example.com'
+        )
+
+        $members.MemberTenantFqdn | Should -Be @('bank.example.com', 'fallback.example.com', 'atr.example.com')
+        $members.MemberName | Should -Be @('Member002', 'fallback.example.com', 'Member001')
+        $members.Prefix | Should -Be @('Bnk', 'Bnk', 'Atr')
+        $members.Order | Should -Be @(1, 2, 3)
+    }
 }
 
 Describe 'Get-ManagedTemplate' {
@@ -10026,6 +10519,32 @@ Describe 'Get-ManagedTemplate' {
         $script:Statistic.OtherGroup | Should -Be 1
     }
 
+    It 'reads and classifies every managed prefix with one paginated inventory retrieval' {
+        $next = $script:PolicyTemplatesEndpoint + '?$skiptoken=2'
+        $script:Pages[$script:PolicyTemplatesEndpoint] = [pscustomobject]@{
+            value             = @(
+                (New-RawTemplate -Name 'Bnk-Tier1-01')
+                (New-RawTemplate -Name 'Atr-Tier2-02')
+            )
+            '@odata.nextLink' = $next
+        }
+        $script:Pages[$next] = [pscustomobject]@{
+            value = @(
+                (New-RawTemplate -Name 'Rss-Tier0-01')
+                (New-RawTemplate -Name 'default' -Id 'default')
+            )
+        }
+
+        $found = @(
+            Use-GovernanceSession -Session $script:MasterSession -ScriptBlock {
+                Get-MasterGovernanceTemplate -GoverningTenantFqdn 'master.example.com'
+            }
+        )
+
+        $found.DisplayName | Should -Be @('Bnk-Tier1-01', 'Atr-Tier2-02', 'Rss-Tier0-01')
+        $script:GraphCalls.Uri | Should -Be @($script:PolicyTemplatesEndpoint, $next)
+    }
+
     It 'counts the role assignments and the applications, also for empty and missing lists' {
         Set-TemplateList -Template @(
             New-RawTemplate -Name 'Bnk-Tier0-01' -Roles 3 -Applications 2
@@ -10039,29 +10558,84 @@ Describe 'Get-ManagedTemplate' {
 
         $found.RoleCount | Should -Be @(3, 0, 0, 0, 1)
         $found.ApplicationCount | Should -Be @(2, 0, 0, 0, 1)
+        $found[2].RoleAssignmentsAvailable | Should -BeFalse
+        $found[2].RoleAssignmentsState | Should -BeExactly 'Unavailable'
+        $found[2].RoleAssignmentsIssue | Should -Match 'nicht geliefert'
+        $found[3].ApplicationAssignmentsAvailable | Should -BeFalse
+        $found[3].ApplicationAssignmentsState | Should -BeExactly 'Unavailable'
     }
 
-    It 'preserves the template summary and both nested Graph assignment collections' {
-        Set-TemplateList -Template @(New-RawTemplate -Name 'Bnk-Tier1-02' -Id 'template-1' -Version '4' -Roles 2 -Applications 1)
+    It 'preserves the template summary, complete metadata and both nested Graph assignment collections' {
+        $rawTemplate = New-RawTemplate -Name 'Bnk-Tier1-02' -Id 'template-1' -Version '4' -Roles 2 -Applications 1
+        $rawTemplate.description = 'Verwaltetes Banktemplate'
+        $rawTemplate | Add-Member -MemberType NoteProperty -Name 'futureGraphField' -Value 'preserved'
+        Set-TemplateList -Template @($rawTemplate)
 
         $found = Read-Template
 
         $found[0].PSObject.Properties.Name | Should -Be @(
             'Id'
             'DisplayName'
+            'Description'
             'Version'
             'Tier'
             'Part'
             'RoleCount'
             'ApplicationCount'
+            'RoleAssignmentsAvailable'
+            'RoleAssignmentsState'
+            'RoleAssignmentsIssue'
+            'ApplicationAssignmentsAvailable'
+            'ApplicationAssignmentsState'
+            'ApplicationAssignmentsIssue'
             'delegatedAdministrationRoleAssignments'
             'multiTenantApplicationsToProvision'
+            'OriginalObject'
         )
         $found[0].Id | Should -Be 'template-1'
+        $found[0].Description | Should -BeExactly 'Verwaltetes Banktemplate'
+        $found[0].RoleAssignmentsAvailable | Should -BeTrue
+        $found[0].ApplicationAssignmentsAvailable | Should -BeTrue
         @($found[0].delegatedAdministrationRoleAssignments).Count | Should -Be 2
         @($found[0].multiTenantApplicationsToProvision).Count | Should -Be 1
         $found[0].delegatedAdministrationRoleAssignments[0].roleTemplates[0].name | Should -BeExactly 'Rolle 1'
         $found[0].multiTenantApplicationsToProvision[0].displayName | Should -BeExactly 'App 1'
+        [object]::ReferenceEquals($found[0].OriginalObject, $rawTemplate) | Should -BeTrue
+        $found[0].OriginalObject.futureGraphField | Should -BeExactly 'preserved'
+    }
+
+    It 'excludes malformed assignment collections from normal counts and records their availability issue' {
+        $rawTemplate = New-RawTemplate -Name 'Bnk-Tier1-02'
+        $rawTemplate.delegatedAdministrationRoleAssignments = 'not-an-assignment'
+        $rawTemplate.multiTenantApplicationsToProvision = @(42)
+        Set-TemplateList -Template @($rawTemplate)
+
+        $found = Read-Template
+
+        $found[0].RoleCount | Should -Be 0
+        $found[0].ApplicationCount | Should -Be 0
+        $found[0].RoleAssignmentsAvailable | Should -BeFalse
+        $found[0].RoleAssignmentsState | Should -BeExactly 'Malformed'
+        $found[0].ApplicationAssignmentsAvailable | Should -BeFalse
+        $found[0].ApplicationAssignmentsState | Should -BeExactly 'Malformed'
+        @($script:Logged | Where-Object { $_.Level -eq 'WARN' -and $_.Message -like '*Malformed*' }).Count |
+            Should -Be 2
+    }
+
+    It 'excludes a managed-looking template with an invalid ID and reports malformed data' {
+        $valid = New-RawTemplate -Name 'Bnk-Tier1-01' -Id 'valid-template'
+        $invalid = New-RawTemplate -Name 'Bnk-Tier1-02'
+        $invalid.id = 'invalid/template'
+        Set-TemplateList -Template @($valid, $invalid)
+
+        $found = Read-Template
+
+        $found.DisplayName | Should -Be @('Bnk-Tier1-01')
+        $script:Statistic.Malformed | Should -Be 1
+        @($script:Logged | Where-Object {
+                $_.Level -eq 'WARN' -and
+                $_.Message -like '*Fehlerhafte Template-Daten*Bnk-Tier1-02*'
+            }).Count | Should -Be 1
     }
 
     It 'masks regex characters of the prefix' {

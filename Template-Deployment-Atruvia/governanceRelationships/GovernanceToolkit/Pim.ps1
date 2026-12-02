@@ -1880,6 +1880,8 @@ function Initialize-GovernanceRole {
     Rollenauswahl für das Annehmen von Governance Requests getrennt von Beziehungsterminierung. Bei RequestAcceptance
     prüft Initialize-GovernanceRole nach PIM ausschließlich Tenant, Konto, Pflichtscope und wids; die anschließende
     request-spezifische Member-Abfrage und der echte PATCH liefern die autoritative Operationsprüfung.
+    TemplateManagement verschiebt die Endpoint-Prüfung in den direkt folgenden, einmaligen Policy-Template-Abruf, damit
+    die getrennte Leseprobe keine zweite vollständige Template-Anfrage erzeugt.
 
     .PARAMETER RenewExpiringRole
     Erlaubt das Deaktivieren und Neuaktivieren einer per PIM aktivierten Rolle mit weniger als 15 Minuten Restlaufzeit.
@@ -1912,7 +1914,7 @@ function Initialize-GovernanceRole {
 
         [scriptblock] $DurationProvider,
 
-        [ValidateSet('RequestAcceptance', 'InvitationManagement', 'GeneralGovernanceRead', 'TokenValidationOnly')]
+        [ValidateSet('RequestAcceptance', 'RelationshipRead', 'InvitationManagement', 'GeneralGovernanceRead', 'TemplateManagement', 'TokenValidationOnly')]
         [string] $AccessCapability = 'GeneralGovernanceRead',
 
         [switch] $RenewExpiringRole,
@@ -2059,7 +2061,7 @@ function Initialize-GovernanceRole {
     # Vorab-Leseprobe auf die Tenant-Governance-API ausführen (außer vor einer Erneuerung).
     $heldTokenHasRole = $Session.Claims.Wids -contains $role.RoleDefinitionId
 
-    if (-not $renew -and $AccessCapability -notin @('TokenValidationOnly', 'RequestAcceptance')) {
+    if (-not $renew -and $AccessCapability -notin @('TokenValidationOnly', 'RequestAcceptance', 'TemplateManagement', 'RelationshipRead')) {
         $before = Test-GovernanceAccess -Session $Session -Capability $AccessCapability
         $beforeLabel = if ($role.Decision -eq 'Activate') { ' vor der Aktivierung' } else { '' }
 
@@ -2089,6 +2091,7 @@ function Initialize-GovernanceRole {
     # Berechtigte Rolle aktivieren oder bald ablaufende Rolle erneuern (unter Berücksichtigung von -WhatIf).
     $activated = $false
     $renewed = $false
+    $activationResult = $null
 
     if ($role.Decision -eq 'Activate' -or $renew) {
         if ($renew) {
@@ -2176,6 +2179,11 @@ function Initialize-GovernanceRole {
 
             $renewedAssignments = @(Invoke-GovernanceRoleRenewal @renewalParameters)
             $activeEntries = @($renewedAssignments | Where-Object { $null -ne $_ })
+            $Session.RoleActivationId = ''
+            $Session.RoleActivationStatus = ''
+            $Session.RoleActivationRoleDefinitionId = ''
+            $Session.RoleActivationStartUtc = $null
+            $Session.RoleActivationEndUtc = $null
             $activated = $true
             $renewed = $true
             $Session.RoleActivated = $true
@@ -2202,6 +2210,7 @@ function Initialize-GovernanceRole {
             }
 
             $activation = Enable-GovernancePimRole @enableParameters
+            $activationResult = $activation
             $activatedAssignments = @(Wait-GovernanceRoleActivation -RoleEntry $role.Entry -TimeoutSeconds $ActivationTimeoutSeconds)
             $activeEntries = @($activatedAssignments | Where-Object { $null -ne $_ })
             $activated = -not $activation.AlreadyActive
@@ -2225,6 +2234,25 @@ function Initialize-GovernanceRole {
         Write-Log -Detail -Message "Rolle '$($role.RoleName)' ist in $fqdn bereits aktiv, Restlaufzeit $remainingText$untilText."
     }
 
+    # Sichere Aktivierungsmetadaten vor der ersten Neuanmeldung persistieren. Dadurch kann ein erneuter Aufruf nach
+    # abgebrochenem Propagationsdialog dieselbe aktive Zuweisung wiederverwenden, ohne Enable-GovernancePimRole erneut zu senden.
+    if (
+        $null -ne $activationResult -and
+        [string]::Equals(
+            [string] $activationResult.Status,
+            'Provisioned',
+            [System.StringComparison]::OrdinalIgnoreCase
+        )
+    ) {
+        $activationMetadata = Get-GovernanceRoleAssignmentMetadata -Entries $activeEntries
+        $Session.RoleActivationId = [string] $activationResult.RequestId
+        $Session.RoleActivationStatus = [string] $activationResult.Status
+        $Session.RoleActivationRoleDefinitionId = [string] $role.Entry.RoleDefinitionId
+        $Session.RoleActivationStartUtc = $activationMetadata.StartUtc
+        $Session.RoleActivationEndUtc = $activationMetadata.EndUtc
+        Save-GovernanceAuthenticationContext -Session $Session
+    }
+
     # Token-Präsenz im Claim wids sicherstellen und nach Aktivierung/Tokenwechsel Zugriff sowie Restlaufzeit bestätigen.
     $refreshed = $false
     $heldWids = @(Get-SafeArray -InputObject $Session.Claims -Name 'Wids')
@@ -2241,7 +2269,7 @@ function Initialize-GovernanceRole {
         $refreshed = $true
     }
 
-    if (($activated -or $refreshed) -and $AccessCapability -notin @('TokenValidationOnly', 'RequestAcceptance')) {
+    if (($activated -or $refreshed) -and $AccessCapability -notin @('TokenValidationOnly', 'RequestAcceptance', 'TemplateManagement', 'RelationshipRead')) {
         $after = Test-GovernanceAccess -Session $Session -Capability $AccessCapability
 
         if (-not $after.Success) {
@@ -2262,7 +2290,11 @@ function Initialize-GovernanceRole {
         Write-Log -Detail -Message "Governance-Lesezugriff in '$fqdn' mit der Rolle im Token: HTTP 200."
     }
 
-    $Session.ForbiddenRetryRemaining = 0
+    # Für TemplateManagement und RelationshipRead liefert der direkt folgende Inventarabruf die fachliche
+    # Zugriffprüfung. Einen einmaligen 403-Retry nach einer frischen PIM-Aktivierung deshalb bis dahin erhalten.
+    if ($AccessCapability -notin @('TemplateManagement', 'RelationshipRead')) {
+        $Session.ForbiddenRetryRemaining = 0
+    }
     $Session.RoleActivated = $activated
     $roleMetadata = Get-GovernanceRoleAssignmentMetadata -Entries $activeEntries
     $Session.RoleStartUtc = $roleMetadata.StartUtc

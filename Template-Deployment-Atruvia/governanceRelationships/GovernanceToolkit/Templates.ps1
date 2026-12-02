@@ -135,9 +135,21 @@ function Get-TenantGroupList {
     foreach ($groupName in $script:TenantGroupPrefixes.Keys) {
         $entries = @(
             foreach ($entry in @(Get-SafeArray -InputObject $Configuration -Name $groupName)) {
+                $memberName = ''
+
+                foreach ($nameProperty in @('memberName', 'displayName', 'tenantDisplayName', 'governedTenantName', 'name')) {
+                    $candidateName = ([string] (Get-SafeProperty -InputObject $entry -Name $nameProperty)).Trim()
+
+                    if (-not [string]::IsNullOrWhiteSpace($candidateName)) {
+                        $memberName = $candidateName
+                        break
+                    }
+                }
+
                 [pscustomobject]@{
                     TenantPrimaryDomain = ([string] (Get-SafeProperty -InputObject $entry -Name 'tenantPrimaryDomain')).Trim()
                     TenantId            = ([string] (Get-SafeProperty -InputObject $entry -Name 'tenantId')).Trim()
+                    MemberName          = $memberName
                 }
             }
         )
@@ -148,6 +160,75 @@ function Get-TenantGroupList {
             Entries = $entries
         }
     }
+}
+
+function Get-GovernanceConfiguredMemberMetadata {
+    <#
+    .SYNOPSIS
+    Liefert die konfigurierten Member einmalig in stabiler Reihenfolge mit Anzeigename, FQDN, Tenant-ID, Gruppe und Präfix.
+
+    .DESCRIPTION
+    Diese lokale Konfigurationshilfsfunktion liest governanceRelationships.json über Read-GovernanceConfiguration und
+    nutzt Get-TenantGroupList, sodass Interaktion, Validierung und Beziehungsinventar dieselbe Gruppen- und Präfixlogik
+    verwenden. Doppelte FQDNs werden wie in Get-GovernedTenantList fallunabhängig nur einmal übernommen. Fehlt ein
+    Anzeigename in der Konfiguration, wird der FQDN als stabiler Fallback verwendet. Die Funktion ruft Microsoft Graph
+    nicht auf, löst keine Tenant-ID auf und verändert keine Datei.
+
+    .PARAMETER ConfigurationPath
+    Pfad zur governanceRelationships.json oder zu deren Konfigurationsverzeichnis.
+
+    .PARAMETER GoverningTenantFqdn
+    Erwarteter Master001-FQDN zur Prüfung der Konfigurationszugehörigkeit.
+
+    .OUTPUTS
+    PSCustomObject je eindeutig konfiguriertem Member mit Order, MemberName, MemberTenantFqdn, TenantPrimaryDomain,
+    TenantId, Group und Prefix.
+
+    .NOTES
+    Tenant-IDs können leer bleiben; die spätere Fachoperation löst solche Werte erst nach vollständiger Operatorauswahl auf.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
+        [string] $ConfigurationPath,
+
+        [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
+        [string] $GoverningTenantFqdn
+    )
+
+    $configuration = Read-GovernanceConfiguration -ConfigurationPath $ConfigurationPath -GoverningTenantFqdn $GoverningTenantFqdn
+    $groups = @(Get-TenantGroupList -Configuration $configuration)
+    $known = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $members = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($group in $groups) {
+        foreach ($entry in @($group.Entries)) {
+            $fqdn = ([string] $entry.TenantPrimaryDomain).Trim()
+
+            if ([string]::IsNullOrWhiteSpace($fqdn) -or -not $known.Add($fqdn)) {
+                continue
+            }
+
+            $memberName = ([string] $entry.MemberName).Trim()
+
+            if ([string]::IsNullOrWhiteSpace($memberName)) {
+                $memberName = $fqdn
+            }
+
+            $members.Add([pscustomobject]@{
+                    Order               = $members.Count + 1
+                    MemberName          = $memberName
+                    MemberTenantFqdn    = $fqdn
+                    TenantPrimaryDomain = $fqdn
+                    TenantId            = ([string] $entry.TenantId).Trim()
+                    Group               = [string] $group.Name
+                    Prefix              = [string] $group.Prefix
+                })
+        }
+    }
+
+    return $members.ToArray()
 }
 
 function Resolve-MemberTenantGroup {
@@ -371,6 +452,100 @@ function Assert-MemberLimit {
 # Versionsauswertung und Abfrage verwalteter Governance Policy Templates
 # ---------------------------------------------------------------------------
 
+function Get-GovernanceTemplateAssignmentCollection {
+    <#
+    .SYNOPSIS
+    Prüft und normalisiert eine optionale Zuweisungssammlung aus einem Governance-Policy-Template.
+
+    .DESCRIPTION
+    Diese rein lesende Hilfsfunktion unterscheidet eine vom Microsoft-Graph-Endpunkt gelieferte leere Sammlung von
+    einer fehlenden oder ungültigen Eigenschaft. Gültige Einzelobjekte und Sammlungen werden unverändert als Array
+    zurückgegeben. Fehlt die Eigenschaft, ist sie null oder hat sie einen unerwarteten elementaren Typ, bleibt die
+    Sammlung leer und der Verfügbarkeitszustand beschreibt den Unterschied für Automation und Konsole.
+
+    .PARAMETER InputObject
+    Das rohe Governance-Policy-Template aus Microsoft Graph.
+
+    .PARAMETER Name
+    Der Name der zu prüfenden Zuweisungseigenschaft.
+
+    .OUTPUTS
+    PSCustomObject mit Items, Available, State und Issue. State ist Available, Unavailable oder Malformed.
+
+    .NOTES
+    Die Funktion ruft Microsoft Graph nicht auf und verändert weder das rohe Template noch die enthaltenen Objekte.
+    #>
+    param(
+        [AllowNull()]
+        [object] $InputObject,
+
+        [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
+        [string] $Name
+    )
+
+    $exists = $false
+    $rawValue = $null
+
+    if ($null -ne $InputObject) {
+        if ($InputObject -is [System.Collections.IDictionary]) {
+            $exists = $InputObject.Contains($Name)
+
+            if ($exists) {
+                $rawValue = $InputObject[$Name]
+            }
+        }
+        else {
+            $property = $InputObject.PSObject.Properties[$Name]
+
+            if ($null -ne $property) {
+                $exists = $true
+                $rawValue = $property.Value
+            }
+        }
+    }
+
+    if (-not $exists -or $null -eq $rawValue) {
+        return [pscustomobject]@{
+            Items     = [object[]] @()
+            Available = $false
+            State     = 'Unavailable'
+            Issue     = 'Die Eigenschaft wurde von Microsoft Graph nicht geliefert.'
+        }
+    }
+
+    if ($rawValue -is [string] -or $rawValue -is [System.ValueType]) {
+        return [pscustomobject]@{
+            Items     = [object[]] @()
+            Available = $false
+            State     = 'Malformed'
+            Issue     = 'Die Eigenschaft enthält Daten im unerwarteten Format.'
+        }
+    }
+
+    $items = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($entry in @($rawValue)) {
+        if ($null -eq $entry -or $entry -is [string] -or $entry -is [System.ValueType]) {
+            return [pscustomobject]@{
+                Items     = [object[]] @()
+                Available = $false
+                State     = 'Malformed'
+                Issue     = 'Die Eigenschaft enthält mindestens einen ungültigen Eintrag.'
+            }
+        }
+
+        $items.Add($entry)
+    }
+
+    return [pscustomobject]@{
+        Items     = [object[]] $items.ToArray()
+        Available = $true
+        State     = 'Available'
+        Issue     = ''
+    }
+}
+
 function ConvertTo-GovernanceVersion {
     <#
     .SYNOPSIS
@@ -521,28 +696,32 @@ function Test-VersionEqual {
 function Get-ManagedTemplate {
     <#
     .SYNOPSIS
-    Liest alle Policy Templates aus Master001 über Microsoft Graph und filtert die verwalteten Templates eines Präfixes.
+    Liest Policy Templates aus Master001 einmal und filtert die verwalteten Templates der angegebenen Präfixe.
 
     .DESCRIPTION
-    Diese rein lesende Abfragefunktion ruft innerhalb der Master001-Sitzung GET
+    Diese rein lesende Abfragefunktion ruft innerhalb der Master001-Sitzung genau einmal GET
     /v1.0/directory/tenantGovernance/governancePolicyTemplates (alle Seiten) auf, registriert enthaltene Rollen-IDs für
-    GDAP-Delegationen und liefert alle Templates, deren Name zum Muster <Präfix>-Tier<n>-<nn> passt, numerisch sortiert
-    nach Tier und Teilnummer. Das Systemtemplate default sowie Templates anderer Gruppen oder abweichender Namen werden
-    ausgefiltert und optional in Statistic sowie AllTemplate erfasst. Der Zustand in Master001 bleibt unverändert.
+    GDAP-Delegationen und liefert alle Templates, deren Name zu einem der angeforderten Muster
+    <Präfix>-Tier<n>-<nn> passt. Die vollständige Graph-Antwort wird lokal einmal nach allen Präfixen klassifiziert und
+    je Präfix numerisch sortiert. Das Systemtemplate default, Templates anderer Gruppen, abweichende Namen und
+    verwaltete Namen ohne gültige Template-ID werden ausgefiltert und optional in Statistic sowie AllTemplate erfasst.
+    Der Zustand in Master001 bleibt unverändert.
 
     .PARAMETER Prefix
-    Das gesuchte Gruppenpräfix (Bnk, Atr oder Rss).
+    Ein oder mehrere gesuchte Gruppenpräfixe (Bnk, Atr oder Rss in den Operatorabläufen).
 
     .PARAMETER Statistic
-    Optionale Hashtable, die mit den Zählwerten Managed, OtherGroup, UnmanagedPrefix und DefaultSkipped gefüllt wird.
+    Optionale Hashtable, die mit Managed, OtherGroup, UnmanagedPrefix, DefaultSkipped und Malformed befüllt wird.
 
     .PARAMETER AllTemplate
     Optionale Liste, die mit Id und DisplayName sämtlicher gelesener Templates in Master001 gefüllt wird (für Orphan-Abgrenzung).
 
+    .PARAMETER Template
+    Optionale bereits geladene Rohsammlung für reine In-Memory-Klassifizierung. Ohne Angabe wird Microsoft Graph einmal gelesen.
+
     .OUTPUTS
-    PSCustomObject je verwaltetem Template mit Id, DisplayName, Version, Tier, Part, RoleCount, ApplicationCount
-    sowie den unveränderten Graph-Sammlungen delegatedAdministrationRoleAssignments und
-    multiTenantApplicationsToProvision.
+    PSCustomObject je verwaltetem Template mit stabilen Zusammenfassungsfeldern, Verfügbarkeitszustand beider
+    Zuweisungssammlungen, unveränderten verschachtelten Graph-Sammlungen und dem vollständigen OriginalObject.
 
     .NOTES
     Erfordert eine aktive Master001-Sitzung mit der Berechtigung TenantGovernance-PolicyTemplate.Read.All.
@@ -550,27 +729,62 @@ function Get-ManagedTemplate {
     param(
         [Parameter(Mandatory)]
         [ValidateNotNullOrEmpty()]
-        [string] $Prefix,
+        [string[]] $Prefix,
 
         [hashtable] $Statistic,
 
-        [System.Collections.Generic.List[object]] $AllTemplate
+        [System.Collections.Generic.List[object]] $AllTemplate,
+
+        [object[]] $Template
     )
 
     Assert-SessionKind -Kind Master -Operation 'Get-ManagedTemplate'
 
-    # Namensmuster <Präfix>-Tier<n>-<nn> kulturunabhängig vorbereiten.
+    $prefixes = [System.Collections.Generic.List[string]]::new()
+    $prefixSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($candidatePrefix in @($Prefix)) {
+        $normalizedPrefix = ([string] $candidatePrefix).Trim()
+
+        if (-not [string]::IsNullOrWhiteSpace($normalizedPrefix) -and $prefixSet.Add($normalizedPrefix)) {
+            $prefixes.Add($normalizedPrefix)
+        }
+    }
+
+    if ($prefixes.Count -eq 0) {
+        throw 'Es wurde kein Template-Präfix angegeben.'
+    }
+
+    # Ein einzelnes Namensmuster für alle Zielpräfixe kulturunabhängig vorbereiten.
     $comparison = [System.StringComparison]::OrdinalIgnoreCase
     $options = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor
         [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
-    $nameRegex = [regex]::new(('^{0}-Tier([0-9]+)-([0-9]+)$' -f [regex]::Escape($Prefix)), $options)
-    $managed = [System.Collections.Generic.List[object]]::new()
+    $prefixPattern = @($prefixes | ForEach-Object { [regex]::Escape($_) }) -join '|'
+    $nameRegex = [regex]::new(
+        ('^(?<Prefix>{0})-Tier(?<Tier>[0-9]+)-(?<Part>[0-9]+)$' -f $prefixPattern),
+        $options
+    )
+    $managedByPrefix = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[object]]]::new(
+        [System.StringComparer]::OrdinalIgnoreCase
+    )
+
+    foreach ($targetPrefix in $prefixes) {
+        $managedByPrefix[$targetPrefix] = [System.Collections.Generic.List[object]]::new()
+    }
+
     $otherGroup = 0
     $unmanagedPrefix = 0
     $defaultSkipped = 0
+    $malformed = 0
+    $rawTemplates = if ($PSBoundParameters.ContainsKey('Template')) {
+        @($Template | Where-Object { $null -ne $_ })
+    }
+    else {
+        @(Get-GraphCollection -Uri $script:PolicyTemplatesEndpoint)
+    }
 
-    # Alle Policy Templates aus Master001 abrufen, Rollen-IDs merken und nach Muster klassifizieren.
-    foreach ($item in @(Get-GraphCollection -Uri $script:PolicyTemplatesEndpoint)) {
+    # Alle Policy Templates einmal lesen, Rollen-IDs merken und lokal nach den Zielpräfixen klassifizieren.
+    foreach ($item in @($rawTemplates)) {
         $id = [string] (Get-SafeProperty -InputObject $item -Name 'id')
         $name = [string] (Get-SafeProperty -InputObject $item -Name 'displayName')
 
@@ -589,21 +803,34 @@ function Get-ManagedTemplate {
         $tier = 0
         $part = 0
         $isManaged = $match.Success -and
-            [int]::TryParse($match.Groups[1].Value, [ref] $tier) -and
-            [int]::TryParse($match.Groups[2].Value, [ref] $part)
+            [int]::TryParse($match.Groups['Tier'].Value, [ref] $tier) -and
+            [int]::TryParse($match.Groups['Part'].Value, [ref] $part)
 
         if (-not $isManaged) {
-            if ($name.StartsWith($Prefix, $comparison)) {
+            $matchingPrefix = @(
+                $prefixes | Where-Object { $name.StartsWith($_, $comparison) }
+            ) | Select-Object -First 1
+
+            if ($null -ne $matchingPrefix) {
                 $unmanagedPrefix++
                 Write-Log -Level WARN -Message (
-                    "Nicht verwaltet: Das Template '$name' (ID $id) beginnt mit dem Präfix '$Prefix', passt aber " +
-                    "nicht zum Muster '${Prefix}-Tier<n>-<nn>' und wird ignoriert."
+                    "Nicht verwaltet: Das Template '$name' (ID $id) beginnt mit dem Präfix '$matchingPrefix', passt aber " +
+                    "nicht zum Muster '${matchingPrefix}-Tier<n>-<nn>' und wird ignoriert."
                 )
             }
             else {
                 $otherGroup++
             }
 
+            continue
+        }
+
+        if ($id -notmatch $script:SafeIdPattern) {
+            $malformed++
+            Write-Log -Level WARN -Message (
+                "Fehlerhafte Template-Daten: Das verwaltete Template '$name' besitzt keine gültige Template-ID " +
+                "'$id' und wird nicht als normales Ergebnis ausgegeben."
+            )
             continue
         }
 
@@ -617,31 +844,65 @@ function Get-ManagedTemplate {
         }
 
         # Graph liefert die vollständigen Zuweisungen bereits im Template. Die Sammlungen bleiben unverändert am
-        # Ergebnisobjekt, damit Konsole, Automation und spätere Fachfunktionen dieselben Rollen und Anwendungen sehen.
-        $roleAssignments = @(Get-SafeArray -InputObject $item -Name 'delegatedAdministrationRoleAssignments')
-        $applicationAssignments = @(Get-SafeArray -InputObject $item -Name 'multiTenantApplicationsToProvision')
-        $managed.Add([pscustomobject]@{
+        # Ergebnisobjekt; der separate Verfügbarkeitszustand unterscheidet leere von nicht gelieferten oder ungültigen Daten.
+        $roleCollection = Get-GovernanceTemplateAssignmentCollection -InputObject $item -Name 'delegatedAdministrationRoleAssignments'
+        $applicationCollection = Get-GovernanceTemplateAssignmentCollection -InputObject $item -Name 'multiTenantApplicationsToProvision'
+        $roleAssignments = @($roleCollection.Items)
+        $applicationAssignments = @($applicationCollection.Items)
+
+        if (-not $roleCollection.Available) {
+            Write-Log -Level WARN -Message (
+                "Template '$name' (ID $id): Rollenzuweisungen sind $($roleCollection.State): $($roleCollection.Issue)"
+            )
+        }
+
+        if (-not $applicationCollection.Available) {
+            Write-Log -Level WARN -Message (
+                "Template '$name' (ID $id): Anwendungszuweisungen sind $($applicationCollection.State): $($applicationCollection.Issue)"
+            )
+        }
+
+        $matchedPrefix = [string] $match.Groups['Prefix'].Value
+        $managedByPrefix[$matchedPrefix].Add([pscustomobject]@{
                 Id                                     = $id
                 DisplayName                            = $name
+                Description                            = Get-SafeProperty -InputObject $item -Name 'description'
                 Version                                = $version
                 Tier                                   = $tier
                 Part                                   = $part
                 RoleCount                              = $roleAssignments.Count
                 ApplicationCount                       = $applicationAssignments.Count
+                RoleAssignmentsAvailable               = [bool] $roleCollection.Available
+                RoleAssignmentsState                   = [string] $roleCollection.State
+                RoleAssignmentsIssue                   = [string] $roleCollection.Issue
+                ApplicationAssignmentsAvailable        = [bool] $applicationCollection.Available
+                ApplicationAssignmentsState            = [string] $applicationCollection.State
+                ApplicationAssignmentsIssue            = [string] $applicationCollection.Issue
                 delegatedAdministrationRoleAssignments = $roleAssignments
                 multiTenantApplicationsToProvision     = $applicationAssignments
+                OriginalObject                         = $item
             })
     }
 
-    # Optionale Statistik für Protokoll und Diagnose befüllen und sortiert zurückgeben.
+    # Optionale Statistik für Protokoll und Diagnose befüllen.
     if ($PSBoundParameters.ContainsKey('Statistic')) {
-        $Statistic['Managed'] = $managed.Count
+        $managedCount = 0
+
+        foreach ($managedList in $managedByPrefix.Values) {
+            $managedCount += $managedList.Count
+        }
+
+        $Statistic['Managed'] = $managedCount
         $Statistic['OtherGroup'] = $otherGroup
         $Statistic['UnmanagedPrefix'] = $unmanagedPrefix
         $Statistic['DefaultSkipped'] = $defaultSkipped
+        $Statistic['Malformed'] = $malformed
     }
 
-    $managed | Sort-Object -Property Tier, Part, DisplayName, Id
+    foreach ($targetPrefix in $prefixes) {
+        $managedByPrefix[$targetPrefix] |
+            Sort-Object -Property Tier, Part, DisplayName, Id
+    }
 }
 
 function Get-MasterGovernanceTemplate {
@@ -652,16 +913,17 @@ function Get-MasterGovernanceTemplate {
     .DESCRIPTION
     Diese lesende Fachfunktion bedient Get-GovernanceTemplate.ps1 (Menüpunkt [2]) innerhalb einer aktiven
     Master001-Sitzung und verwendet ausschließlich Get-ManagedTemplate ohne Logikduplizierung. Bei angegebenem -Prefix
-    liest sie genau dieses Präfix; bei angegebenem -GovernedTenantFqdn und -ConfigurationPath löst sie zuerst die
-    eindeutige Tenant-Gruppe des Members auf; ohne Filter liest sie die verwalteten Templates aller konfigurierten
-    Gruppenpräfixe (Bnk, Atr, Rss). Sie greift nur lesend auf GET /v1.0/directory/tenantGovernance/governancePolicyTemplates
-    zu und verändert keinen Zustand.
+    klassifiziert sie genau dieses Präfix; bei genau einem -GovernedTenantFqdn und -ConfigurationPath löst sie zuerst
+    die eindeutige Tenant-Gruppe des Members auf; ohne Filter klassifiziert sie alle Toolkit-Präfixe (Bnk, Atr, Rss).
+    Alle ausgewählten Präfixe teilen genau einen vollständig paginierten Abruf von GET
+    /v1.0/directory/tenantGovernance/governancePolicyTemplates. Sie verändert keinen Zustand.
 
     .PARAMETER Prefix
     Optionaler direkter Filter auf ein Gruppenpräfix (Bnk, Atr oder Rss).
 
     .PARAMETER GovernedTenantFqdn
-    Optionaler Member-FQDN, dessen Gruppenpräfix über -ConfigurationPath aufgelöst wird.
+    Optional genau ein Member-FQDN, dessen Gruppenpräfix über -ConfigurationPath aufgelöst wird. Darf nicht gemeinsam
+    mit -Prefix verwendet werden.
 
     .PARAMETER ConfigurationPath
     Optionaler Pfad zu governanceRelationships.json (erforderlich, wenn -GovernedTenantFqdn übergeben wird).
@@ -670,17 +932,17 @@ function Get-MasterGovernanceTemplate {
     Der FQDN des Master001-Tenants zur Prüfung einer angegebenen Konfigurationsdatei.
 
     .OUTPUTS
-    PSCustomObject-Elemente im Schema von Get-ManagedTemplate einschließlich beider verschachtelter
-    Zuweisungssammlungen aus Microsoft Graph.
+    PSCustomObject-Elemente im erweiterten Schema von Get-ManagedTemplate einschließlich Description,
+    Verfügbarkeitszustand, beider verschachtelter Zuweisungssammlungen und des OriginalObject.
 
     .NOTES
-    Behält die bisherigen Zusammenfassungsfelder bei und ergänzt die unveränderten Graph-Zuweisungen für detaillierte
-    Inspektion und Pipeline-Weiterverarbeitung.
+    Behält die bisherigen Zusammenfassungsfelder bei und ergänzt Description, OriginalObject sowie unveränderte
+    Graph-Zuweisungen für detaillierte Inspektion und Pipeline-Weiterverarbeitung.
     #>
     param(
         [string] $Prefix = '',
 
-        [string] $GovernedTenantFqdn = '',
+        [string[]] $GovernedTenantFqdn = @(),
 
         [string] $ConfigurationPath = '',
 
@@ -690,21 +952,38 @@ function Get-MasterGovernanceTemplate {
 
     Assert-SessionKind -Kind Master -Operation 'Get-MasterGovernanceTemplate'
 
+    $requestedPrefix = $Prefix.Trim()
+    $providedMembers = @(
+        $GovernedTenantFqdn |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+            ForEach-Object { $_.Trim() }
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($requestedPrefix) -and $providedMembers.Count -gt 0) {
+        throw '-Prefix und -GovernedTenantFqdn können nicht gemeinsam angegeben werden.'
+    }
+
+    if ($providedMembers.Count -gt 1) {
+        throw 'Get-GovernanceTemplate unterstützt höchstens einen Member über -GovernedTenantFqdn.'
+    }
+
+    $requestedMembers = @($providedMembers | Select-Object -Unique)
+
     # Zielpräfixe aus direktem Parameter, Member-Konfiguration oder allen Standardgruppen bestimmen.
     $prefixes = [System.Collections.Generic.List[string]]::new()
 
-    if (-not [string]::IsNullOrWhiteSpace($Prefix)) {
-        $prefixes.Add($Prefix.Trim())
+    if (-not [string]::IsNullOrWhiteSpace($requestedPrefix)) {
+        $prefixes.Add($requestedPrefix)
     }
-    elseif (-not [string]::IsNullOrWhiteSpace($GovernedTenantFqdn)) {
+    elseif ($requestedMembers.Count -eq 1) {
         if ([string]::IsNullOrWhiteSpace($ConfigurationPath)) {
-            throw "Für die Ermittlung der Templates zu Member '$GovernedTenantFqdn' ist -ConfigurationPath erforderlich."
+            throw "Für die Ermittlung der Templates zu Member '$($requestedMembers[0])' ist -ConfigurationPath erforderlich."
         }
 
         $configuration = Read-GovernanceConfiguration -ConfigurationPath $ConfigurationPath -GoverningTenantFqdn $GoverningTenantFqdn
         $groups = @(Get-TenantGroupList -Configuration $configuration)
-        $memberId = [string] (Resolve-GovernanceTenantId -Tenant $GovernedTenantFqdn)
-        $resolved = Resolve-MemberTenantGroup -MemberFqdn $GovernedTenantFqdn -MemberTenantId $memberId -TenantGroup $groups -ConfigurationPath $ConfigurationPath
+        $memberId = [string] (Resolve-GovernanceTenantId -Tenant $requestedMembers[0])
+        $resolved = Resolve-MemberTenantGroup -MemberFqdn $requestedMembers[0] -MemberTenantId $memberId -TenantGroup $groups -ConfigurationPath $ConfigurationPath
 
         if ($resolved.Error) {
             throw $resolved.Error
@@ -718,12 +997,8 @@ function Get-MasterGovernanceTemplate {
         }
     }
 
-    # Verwaltete Templates je Zielpräfix über Get-ManagedTemplate aus Master001 abrufen.
-    foreach ($targetPrefix in $prefixes) {
-        foreach ($template in @(Get-ManagedTemplate -Prefix $targetPrefix)) {
-            $template
-        }
-    }
+    # Alle Zielpräfixe mit genau einem vollständig paginierten Graph-Abruf klassifizieren.
+    Get-ManagedTemplate -Prefix $prefixes.ToArray()
 }
 
 function Set-PlanValue {

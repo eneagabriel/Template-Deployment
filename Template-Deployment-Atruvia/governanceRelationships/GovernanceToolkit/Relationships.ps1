@@ -196,6 +196,140 @@ function Select-GovernanceRelationshipByStatus {
     }
 }
 
+function ConvertTo-GovernanceRelationshipInventoryObject {
+    <#
+    .SYNOPSIS
+    Erzeugt aus einer Graph-Beziehung ein stabiles Inventarobjekt, ohne den Originaldatensatz zu verwerfen.
+
+    .DESCRIPTION
+    Diese reine Konvertierungsfunktion ergänzt für die sichtbar aktivierte Discovery-Operation [3] stabile
+    Automationsfelder für Member-, Template-, Status- und Snapshotdaten. Das unveränderte Graph-Objekt bleibt über
+    OriginalObject zugänglich, sodass unbekannte oder zukünftige Eigenschaften nicht verloren gehen. Sie führt keinen
+    Graph-Aufruf aus, klassifiziert keine Beziehungen als Current/Missing/Stale/Orphan/Empty und verändert den Rohdatensatz nicht.
+
+    .PARAMETER Relationship
+    Das rohe Governance-Relationship-Objekt aus Microsoft Graph.
+
+    .PARAMETER Member
+    Optionales konfiguriertes Member-Metadatenobjekt mit FQDN, Anzeigename, Tenant-ID und Order.
+
+    .PARAMETER TemplateDisplayName
+    Bereits aus einer gemeinsamen Policy-Template-Abfrage aufgebaute ID-zu-Anzeigename-Zuordnung.
+
+    .OUTPUTS
+    PSCustomObject mit RelationshipId, Status, DisplayName, GovernedTenantId, GovernedTenantName, MemberName,
+    MemberTenantFqdn, PolicyTemplateId, PolicyTemplateDisplayName, PolicyTemplateVersion, CreatedDateTime,
+    RelationshipType, DelegatedRoleSnapshot, ApplicationSnapshot und OriginalObject.
+
+    .NOTES
+    Die historisch direkte Roh-Objekt-Ausgabe bleibt verfügbar; diese Funktion wird nur vom finalen Inventarvertrag genutzt.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $Relationship,
+
+        [AllowNull()]
+        [object] $Member,
+
+        [hashtable] $TemplateDisplayName = @{}
+    )
+
+    $snapshot = Get-SafeProperty -InputObject $Relationship -Name 'policySnapshot'
+    $policyId = [string] (Get-SafeProperty -InputObject $snapshot -Name 'policyId')
+    $rawVersion = Get-SafeProperty -InputObject $snapshot -Name 'version'
+    $status = [string] (Get-SafeProperty -InputObject $Relationship -Name 'status')
+    $governedTenantId = [string] (Get-SafeProperty -InputObject $Relationship -Name 'governedTenantId')
+    $governedTenantName = [string] (Get-SafeProperty -InputObject $Relationship -Name 'governedTenantName')
+    $configuredName = if ($null -ne $Member) {
+        [string] (Get-SafeProperty -InputObject $Member -Name 'MemberName')
+    }
+    else {
+        ''
+    }
+    $memberFqdn = if ($null -ne $Member) {
+        [string] (
+            Get-SafeProperty -InputObject $Member -Name 'MemberTenantFqdn' -Default (
+                Get-SafeProperty -InputObject $Member -Name 'TenantPrimaryDomain'
+            )
+        )
+    }
+    else {
+        ''
+    }
+    $memberOrder = if ($null -ne $Member) {
+        [int] (Get-SafeProperty -InputObject $Member -Name 'Order' -Default 0)
+    }
+    else {
+        0
+    }
+    $memberName = if (-not [string]::IsNullOrWhiteSpace($governedTenantName)) {
+        $governedTenantName
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($configuredName)) {
+        $configuredName
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($memberFqdn)) {
+        $memberFqdn
+    }
+    else {
+        $governedTenantId
+    }
+    $templateName = ''
+
+    foreach ($snapshotNameProperty in @('templateDisplayName', 'policyDisplayName', 'displayName')) {
+        $candidateTemplateName = [string] (Get-SafeProperty -InputObject $snapshot -Name $snapshotNameProperty)
+
+        if (-not [string]::IsNullOrWhiteSpace($candidateTemplateName)) {
+            $templateName = $candidateTemplateName
+            break
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($templateName) -and $TemplateDisplayName.ContainsKey($policyId)) {
+        $templateName = [string] $TemplateDisplayName[$policyId]
+    }
+
+    if ([string]::IsNullOrWhiteSpace($templateName)) {
+        $templateName = if ([string]::Equals($status, 'terminated', [System.StringComparison]::OrdinalIgnoreCase)) {
+            'Nicht mehr vorhanden'
+        }
+        else {
+            'Nicht verfügbar'
+        }
+    }
+
+    $relationshipType = [string] (
+        Get-SafeProperty -InputObject $Relationship -Name 'relationshipType' -Default (
+            Get-SafeProperty -InputObject $Relationship -Name 'createdType' -Default (
+                Get-SafeProperty -InputObject $Relationship -Name 'type'
+            )
+        )
+    )
+    $createdValue = Get-SafeProperty -InputObject $Relationship -Name 'creationDateTime' -Default (
+        Get-SafeProperty -InputObject $Relationship -Name 'createdDateTime'
+    )
+
+    return [pscustomobject]@{
+        RelationshipId            = [string] (Get-SafeProperty -InputObject $Relationship -Name 'id')
+        Status                    = $status
+        DisplayName               = $templateName
+        GoverningTenantId         = [string] (Get-SafeProperty -InputObject $Relationship -Name 'governingTenantId')
+        GovernedTenantId          = $governedTenantId
+        GovernedTenantName        = if ([string]::IsNullOrWhiteSpace($governedTenantName)) { $memberName } else { $governedTenantName }
+        MemberName                = $memberName
+        MemberTenantFqdn          = $memberFqdn
+        MemberOrder               = $memberOrder
+        PolicyTemplateId          = $policyId
+        PolicyTemplateDisplayName = $templateName
+        PolicyTemplateVersion     = ConvertTo-TemplateVersionNumber -Value $rawVersion
+        CreatedDateTime           = ConvertTo-UtcDateTime -Value $createdValue
+        RelationshipType          = $relationshipType
+        DelegatedRoleSnapshot     = [object[]] @(Get-SafeArray -InputObject $snapshot -Name 'delegatedAdministrationRoleAssignments')
+        ApplicationSnapshot       = [object[]] @(Get-SafeArray -InputObject $snapshot -Name 'multiTenantApplicationsToProvision')
+        OriginalObject            = $Relationship
+    }
+}
+
 function Test-ManagedRelationship {
     <#
     .SYNOPSIS
@@ -2051,8 +2185,9 @@ function New-GovernanceOnboardingCandidate {
     .PARAMETER Reason
     Verständliche fachliche Begründung des Kandidatenstatus.
 
-    .PARAMETER Error
+    .PARAMETER ErrorText
     Technischer Fehlertext bei ResolutionFailed; sonst $null.
+    Der Kompatibilitätsalias Error bleibt für vorhandene Aufrufer erhalten.
 
     .PARAMETER Diagnostics
     Ausschließlich bereinigte, tokenfreie Diagnosehinweise.
@@ -2087,8 +2222,9 @@ function New-GovernanceOnboardingCandidate {
 
         [string] $Reason = '',
 
+        [Alias('Error')]
         [AllowNull()]
-        [object] $Error = $null,
+        [object] $ErrorText = $null,
 
         [AllowNull()]
         [AllowEmptyCollection()]
@@ -2105,7 +2241,7 @@ function New-GovernanceOnboardingCandidate {
         InvitationId             = $InvitationId
         InvitationStatus         = $InvitationStatus
         Reason                   = $Reason
-        Error                    = $Error
+        Error                    = $ErrorText
         Diagnostics              = @($Diagnostics)
     }
 }
@@ -2132,6 +2268,10 @@ function New-GovernanceOnboardingResult {
 
     .PARAMETER Status
     Onboarded, AlreadyOnboarded, PendingOnboarding, Skipped oder Failed.
+
+    .PARAMETER Reason
+    Optionaler fachlicher Nicht-Fehler-Grund, insbesondere RolePropagationPending nach bewusst abgebrochener oder nicht
+    interaktiver Token-Neuausstellung.
 
     .PARAMETER InvitationId
     Verwendete oder erzeugte Einladungs-ID.
@@ -2178,8 +2318,9 @@ function New-GovernanceOnboardingResult {
     .PARAMETER Duration
     Optional übergebene Laufdauer; andernfalls CompletedAt minus StartedAt.
 
-    .PARAMETER Error
+    .PARAMETER ErrorText
     Technischer Fehlertext für Failed oder $null bei fachlich gültigem Ergebnis.
+    Der Kompatibilitätsalias Error bleibt für vorhandene Aufrufer erhalten.
 
     .PARAMETER Diagnostics
     Tokenfreie Diagnosedaten zum Tenant, der Operation und dem sicheren Identitätskontext.
@@ -2203,6 +2344,8 @@ function New-GovernanceOnboardingResult {
         [Parameter(Mandatory)]
         [ValidateSet('Onboarded', 'AlreadyOnboarded', 'PendingOnboarding', 'Skipped', 'Failed')]
         [string] $Status,
+
+        [string] $Reason = '',
 
         [string] $InvitationId = '',
 
@@ -2237,8 +2380,9 @@ function New-GovernanceOnboardingResult {
         [AllowNull()]
         [object] $Duration = $null,
 
+        [Alias('Error')]
         [AllowNull()]
-        [object] $Error = $null,
+        [object] $ErrorText = $null,
 
         [AllowNull()]
         [AllowEmptyCollection()]
@@ -2254,6 +2398,7 @@ function New-GovernanceOnboardingResult {
         MemberTenantFqdn       = $MemberTenantFqdn
         MemberTenantId         = $MemberTenantId
         Status                 = $Status
+        Reason                 = $Reason
         InvitationId           = $InvitationId
         InvitationCreated      = $InvitationCreated
         InvitationReused       = $InvitationReused
@@ -2269,7 +2414,7 @@ function New-GovernanceOnboardingResult {
         StartedAt              = $started
         CompletedAt            = $completed
         Duration               = $elapsed
-        Error                  = $Error
+        Error                  = $ErrorText
         Diagnostics            = @($Diagnostics)
     }
 }
@@ -3406,6 +3551,32 @@ function Invoke-GovernanceTenantOnboardingBatch {
             New-GovernanceOnboardingResult -MemberName $candidate.MemberName -MemberTenantFqdn $candidate.MemberTenantFqdn -MemberTenantId $candidate.MemberTenantId -Status $resultStatus -InvitationId ([string] $outcome.InvitationId) -InvitationCreated ([bool] $outcome.InvitationCreated) -InvitationReused ([bool] $outcome.InvitationReused) -TemplatesRequired @($plan.Templates).Count -InitialRequestsFound ([int] $initialRequest.InitialRequestsFound) -InitialRequestsCreated ([int] $initialRequest.Created) -RequestsAccepted @($acceptance.Accepted).Count -RequestsSkipped $requestsSkipped -RequestsFailed $requestsFailed -RelationshipsExpected @($plan.Templates).Count -RelationshipsVerified @($verification.Verified).Count -AuthenticationIdentity ([string] $outcome.AuthenticationIdentity) -StartedAt $startedAt -CompletedAt $completedAt -Error $errorText -Diagnostics $diagnostics.ToArray()
         }
         catch {
+            $propagationPending = (
+                $null -ne $_.Exception.Data -and
+                $_.Exception.Data.Contains('GovernanceRolePropagationPending') -and
+                [bool] $_.Exception.Data['GovernanceRolePropagationPending']
+            )
+
+            if ($propagationPending) {
+                $memberName = if ($null -ne $candidate) { [string] $candidate.MemberName } else { $memberFqdn }
+                $memberId = if ($null -ne $candidate) { [string] $candidate.MemberTenantId } else { '' }
+                $propagationMetadata = if ($_.Exception.Data.Contains('GovernanceTokenMetadata')) {
+                    $_.Exception.Data['GovernanceTokenMetadata']
+                }
+                else {
+                    $null
+                }
+                $reason = if ($_.Exception.Data.Contains('GovernanceReason')) {
+                    [string] $_.Exception.Data['GovernanceReason']
+                }
+                else {
+                    'RolePropagationPending'
+                }
+                $completedAt = [DateTime]::UtcNow
+                New-GovernanceOnboardingResult -MemberName $memberName -MemberTenantFqdn $memberFqdn -MemberTenantId $memberId -Status 'PendingOnboarding' -Reason $reason -InvitationId ([string] (Get-SafeProperty -InputObject $candidate -Name 'InvitationId')) -TemplatesRequired @(Get-SafeArray -InputObject $plan -Name 'Templates').Count -InitialRequestsFound @(Get-SafeArray -InputObject $plan -Name 'PendingRequests').Count -RelationshipsExpected @(Get-SafeArray -InputObject $plan -Name 'Templates').Count -AuthenticationIdentity ([string] (Get-SafeProperty -InputObject $propagationMetadata -Name 'Account')) -StartedAt $startedAt -CompletedAt $completedAt -Diagnostics @($propagationMetadata)
+                continue
+            }
+
             Register-GovernanceOperationError -ErrorRecord $_ -Tenant $memberFqdn
             $failure = if ($null -ne $_.Exception.Data -and $_.Exception.Data.Contains('GovernanceFriendlyMessage')) {
                 Protect-SensitiveText -Value ([string] $_.Exception.Data['GovernanceFriendlyMessage'])

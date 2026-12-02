@@ -2,15 +2,17 @@
 
 <#
 .SYNOPSIS
-    Liest rein lesend die verwalteten Governance Policy Templates aus Master001 über Microsoft Graph v1.0.
+    Liest die verwalteten Governance Policy Templates aus Master001 einmalig über Microsoft Graph v1.0.
 
 .DESCRIPTION
     Dieses Discovery-Skript (Menüpunkt [2] im Governance Relationship Toolkit) initialisiert die AzureApiEngine,
-    authentifiziert automatisch an Master001, stellt die erforderliche Verzeichnisrolle bereit und ruft ausschließlich
-    lesend (GET /v1.0/directory/tenantGovernance/governancePolicyTemplates) die verwalteten Policy Templates ab. Es
-    kann entweder auf ein Gruppenpräfix (-Prefix Bnk, Atr oder Rss), auf die Tenant-Gruppe eines bestimmten Members
-    (-GovernedTenantFqdn zusammen mit -ConfigurationPath) oder ohne Filter auf alle verwalteten Gruppen angewendet
-    werden. Es verändert niemals Daten in Master001 oder in einem Member-Tenant.
+    authentifiziert automatisch an Master001, stellt die erforderliche Verzeichnisrolle bereit und liest
+    GET /v1.0/directory/tenantGovernance/governancePolicyTemplates mit vollständiger Pagination genau einmal. Die
+    verwalteten Präfixe Bnk, Atr und Rss werden lokal klassifiziert. Das Skript kann entweder auf ein Gruppenpräfix
+    (-Prefix Bnk, Atr oder Rss), auf die Tenant-Gruppe höchstens eines Members (-GovernedTenantFqdn zusammen mit
+    -ConfigurationPath) oder ohne Filter auf alle verwalteten Gruppen angewendet werden. Direkte unpräfixierte
+    Aufrufe benötigen keine Konfigurationsdatei. Es verändert niemals Governance Policy Templates, Einladungen,
+    Requests oder Beziehungen und authentifiziert niemals einen Member-Tenant.
 
 .PARAMETER GoverningTenantFqdn
     Primärer Domänenname (FQDN) oder Tenant-GUID des Master001-Tenants. Fehlt der Wert im interaktiven Aufruf, fragt
@@ -20,7 +22,8 @@
     Optionaler Filter auf genau ein Gruppenpräfix: Bnk, Atr oder Rss.
 
 .PARAMETER GovernedTenantFqdn
-    Optionaler Member-FQDN, dessen Gruppenpräfix anhand von -ConfigurationPath bestimmt wird.
+    Optional genau ein Member-FQDN, dessen Gruppenpräfix anhand von -ConfigurationPath bestimmt wird. Darf nicht
+    gemeinsam mit -Prefix angegeben werden.
 
 .PARAMETER ConfigurationPath
     Optionaler Pfad zu governanceRelationships.json (erforderlich, wenn -GovernedTenantFqdn angegeben ist).
@@ -53,12 +56,13 @@
     Zeigt zusätzliche Diagnose-Detailzeilen gedämpft auf der Konsole an.
 
 .OUTPUTS
-    PSCustomObject je verwaltetem Template mit Zusammenfassungsfeldern sowie den vollständigen Rollen- und
-    Anwendungszuweisungen aus den Graph-Sammlungen delegatedAdministrationRoleAssignments und
-    multiTenantApplicationsToProvision.
+    PSCustomObject je verwaltetem Template mit stabilen bisherigen Feldern, Description, Verfügbarkeitszustand beider
+    Zuweisungssammlungen, OriginalObject sowie den vollständigen Rollen- und Anwendungszuweisungen aus den Graph-
+    Sammlungen delegatedAdministrationRoleAssignments und multiTenantApplicationsToProvision.
 
 .NOTES
-    Rein lesende Discovery-Operation gegen Master001 ohne Member-Anmeldung.
+    Rein lesende Governance-Discovery-Operation gegen Master001 ohne Member-Anmeldung. Eine gegebenenfalls erforderliche
+    PIM-Selbstaktivierung gehört zur gemeinsamen Master-Rollenvorbereitung.
 #>
 
 [CmdletBinding()]
@@ -71,7 +75,7 @@ param(
     [string] $Prefix = '',
 
     [Parameter()]
-    [string] $GovernedTenantFqdn = '',
+    [string[]] $GovernedTenantFqdn = @(),
 
     [Parameter()]
     [string] $ConfigurationPath = '',
@@ -133,12 +137,29 @@ $script:DiagnosticOutput = [bool] $Diagnostic
 
 # Fehlenden Master-FQDN nur dann interaktiv erfragen, wenn er nicht über die Kommandozeile übergeben wurde.
 $GoverningTenantFqdn = Read-GovernanceOperatorInput -Prompt 'Master-Tenant FQDN (Master001)' -ParameterName 'GoverningTenantFqdn' -CurrentValue $GoverningTenantFqdn
+$requestedPrefix = $Prefix.Trim()
+$providedMembers = @(
+    $GovernedTenantFqdn |
+        Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+        ForEach-Object { $_.Trim() }
+)
+
+if (-not [string]::IsNullOrWhiteSpace($requestedPrefix) -and $providedMembers.Count -gt 0) {
+    throw '-Prefix und -GovernedTenantFqdn können nicht gemeinsam angegeben werden.'
+}
+
+if ($providedMembers.Count -gt 1) {
+    throw 'Get-GovernanceTemplate unterstützt höchstens einen Member über -GovernedTenantFqdn.'
+}
+
+$requestedMembers = @($providedMembers | Select-Object -Unique)
+
+if ($requestedMembers.Count -eq 1 -and [string]::IsNullOrWhiteSpace($ConfigurationPath)) {
+    throw '-ConfigurationPath ist erforderlich, wenn -GovernedTenantFqdn angegeben wird.'
+}
 
 if (-not [string]::IsNullOrWhiteSpace($ConfigurationPath)) {
-    if (-not (Test-Path -LiteralPath $ConfigurationPath -PathType Leaf)) {
-        throw "Die Konfigurationsdatei existiert nicht: $ConfigurationPath"
-    }
-
+    $ConfigurationPath = Resolve-GovernanceConfigurationFilePath -ConfigurationPath $ConfigurationPath
     $null = Read-GovernanceConfiguration -ConfigurationPath $ConfigurationPath -GoverningTenantFqdn $GoverningTenantFqdn
 }
 
@@ -151,10 +172,11 @@ $operationParameters = @{
     RoleActivationTicketSystem  = $RoleActivationTicketSystem
     RenewExpiringRole           = [bool] $RenewExpiringRole
     TimeoutMinutes              = $TimeoutMinutes
+    AccessCapability            = 'TemplateManagement'
     Operation                   = {
         $templateQueryParameters = @{
-            Prefix              = $Prefix
-            GovernedTenantFqdn  = $GovernedTenantFqdn
+            Prefix              = $requestedPrefix
+            GovernedTenantFqdn  = $requestedMembers
             ConfigurationPath   = $ConfigurationPath
             GoverningTenantFqdn = $GoverningTenantFqdn
         }
