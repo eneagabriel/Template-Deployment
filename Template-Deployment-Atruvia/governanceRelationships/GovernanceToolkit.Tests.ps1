@@ -52,7 +52,7 @@ namespace GovernanceToolkitTests {
     function global:Remove-AzureApiEngine { [CmdletBinding()] param($Engine) }
     function global:Connect-AzureApiEngine {
         [CmdletBinding()]
-        param($Engine, $TenantId, $ClientId, $Scopes, $RedirectUri, $LoginHint)
+        param($Engine, $TenantId, $ClientId, $Scopes, $RedirectUri, $LoginHint, [switch] $ForceAccountSelection)
     }
     function global:Invoke-AzureApiRequest {
         [CmdletBinding()]
@@ -165,6 +165,8 @@ Describe 'Toolkit file structure, architecture and German documentation' {
             'Approve-GovernanceRelationshipRequest.ps1'
             'Find-GovernanceRelationshipCandidate.ps1'
             'Remove-GovernanceRelationshipCandidate.ps1'
+            'Find-GovernanceTenantOnboardingCandidate.ps1'
+            'Invoke-GovernanceTenantOnboarding.ps1'
         )
         $script:ExpectedToolkitModules = @(
             'Engine.ps1'
@@ -302,6 +304,100 @@ Describe 'Toolkit file structure, architecture and German documentation' {
         (Get-Command -Name $script:EndToEndPath).Parameters.ContainsKey('WhatIf') | Should -BeTrue
     }
 
+    It 'exposes the focused onboarding parameters without changing the legacy end-to-end contract' {
+        $candidatePath = Join-Path -Path $script:RelationshipsRoot -ChildPath 'Find-GovernanceTenantOnboardingCandidate.ps1'
+        $onboardingPath = Join-Path -Path $script:RelationshipsRoot -ChildPath 'Invoke-GovernanceTenantOnboarding.ps1'
+        $candidateCommand = Get-Command -Name $candidatePath
+        $onboardingCommand = Get-Command -Name $onboardingPath
+
+        $candidateCommand.Parameters.ContainsKey('GoverningTenantFqdn') | Should -BeTrue
+        $candidateCommand.Parameters.ContainsKey('ConfigurationPath') | Should -BeTrue
+        $candidateCommand.Parameters.ContainsKey('GovernedTenantFqdn') | Should -BeTrue
+        foreach ($parameterName in @(
+                'GoverningTenantFqdn'
+                'ConfigurationPath'
+                'GovernedTenantFqdn'
+                'EngineModulePath'
+                'RoleActivationDurationHours'
+                'RenewExpiringRole'
+                'RoleActivationTimeoutSeconds'
+                'PimJustification'
+                'PimTicketNumber'
+                'PimTicketSystem'
+                'LogPath'
+                'Diagnostic'
+                'WhatIf'
+                'Confirm'
+            )) {
+            $onboardingCommand.Parameters.ContainsKey($parameterName) |
+                Should -BeTrue -Because "$parameterName is part of the focused onboarding contract"
+        }
+    }
+
+    It 'keeps the onboarding controller free of reconciliation, maintenance and termination calls' {
+        $onboardingPath = Join-Path -Path $script:RelationshipsRoot -ChildPath 'Invoke-GovernanceTenantOnboarding.ps1'
+        $relationshipsPath = Join-Path -Path $script:ToolkitRoot -ChildPath 'Relationships.ps1'
+        $scriptText = [System.IO.File]::ReadAllText($onboardingPath)
+        $relationshipsText = [System.IO.File]::ReadAllText($relationshipsPath)
+        $tokens = $null
+        $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($relationshipsPath, [ref] $tokens, [ref] $errors)
+        $batchFunction = $ast.Find({
+                param($node)
+                $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+                $node.Name -eq 'Invoke-GovernanceTenantOnboardingBatch'
+            }, $true)
+        $batchText = $batchFunction.Body.Extent.Text
+
+        foreach ($forbidden in @(
+                'Invoke-MemberPhase2'
+                'Get-ReconciliationPlan'
+                'Invoke-TerminationPhase'
+                'Get-TerminationCandidate'
+                'Write-ReconciliationReport'
+            )) {
+            $scriptText | Should -Not -Match [regex]::Escape($forbidden)
+            $batchText | Should -Not -Match [regex]::Escape($forbidden)
+        }
+
+        $scriptTokens = $null
+        $scriptErrors = $null
+        $scriptAst = [System.Management.Automation.Language.Parser]::ParseFile($onboardingPath, [ref] $scriptTokens, [ref] $scriptErrors)
+        @(
+            $scriptAst.FindAll({
+                    param($node)
+                    $node -is [System.Management.Automation.Language.CommandAst] -and
+                    $node.GetCommandName() -eq 'Read-Host'
+                }, $true)
+        ).Count | Should -Be 0
+        $relationshipsText | Should -Match 'function Get-GovernanceOnboardingPlan'
+        $relationshipsText | Should -Match 'function Get-OrCreateGovernanceInvitation'
+        $relationshipsText | Should -Match 'function New-GovernanceInitialRequest'
+        $relationshipsText | Should -Match 'function Invoke-GovernanceInitialRequestAcceptance'
+        $relationshipsText | Should -Match 'function Test-GovernanceOnboardingResult'
+    }
+
+    It 'creates onboarding result objects without maintenance-only fields' {
+        $started = [DateTime]::UtcNow
+        $result = New-GovernanceOnboardingResult -MemberName 'Member 1' -MemberTenantFqdn 'member1.example.com' -MemberTenantId $script:MemberId -Status 'Onboarded' -StartedAt $started -CompletedAt $started
+        $candidate = New-GovernanceOnboardingCandidate -MemberName 'Member 1' -MemberTenantFqdn 'member1.example.com' -MemberTenantId $script:MemberId -Status 'NotOnboarded'
+
+        @($candidate.PSObject.Properties.Name) | Should -Be @(
+            'MemberName', 'MemberTenantFqdn', 'MemberTenantId', 'Status', 'ActiveRelationshipCount',
+            'PendingInitialRequestCount', 'InvitationId', 'InvitationStatus', 'Reason', 'Error', 'Diagnostics'
+        )
+        @($result.PSObject.Properties.Name) | Should -Be @(
+            'MemberName', 'MemberTenantFqdn', 'MemberTenantId', 'Status', 'InvitationId', 'InvitationCreated',
+            'InvitationReused', 'TemplatesRequired', 'InitialRequestsFound', 'InitialRequestsCreated',
+            'RequestsAccepted', 'RequestsSkipped', 'RequestsFailed', 'RelationshipsExpected',
+            'RelationshipsVerified', 'AuthenticationIdentity', 'StartedAt', 'CompletedAt', 'Duration',
+            'Error', 'Diagnostics'
+        )
+        foreach ($maintenanceField in @('Stale', 'Renewed', 'Orphans', 'Terminated', 'TerminationSkipped')) {
+            $result.PSObject.Properties[$maintenanceField] | Should -BeNullOrEmpty
+        }
+    }
+
     It 'exposes startup hours instead of minutes on Start-GovernanceToolkit.ps1' {
         $launcherCommand = Get-Command -Name $script:LauncherPath
 
@@ -407,8 +503,8 @@ Describe 'Operator menu display and routing' {
         $plainLines | Should -Contain 'ANFRAGEN UND ABGLEICH'
         $plainLines | Should -Contain 'BEREINIGUNG'
         $plainLines | Should -Contain 'VOLLSTÄNDIGER ABLAUF'
-        $plainLines | Should -Contain '[1] Invoke-GovernanceRelationship'
-        $plainLines | Should -Contain 'Vollständigen 3-Wege-Handshake für einen oder alle Member ausführen'
+        $plainLines | Should -Contain '[1] Invoke-GovernanceTenantOnboarding'
+        $plainLines | Should -Contain 'Noch nicht verwaltete Member-Tenants über den 3-Wege-Handshake onboarden'
         $plainLines | Should -Contain '[2] Get-GovernanceTemplate'
         $plainLines | Should -Contain 'Vorhandene Governance Policy Templates anzeigen'
         $plainLines | Should -Contain '[3] Get-GovernanceRelationship'
@@ -588,6 +684,10 @@ Describe 'Operator menu display and routing' {
             Should -BeExactly 'Angezeigte Templates'
         (Get-GovernanceToolkitOperationIdentity -Selection '3').DisplayName |
             Should -BeExactly 'Governance-Beziehungen anzeigen'
+        (Get-GovernanceToolkitOperationIdentity -Selection '1').DisplayName |
+            Should -BeExactly 'Member-Tenants onboarden'
+        (Get-GovernanceToolkitOperationIdentity -Selection '1').ResultLabel |
+            Should -BeExactly 'Ausgewählte Member'
         (Get-GovernanceToolkitOperationIdentity -Selection '5').DisplayName |
             Should -BeExactly 'Templates und Beziehungen abgleichen'
         (Get-GovernanceToolkitOperationIdentity -Selection '5').ResultLabel |
@@ -995,6 +1095,7 @@ Describe 'Operator menu display and routing' {
         'relationship'
         'structured successful Member result'
         'structured failed Member result'
+        'structured failed onboarding result'
         'mixed business and Member output'
         'null output'
         'empty output'
@@ -1004,11 +1105,13 @@ Describe 'Operator menu display and routing' {
         $relationship = [pscustomobject]@{ Id = 'rel-1'; PolicyId = 'tpl-1'; State = 'Active' }
         $successResult = [pscustomobject]@{ Member = 'member-ready.example.com'; Status = 'Ready'; Message = 'Ready' }
         $failedResult = [pscustomobject]@{ Member = 'member-failed.example.com'; Status = 'Failed'; Message = 'Failed' }
+        $failedOnboardingResult = [pscustomobject]@{ MemberTenantFqdn = 'member-onboarding-failed.example.com'; Status = 'Failed'; Error = 'Failed' }
         $operationOutput = switch ($shape) {
             'Governance Policy Template' { @($template) }
             'relationship' { @($relationship) }
             'structured successful Member result' { @($successResult) }
             'structured failed Member result' { @($failedResult) }
+            'structured failed onboarding result' { @($failedOnboardingResult) }
             'mixed business and Member output' { @($template, $relationship, $successResult, $failedResult) }
             'null output' { $null }
             'empty output' { @() }
@@ -1018,9 +1121,14 @@ Describe 'Operator menu display and routing' {
             Get-GovernanceFailedMemberResult -Output $operationOutput
         )
 
-        if ($shape -in @('structured failed Member result', 'mixed business and Member output')) {
+        if ($shape -in @('structured failed Member result', 'structured failed onboarding result', 'mixed business and Member output')) {
             $failed.Count | Should -Be 1
-            $failed[0].Member | Should -BeExactly 'member-failed.example.com'
+            if ($shape -eq 'structured failed onboarding result') {
+                $failed[0].MemberTenantFqdn | Should -BeExactly 'member-onboarding-failed.example.com'
+            }
+            else {
+                $failed[0].Member | Should -BeExactly 'member-failed.example.com'
+            }
         }
         else {
             $failed.Count | Should -Be 0
@@ -1211,7 +1319,7 @@ Describe 'Operator menu display and routing' {
         $lines = @((Get-CapturedConsoleLines -Output $captured) | ForEach-Object { $_.Trim() })
         $menuPositions = @(
             for ($index = 0; $index -lt $lines.Count; $index++) {
-                if ($lines[$index] -eq '[1] Invoke-GovernanceRelationship') {
+                if ($lines[$index] -eq '[1] Invoke-GovernanceTenantOnboarding') {
                     $index
                 }
             }
@@ -1410,7 +1518,7 @@ Describe 'Operator menu display and routing' {
     }
 
     It 'routes each menu option [1] through [11] to the expected script and forwards parameters without extra prompts when provided: <Choice>' -ForEach @(
-        @{ Choice = '1'; ExpectedScript = 'Invoke-GovernanceRelationship.ps1'; StateChange = $true }
+        @{ Choice = '1'; ExpectedScript = 'Invoke-GovernanceTenantOnboarding.ps1'; StateChange = $true }
         @{ Choice = '2'; ExpectedScript = 'Get-GovernanceTemplate.ps1'; StateChange = $false }
         @{ Choice = '3'; ExpectedScript = 'Get-GovernanceRelationship.ps1'; StateChange = $false }
         @{ Choice = '4'; ExpectedScript = 'Get-GovernanceRelationship.ps1'; StateChange = $false }
@@ -1532,6 +1640,13 @@ Describe 'Operator menu display and routing' {
                 @($Summary | Where-Object { $_.Label -eq 'Beendete Beziehungen' }).Count -eq 1
             }
         }
+        elseif ($choice -eq '1') {
+            Should -Invoke Show-GovernanceOperationCompletion -Times 1 -Exactly -ParameterFilter {
+                @($Summary | Where-Object { $_.Label -eq 'Ausgewählte Member' }).Count -eq 1 -and
+                @($Summary | Where-Object { $_.Label -eq 'Neu onboardet' }).Count -eq 1 -and
+                @($Summary | Where-Object { $_.Label -eq 'Fehlgeschlagen' }).Count -eq 1
+            }
+        }
         elseif ($choice -eq '5') {
             Should -Invoke Show-GovernanceOperationCompletion -Times 1 -Exactly -ParameterFilter {
                 @($Summary | Where-Object { $_.Label -eq 'Verarbeitete Member' }).Count -eq 1 -and
@@ -1608,6 +1723,166 @@ Describe 'Operator menu display and routing' {
         $script:CapturedCall['GovernedTenantFqdn'] | Should -BeExactly 'member2.example.com'
         $script:CapturedCall['RelationshipStatus'] | Should -BeExactly 'Active'
         $ui.ReadCount | Should -Be 5
+    }
+
+    It 'discovers onboarding status before allowing only eligible candidates for option 1' {
+        $global:GovernanceToolkitSessionContext = $script:FakeStartupContext
+        $candidates = @(
+            New-GovernanceOnboardingCandidate -MemberName 'Member 1' -MemberTenantFqdn 'member1.example.com' -MemberTenantId $script:MemberId -Status 'NotOnboarded' -Reason 'Neu'
+            New-GovernanceOnboardingCandidate -MemberName 'Member 2' -MemberTenantFqdn 'member2.example.com' -MemberTenantId '00000000-0000-0000-0000-0000000000b3' -Status 'PendingOnboarding' -PendingInitialRequestCount 1 -Reason 'Fortsetzen'
+            New-GovernanceOnboardingCandidate -MemberName 'Member 3' -MemberTenantFqdn 'member3.example.com' -MemberTenantId '00000000-0000-0000-0000-0000000000b4' -Status 'AlreadyOnboarded' -ActiveRelationshipCount 1 -Reason 'Aktiv'
+        )
+        $script:OnboardingRoutingOrder = [System.Collections.Generic.List[string]]::new()
+        Mock Write-GovernanceOnboardingCandidateSummary {
+            $script:OnboardingRoutingOrder.Add('summary')
+        }
+        Mock Read-GovernanceOnboardingActionSelection {
+            $script:OnboardingRoutingOrder.Add('action')
+            'One'
+        }
+        Mock Read-GovernanceOnboardingMemberSelection {
+            $script:OnboardingRoutingOrder.Add('member')
+            @($Candidate | Where-Object Status -eq 'PendingOnboarding')
+        }
+        Mock Invoke-GovernanceToolkitScript {
+            $script:OnboardingRoutingOrder.Add([string] $ScriptName)
+
+            if ($ScriptName -eq 'Find-GovernanceTenantOnboardingCandidate.ps1') {
+                return $candidates
+            }
+
+            New-GovernanceOnboardingResult -MemberName 'Member 2' -MemberTenantFqdn ([string] $Parameters.GovernedTenantFqdn) -MemberTenantId '00000000-0000-0000-0000-0000000000b3' -Status 'Onboarded'
+        }
+
+        $outcome = Invoke-GovernanceToolkitSelection -Selection '1' -MasterFqdn 'master.example.com' -ConfigPath $script:FakeStartupContext.ConfigurationPath -CommonOptions $script:CommonOpts -HostUi (New-FakeHostUi)
+
+        $outcome.Completed | Should -BeTrue
+        @($outcome.Output | Where-Object Status -eq 'AlreadyOnboarded').Count | Should -Be 1
+        @($outcome.Output | Where-Object Status -eq 'Onboarded').Count | Should -Be 1
+        $script:OnboardingRoutingOrder[0] | Should -BeExactly 'Find-GovernanceTenantOnboardingCandidate.ps1'
+        $script:OnboardingRoutingOrder[1] | Should -BeExactly 'summary'
+        $script:OnboardingRoutingOrder[2] | Should -BeExactly 'action'
+        $script:OnboardingRoutingOrder[3] | Should -BeExactly 'member'
+        Should -Invoke Invoke-GovernanceToolkitScript -Times 1 -Exactly -ParameterFilter {
+            $ScriptName -eq 'Invoke-GovernanceTenantOnboarding.ps1' -and
+            $Parameters.GovernedTenantFqdn -eq 'member2.example.com'
+        }
+    }
+
+    It 'processes all eligible onboarding candidates sequentially through the focused script' {
+        $global:GovernanceToolkitSessionContext = $script:FakeStartupContext
+        $script:OnboardedMembers = [System.Collections.Generic.List[string]]::new()
+        $candidates = @(
+            New-GovernanceOnboardingCandidate -MemberName 'Member 1' -MemberTenantFqdn 'member1.example.com' -Status 'NotOnboarded'
+            New-GovernanceOnboardingCandidate -MemberName 'Member 2' -MemberTenantFqdn 'member2.example.com' -Status 'PendingOnboarding'
+        )
+        Mock Invoke-GovernanceToolkitScript {
+            if ($ScriptName -eq 'Find-GovernanceTenantOnboardingCandidate.ps1') {
+                return $candidates
+            }
+
+            $member = [string] $Parameters.GovernedTenantFqdn
+            $script:OnboardedMembers.Add($member)
+            New-GovernanceOnboardingResult -MemberName $member -MemberTenantFqdn $member -Status 'Onboarded'
+        }
+        Mock Read-GovernanceOnboardingActionSelection { 'All' }
+        Mock Write-GovernanceOnboardingCandidateSummary {}
+
+        $outcome = Invoke-GovernanceToolkitSelection -Selection '1' -MasterFqdn 'master.example.com' -ConfigPath $script:FakeStartupContext.ConfigurationPath -CommonOptions $script:CommonOpts -HostUi (New-FakeHostUi)
+
+        $outcome.Completed | Should -BeTrue
+        @($script:OnboardedMembers) | Should -Be @('member1.example.com', 'member2.example.com')
+        Should -Invoke Invoke-GovernanceToolkitScript -Times 2 -Exactly -ParameterFilter {
+            $ScriptName -eq 'Invoke-GovernanceTenantOnboarding.ps1'
+        }
+    }
+
+    It 'returns to the main menu from option 1 without executing onboarding on H' {
+        $global:GovernanceToolkitSessionContext = $script:FakeStartupContext
+        Mock Invoke-GovernanceToolkitScript {
+            if ($ScriptName -eq 'Find-GovernanceTenantOnboardingCandidate.ps1') {
+                return @(
+                    New-GovernanceOnboardingCandidate -MemberName 'Member 1' -MemberTenantFqdn 'member1.example.com' -Status 'NotOnboarded'
+                )
+            }
+
+            throw 'Onboarding script must not run after H'
+        }
+        Mock Read-GovernanceOnboardingActionSelection { 'Back' }
+        Mock Write-GovernanceOnboardingCandidateSummary {}
+
+        $outcome = Invoke-GovernanceToolkitSelection -Selection '1' -MasterFqdn 'master.example.com' -ConfigPath $script:FakeStartupContext.ConfigurationPath -CommonOptions $script:CommonOpts -HostUi (New-FakeHostUi)
+
+        $outcome.Completed | Should -BeFalse
+        @($outcome.Output).Count | Should -Be 0
+        Should -Invoke Invoke-GovernanceToolkitScript -Times 0 -Exactly -ParameterFilter {
+            $ScriptName -eq 'Invoke-GovernanceTenantOnboarding.ps1'
+        }
+    }
+
+    It 'reports a successful no-action completion when all configured Members are already onboarded' {
+        $global:GovernanceToolkitSessionContext = $script:FakeStartupContext
+        Mock Invoke-GovernanceToolkitScript {
+            if ($ScriptName -eq 'Find-GovernanceTenantOnboardingCandidate.ps1') {
+                return @(
+                    New-GovernanceOnboardingCandidate -MemberName 'Member 1' -MemberTenantFqdn 'member1.example.com' -MemberTenantId $script:MemberId -Status 'AlreadyOnboarded' -ActiveRelationshipCount 1
+                    New-GovernanceOnboardingCandidate -MemberName 'Member 2' -MemberTenantFqdn 'member2.example.com' -MemberTenantId '00000000-0000-0000-0000-0000000000b3' -Status 'AlreadyOnboarded' -ActiveRelationshipCount 2
+                )
+            }
+
+            throw 'No onboarding action is expected.'
+        }
+        Mock Read-GovernanceOnboardingActionSelection { throw 'No onboarding submenu is expected.' }
+
+        $captured = @(
+            Invoke-GovernanceToolkitSelection -Selection '1' -MasterFqdn 'master.example.com' -ConfigPath $script:FakeStartupContext.ConfigurationPath -CommonOptions $script:CommonOpts -HostUi (New-FakeHostUi) *>&1
+        )
+        $outcome = @($captured | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] })[-1]
+        $lines = @(Get-CapturedConsoleLines -Output $captured)
+
+        @($outcome.Output).Count | Should -Be 2
+        @($outcome.Output | Where-Object Status -eq 'AlreadyOnboarded').Count | Should -Be 2
+        @($lines | Where-Object { $_ -like '*Alle konfigurierten Member sind bereits onboardet.*' }).Count |
+            Should -Be 1
+        @($lines | Where-Object { $_ -like '*Es ist keine Onboarding-Aktion erforderlich.*' }).Count |
+            Should -Be 1
+        Should -Invoke Invoke-GovernanceToolkitScript -Times 0 -Exactly -ParameterFilter {
+            $ScriptName -eq 'Invoke-GovernanceTenantOnboarding.ps1'
+        }
+    }
+
+    It 'offers only numbered eligible onboarding candidates and accepts H without arbitrary FQDN input' {
+        $candidate = @(
+            New-GovernanceOnboardingCandidate -MemberName 'Member 1' -MemberTenantFqdn 'member1.example.com' -Status 'NotOnboarded'
+            New-GovernanceOnboardingCandidate -MemberName 'Member 2' -MemberTenantFqdn 'member2.example.com' -Status 'AlreadyOnboarded'
+        )
+        $ui = New-FakeHostUi -Answers @('member2.example.com', 'H')
+
+        $captured = @(Read-GovernanceOnboardingMemberSelection -Candidate $candidate -HostUi $ui *>&1)
+        $selected = @($captured | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] })
+        $lines = @(Get-CapturedConsoleLines -Output $captured)
+
+        @($selected | Where-Object { $null -ne $_ }).Count | Should -Be 0
+        $lines | Should -Contain '[1] Member 1 | member1.example.com | NotOnboarded'
+        @($lines | Where-Object { $_ -like '*member2.example.com*' }).Count | Should -Be 0
+        @($lines | Where-Object { $_ -like '*Bitte eine sichtbare Member-Nummer oder*' }).Count | Should -Be 1
+    }
+
+    It 'labels mixed all-candidate onboarding explicitly and offers pending resume only when applicable' {
+        $candidate = @(
+            New-GovernanceOnboardingCandidate -MemberName 'Member 1' -MemberTenantFqdn 'member1.example.com' -Status 'NotOnboarded'
+            New-GovernanceOnboardingCandidate -MemberName 'Member 2' -MemberTenantFqdn 'member2.example.com' -Status 'PendingOnboarding'
+        )
+        $ui = New-FakeHostUi -Answers @('H')
+
+        $captured = @(Read-GovernanceOnboardingActionSelection -Candidate $candidate -HostUi $ui *>&1)
+        $choice = @($captured | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] })[-1]
+        $lines = @(Get-CapturedConsoleLines -Output $captured)
+
+        $choice | Should -BeExactly 'Back'
+        $lines | Should -Contain '[2] Alle noch nicht und ausstehend onboardbaren Member onboarden'
+        $lines | Should -Contain '[3] Ausstehendes Onboarding fortsetzen'
+        $lines | Should -Contain '[H] Zurück zum Hauptmenü'
     }
 }
 
@@ -1869,8 +2144,42 @@ $initialGlobalContext = [bool](Get-Variable -Name GovernanceToolkitSessionContex
         $isolatedResult.Member1State | Should -BeExactly 'New'
         $isolatedResult.MasterKey | Should -BeExactly 'Master::eb4c6179-22d7-4a47-8c17-37a039a639a6'
         @($isolatedResult.StoredProperties | Where-Object {
-                $_ -match 'Token|Role|Claims'
+                $_ -match 'AccessToken|RefreshToken|Authorization'
             }).Count | Should -Be 0
+    }
+
+    It 'loads ForceAccountSelection from the deployed AzureApiEngine module and uses Prompt.SelectAccount in source' {
+        $modulePath = Join-Path -Path $script:RelationshipsRoot -ChildPath 'AzureApiEngine\AzureApiEngine.psd1'
+        $engineRoot = Join-Path -Path (Split-Path -Path $script:RelationshipsRoot -Parent | Split-Path -Parent) -ChildPath 'azureapiengine-main@39321808e97'
+        $engineSourcePath = Join-Path -Path $engineRoot -ChildPath 'src\AzureApiEngine\Core\MultiTenantMsalProvider.cs'
+        $commandSourcePath = Join-Path -Path $engineRoot -ChildPath 'src\AzureApiEngine\Commands\ConnectAzureApiEngineCommand.cs'
+        $escapedModulePath = $modulePath.Replace("'", "''")
+        $isolatedCode = @'
+$ErrorActionPreference = 'Stop'
+Import-Module '__MODULE__' -Force
+$command = Get-Command Connect-AzureApiEngine -ErrorAction Stop
+[pscustomobject]@{
+    ForceAccountSelection = $command.Parameters.ContainsKey('ForceAccountSelection')
+    LoginHint             = $command.Parameters.ContainsKey('LoginHint')
+} | ConvertTo-Json -Compress
+'@
+        $isolatedCode = $isolatedCode.Replace('__MODULE__', $escapedModulePath)
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($isolatedCode))
+        $processOutput = & pwsh -NoProfile -NonInteractive -EncodedCommand $encoded 2>&1
+        $exitCode = $LASTEXITCODE
+
+        $exitCode | Should -Be 0
+        $moduleResult = ($processOutput | Out-String).Trim() | ConvertFrom-Json
+        $moduleResult.ForceAccountSelection | Should -BeTrue
+        $moduleResult.LoginHint | Should -BeTrue
+
+        $source = [System.IO.File]::ReadAllText($engineSourcePath)
+        $source | Should -Match 'forceAccountSelection'
+        $source | Should -Match 'interactive\s*=\s*interactive\.WithPrompt\(Prompt\.SelectAccount\)'
+        $source | Should -Match 'SelectCachedAccount\(accounts, loginHint, forceAccountSelection\)'
+        $commandSource = [System.IO.File]::ReadAllText($commandSourcePath)
+        $commandSource | Should -Match 'SwitchParameter ForceAccountSelection'
+        $commandSource | Should -Match '(?s)AcquireInteractiveAsync\(.*LoginHint,\s*ForceAccountSelection\.IsPresent'
     }
 
     It 'accepts every whole PIM duration from 1 through 8' -ForEach @(1, 2, 3, 4, 5, 6, 7, 8) {
@@ -2665,8 +2974,11 @@ Describe 'Authentication dispatch and read-only vs state-changing operator scrip
             ConnectedTenants       = [System.Collections.Generic.List[string]]::new()
             GraphCalls             = [System.Collections.Generic.List[object]]::new()
             CustomRelationships    = $null
+            CustomInvitations      = $null
+            CustomMasterRequests   = $null
             RelationshipTerminated = $false
             RelationshipCreated    = $false
+            InvitationCreated      = $false
         }
 
         Mock Import-Module {}
@@ -2732,10 +3044,33 @@ Describe 'Authentication dispatch and read-only vs state-changing operator scrip
             }
             if ($Method -eq 'GET' -and $Url -like '*/tenantGovernance/governanceRelationships*') {
                 if ($null -ne $state.CustomRelationships) {
+                    $customRelationships = [System.Collections.Generic.List[object]]::new()
+
+                    foreach ($relationship in @($state.CustomRelationships)) {
+                        $customRelationships.Add($relationship)
+                    }
+
+                    if ($state.RelationshipCreated) {
+                        $customRelationships.Add([pscustomobject]@{
+                                id                 = 'relcurrent-0000-0000-0000-000000000001'
+                                governingTenantId  = $state.MasterId
+                                governedTenantId   = $state.MemberId
+                                governedTenantName = 'Member Bank'
+                                status             = 'active'
+                                createdType        = 'approvedByAdmin'
+                                policySnapshot     = [pscustomobject]@{
+                                    policyId                               = 'tpl-bnk-01'
+                                    version                                = '2'
+                                    delegatedAdministrationRoleAssignments = @()
+                                    multiTenantApplicationsToProvision     = @()
+                                }
+                            })
+                    }
+
                     return @([pscustomobject]@{
                             Success    = $true
                             StatusCode = 200
-                            Body       = [pscustomobject]@{ value = @($state.CustomRelationships) }
+                            Body       = [pscustomobject]@{ value = $customRelationships.ToArray() }
                         })
                 }
 
@@ -2810,10 +3145,33 @@ Describe 'Authentication dispatch and read-only vs state-changing operator scrip
                 return @([pscustomobject]@{ Success = $true; StatusCode = 200; Body = [pscustomobject]@{ value = $rels.ToArray() } })
             }
             if ($Method -eq 'GET' -and $Url -like '*/tenantGovernance/governanceInvitations*') {
-                return @([pscustomobject]@{ Success = $true; StatusCode = 200; Body = [pscustomobject]@{ value = @() } })
+                $invitations = if ($null -ne $state.CustomInvitations) {
+                    @($state.CustomInvitations)
+                }
+                elseif ($state.InvitationCreated) {
+                    @(
+                        [pscustomobject]@{
+                            id                    = 'invitation-initial-01'
+                            governingTenantId     = $state.MasterId
+                            governedTenantId      = $state.MemberId
+                            governingTenantName   = 'Master'
+                            governedTenantName    = 'Member Bank'
+                            createdDateTime       = [DateTime]::UtcNow.AddMinutes(-1).ToString('o')
+                            expirationDateTime    = [DateTime]::UtcNow.AddDays(1).ToString('o')
+                        }
+                    )
+                }
+                else {
+                    @()
+                }
+
+                return @([pscustomobject]@{ Success = $true; StatusCode = 200; Body = [pscustomobject]@{ value = $invitations } })
             }
             if ($Method -eq 'GET' -and $Url -like '*/tenantGovernance/governanceRequests*') {
-                $reqs = if ($TenantId -eq $state.MemberId) {
+                $reqs = if ($null -ne $state.CustomMasterRequests) {
+                    @($state.CustomMasterRequests)
+                }
+                elseif ($TenantId -eq $state.MemberId) {
                     @(
                         [pscustomobject]@{
                             id                 = 'req-open-01'
@@ -2834,6 +3192,22 @@ Describe 'Authentication dispatch and read-only vs state-changing operator scrip
                     @()
                 }
                 return @([pscustomobject]@{ Success = $true; StatusCode = 200; Body = [pscustomobject]@{ value = $reqs } })
+            }
+            if ($Method -eq 'POST' -and $Url -like '*/tenantGovernance/governanceInvitations') {
+                $state.InvitationCreated = $true
+                return @([pscustomobject]@{
+                        Success    = $true
+                        StatusCode = 201
+                        Body       = [pscustomobject]@{
+                            id                    = 'invitation-initial-01'
+                            governingTenantId     = $state.MasterId
+                            governedTenantId      = $state.MemberId
+                            governingTenantName   = 'Master'
+                            governedTenantName    = 'Member Bank'
+                            createdDateTime       = [DateTime]::UtcNow.ToString('o')
+                            expirationDateTime    = [DateTime]::UtcNow.AddDays(1).ToString('o')
+                        }
+                    })
             }
             if ($Method -eq 'POST' -and $Url -like '*/tenantGovernance/governanceRequests') {
                 return @([pscustomobject]@{
@@ -3471,6 +3845,457 @@ Describe 'Authentication dispatch and read-only vs state-changing operator scrip
         Should -Invoke Connect-AzureApiEngine -Times 1 -Exactly
         Should -Invoke Stop-AzureApiEngine -Times 1 -Exactly
         Should -Invoke Show-GovernanceOperationCompletion -Times 0 -Exactly
+    }
+
+    It 'routes Start-GovernanceToolkit.ps1 -Action 1 to onboarding discovery and preserves no-change semantics' {
+        Mock Show-GovernanceOperationCompletion {}
+        $results = @(
+            & $script:LauncherPath -Action '1' -GoverningTenantFqdn 'master.example.com' -ConfigurationPath $global:ToolkitTest.ConfigFile -RoleActivationDurationHours 2 -EngineModulePath $global:ToolkitTest.EngineFolder 6>$null
+        )
+
+        $results.Count | Should -Be 1
+        $results[0].Status | Should -BeExactly 'AlreadyOnboarded'
+        $results[0].Error | Should -BeNullOrEmpty
+        @($global:ToolkitTest.ConnectedTenants) | Should -Be @($global:ToolkitTest.MasterId)
+        @($global:ToolkitTest.GraphCalls | Where-Object { $_.Method -ne 'GET' }) | Should -BeNullOrEmpty
+        Should -Invoke Connect-AzureApiEngine -Times 1 -Exactly
+        Should -Invoke Stop-AzureApiEngine -Times 1 -Exactly
+    }
+
+    It 'discovers an active Member as AlreadyOnboarded without Member authentication or mutation' {
+        $scriptPath = Join-Path -Path $script:RelationshipsRoot -ChildPath 'Find-GovernanceTenantOnboardingCandidate.ps1'
+        $candidate = @(
+            & $scriptPath -GoverningTenantFqdn 'master.example.com' -ConfigurationPath $global:ToolkitTest.ConfigFile -EngineModulePath $global:ToolkitTest.EngineFolder 6>$null
+        )
+
+        $candidate.Count | Should -Be 1
+        $candidate[0].Status | Should -BeExactly 'AlreadyOnboarded'
+        $candidate[0].ActiveRelationshipCount | Should -Be 2
+        $candidate[0].MemberTenantId | Should -BeExactly $global:ToolkitTest.MemberId
+        $candidate[0].Error | Should -BeNullOrEmpty
+        @($global:ToolkitTest.ConnectedTenants) | Should -Be @($global:ToolkitTest.MasterId)
+        @($global:ToolkitTest.GraphCalls | Where-Object { $_.Method -ne 'GET' }) | Should -BeNullOrEmpty
+        @($global:ToolkitTest.GraphCalls | Where-Object { $_.Url -like '*/governancePolicyTemplates*' }) |
+            Should -BeNullOrEmpty
+        @($global:ToolkitTest.GraphCalls | Where-Object { $_.Url -like '*/governanceRequests*' }) |
+            Should -BeNullOrEmpty
+    }
+
+    It 'matches onboarding relationships by governedTenantId and not by duplicate display name' {
+        $global:ToolkitTest.CustomRelationships = @(
+            [pscustomobject]@{
+                id                 = 'rel-same-name-other-tenant'
+                governingTenantId  = $global:ToolkitTest.MasterId
+                governedTenantId   = '00000000-0000-0000-0000-0000000000f4'
+                governedTenantName = 'Member Bank'
+                status             = 'active'
+                policySnapshot     = [pscustomobject]@{ policyId = 'tpl-bnk-01'; version = '2' }
+            }
+        )
+        $scriptPath = Join-Path -Path $script:RelationshipsRoot -ChildPath 'Find-GovernanceTenantOnboardingCandidate.ps1'
+
+        $candidate = & $scriptPath -GoverningTenantFqdn 'master.example.com' -ConfigurationPath $global:ToolkitTest.ConfigFile -EngineModulePath $global:ToolkitTest.EngineFolder 6>$null
+
+        $candidate.Status | Should -BeExactly 'NotOnboarded'
+        $candidate.ActiveRelationshipCount | Should -Be 0
+        $candidate.MemberTenantId | Should -BeExactly $global:ToolkitTest.MemberId
+    }
+
+    It 'classifies a valid invitation without active relationships as PendingOnboarding' {
+        $global:ToolkitTest.CustomRelationships = @()
+        $global:ToolkitTest.CustomInvitations = @(
+            [pscustomobject]@{
+                id                    = 'invite-valid'
+                governingTenantId     = $global:ToolkitTest.MasterId
+                governedTenantId      = $global:ToolkitTest.MemberId
+                governedTenantName    = 'Member Bank'
+                createdDateTime       = [DateTime]::UtcNow.AddMinutes(-5).ToString('o')
+                expirationDateTime    = [DateTime]::UtcNow.AddHours(2).ToString('o')
+            }
+        )
+        $scriptPath = Join-Path -Path $script:RelationshipsRoot -ChildPath 'Find-GovernanceTenantOnboardingCandidate.ps1'
+
+        $candidate = & $scriptPath -GoverningTenantFqdn 'master.example.com' -ConfigurationPath $global:ToolkitTest.ConfigFile -EngineModulePath $global:ToolkitTest.EngineFolder 6>$null
+
+        $candidate.Status | Should -BeExactly 'PendingOnboarding'
+        $candidate.InvitationId | Should -BeExactly 'invite-valid'
+        $candidate.InvitationStatus | Should -BeExactly 'Valid'
+        $candidate.ActiveRelationshipCount | Should -Be 0
+    }
+
+    It 'classifies a pending initial request without an invitation as PendingOnboarding' {
+        $global:ToolkitTest.CustomRelationships = @()
+        $global:ToolkitTest.CustomMasterRequests = @(
+            [pscustomobject]@{
+                id                 = 'request-pending-initial'
+                governingTenantId  = $global:ToolkitTest.MasterId
+                governedTenantId   = $global:ToolkitTest.MemberId
+                status             = 'pending'
+                expirationDateTime = [DateTime]::UtcNow.AddDays(2).ToString('o')
+                policySnapshot     = [pscustomobject]@{ policyId = 'tpl-bnk-01'; version = '2' }
+            }
+        )
+        $scriptPath = Join-Path -Path $script:RelationshipsRoot -ChildPath 'Find-GovernanceTenantOnboardingCandidate.ps1'
+
+        $candidate = & $scriptPath -GoverningTenantFqdn 'master.example.com' -ConfigurationPath $global:ToolkitTest.ConfigFile -EngineModulePath $global:ToolkitTest.EngineFolder 6>$null
+
+        $candidate.Status | Should -BeExactly 'PendingOnboarding'
+        $candidate.PendingInitialRequestCount | Should -Be 1
+        $candidate.InvitationStatus | Should -BeExactly 'None'
+    }
+
+    It 'returns a structured ResolutionFailed candidate for an unknown configured selection before Graph authentication' {
+        $scriptPath = Join-Path -Path $script:RelationshipsRoot -ChildPath 'Find-GovernanceTenantOnboardingCandidate.ps1'
+
+        {
+            & $scriptPath -GoverningTenantFqdn 'master.example.com' -GovernedTenantFqdn 'unknown.example.com' -ConfigurationPath $global:ToolkitTest.ConfigFile -EngineModulePath $global:ToolkitTest.EngineFolder 6>$null
+        } | Should -Throw -ExpectedMessage '*steht nicht in der Konfiguration*'
+        @($global:ToolkitTest.ConnectedTenants).Count | Should -Be 0
+    }
+
+    It 'returns ResolutionFailed for a configured Member whose canonical tenant ID cannot be resolved' {
+        Mock Resolve-AzureTenantId {
+            if ($Tenant -eq 'master.example.com') {
+                return $global:ToolkitTest.MasterId
+            }
+
+            return ''
+        }
+        $scriptPath = Join-Path -Path $script:RelationshipsRoot -ChildPath 'Find-GovernanceTenantOnboardingCandidate.ps1'
+
+        $candidate = & $scriptPath -GoverningTenantFqdn 'master.example.com' -GovernedTenantFqdn 'member.example.com' -ConfigurationPath $global:ToolkitTest.ConfigFile -EngineModulePath $global:ToolkitTest.EngineFolder 6>$null
+
+        $candidate.Status | Should -BeExactly 'ResolutionFailed'
+        $candidate.MemberTenantId | Should -BeNullOrEmpty
+        $candidate.Error | Should -Match 'konnte nicht ermittelt'
+        @($global:ToolkitTest.GraphCalls | Where-Object { $_.Url -like '*/governanceRelationships*' }).Count |
+            Should -Be 0
+    }
+
+    It 'creates only genuinely absent initial requests when onboarding needs multiple templates' {
+        $masterSession = [pscustomobject]@{
+            Engine     = $global:ToolkitTest.FakeEngine
+            Kind       = 'Master'
+            TenantFqdn = 'master.example.com'
+            TenantId   = $global:ToolkitTest.MasterId
+        }
+        $templates = @(
+            [pscustomobject]@{ Id = 'tpl-1'; DisplayName = 'Bnk-Tier1-01'; Version = 1 }
+            [pscustomobject]@{ Id = 'tpl-2'; DisplayName = 'Bnk-Tier1-02'; Version = 1 }
+        )
+        $existing = @(
+            [pscustomobject]@{
+                Id       = 'request-existing-1'
+                PolicyId = 'tpl-1'
+                Status   = 'pending'
+            }
+        )
+        $script:InitialRequestWork = $null
+        Mock Invoke-RequestCreation {
+            $script:InitialRequestWork = @($Work)
+            return [pscustomobject]@{
+                Sent = @(
+                    [pscustomobject]@{
+                        Template  = $templates[1]
+                        Kind      = 'Initial'
+                        RequestId = 'request-new-2'
+                        Request   = [pscustomobject]@{ Id = 'request-new-2'; PolicyId = 'tpl-2'; Status = 'pending' }
+                    }
+                )
+                Current     = 0
+                FailedCount = 0
+                Problems    = @()
+            }
+        }
+
+        $requestPlan = Use-GovernanceSession -Session $masterSession -ScriptBlock {
+            New-GovernanceInitialRequest -RequiredTemplate $templates -ExistingPendingRequest $existing -MasterTenantId $global:ToolkitTest.MasterId -MemberTenantId $global:ToolkitTest.MemberId -MemberFqdn 'member.example.com'
+        }
+
+        $requestPlan.InitialRequestsFound | Should -Be 1
+        $requestPlan.Created | Should -Be 1
+        @($requestPlan.Sent).Count | Should -Be 2
+        @($script:InitialRequestWork).Count | Should -Be 1
+        $script:InitialRequestWork[0].Template.Id | Should -BeExactly 'tpl-2'
+        $script:InitialRequestWork[0].Kind | Should -BeExactly 'Initial'
+    }
+
+    It 'requires a valid invitation when pending requests cover only part of a multi-template onboarding' {
+        $masterSession = [pscustomobject]@{
+            Engine       = $global:ToolkitTest.FakeEngine
+            Kind         = 'Master'
+            TenantFqdn   = 'master.example.com'
+            TenantId     = $global:ToolkitTest.MasterId
+            RoleEndUtc   = [DateTime]::UtcNow.AddHours(1)
+            Account      = 'admin@master.example.com'
+        }
+        $templates = @(
+            [pscustomobject]@{ Id = 'tpl-1'; DisplayName = 'Bnk-Tier1-01'; Version = 1 }
+            [pscustomobject]@{ Id = 'tpl-2'; DisplayName = 'Bnk-Tier1-02'; Version = 1 }
+        )
+        $existingRequest = [pscustomobject]@{
+            Id       = 'request-existing-1'
+            PolicyId = 'tpl-1'
+            Status   = 'pending'
+        }
+        $candidate = New-GovernanceOnboardingCandidate -MemberName 'Member Bank' -MemberTenantFqdn 'member.example.com' -MemberTenantId $global:ToolkitTest.MemberId -Status 'PendingOnboarding' -PendingInitialRequestCount 1
+        $plan = [pscustomobject]@{
+            Candidate       = $candidate
+            Templates       = $templates
+            Invitations     = @()
+            ValidInvitation = $null
+            PendingRequests = @($existingRequest)
+            Relationships   = @()
+            Group           = 'tenantGroupBank'
+            Prefix          = 'Bnk'
+        }
+        $script:GetOrCreateInvitationCalls = 0
+        Mock Get-GovernanceOnboardingPlan { $plan }
+        Mock Assert-InvitationsEnabled {}
+        Mock Get-GovernanceRelationship { @() }
+        Mock Get-OrCreateGovernanceInvitation {
+            $script:GetOrCreateInvitationCalls++
+            [pscustomobject]@{
+                Invitation   = [pscustomobject]@{ Id = 'invitation-new' }
+                InvitationId = 'invitation-new'
+                Created      = $true
+                Reused       = $false
+                Skipped      = $false
+            }
+        }
+        Mock Confirm-GovernanceInvitation {
+            [pscustomobject]@{ Id = 'invitation-new'; ExpirationUtc = [DateTime]::UtcNow.AddDays(1) }
+        }
+        Mock New-GovernanceInitialRequest {
+            [pscustomobject]@{
+                Sent                 = @(
+                    [pscustomobject]@{ Template = $templates[0]; Kind = 'Initial'; RequestId = 'request-existing-1'; Request = $existingRequest }
+                    [pscustomobject]@{ Template = $templates[1]; Kind = 'Initial'; RequestId = 'request-new-2'; Request = [pscustomobject]@{ Id = 'request-new-2'; PolicyId = 'tpl-2'; Status = 'pending' } }
+                )
+                InitialRequestsFound = 1
+                Created              = 1
+                Current              = 0
+                FailedCount          = 0
+                Problems             = @()
+                Work                 = @([pscustomobject]@{ Template = $templates[1]; Kind = 'Initial' })
+            }
+        }
+        Mock Invoke-GovernanceInitialRequestAcceptance {
+            $accepted = @(
+                [pscustomobject]@{ Template = $templates[0]; Kind = 'Initial'; RequestId = 'request-existing-1'; ExpectedVersion = 1 }
+                [pscustomobject]@{ Template = $templates[1]; Kind = 'Initial'; RequestId = 'request-new-2'; ExpectedVersion = 1 }
+            )
+            [pscustomobject]@{
+                Acceptance = [pscustomobject]@{ Accepted = $accepted; Skipped = @(); Failed = @(); Pending = 0; Stopped = $false; Problems = @() }
+                Accepted   = $accepted
+                Skipped    = @()
+                Failed     = @()
+                Verified   = $accepted
+                Unverified = @()
+            }
+        }
+        Mock Test-GovernanceOnboardingResult {
+            [pscustomobject]@{ Complete = $true; Relationships = @(); Expected = $templates; Verified = @($templates); Missing = @() }
+        }
+        Mock Invoke-MemberGovernanceOperation {
+            $memberSession = [pscustomobject]@{
+                Engine     = $global:ToolkitTest.FakeEngine
+                Kind       = 'Member'
+                TenantFqdn = 'member.example.com'
+                TenantId   = $global:ToolkitTest.MemberId
+                Account    = 'admin@member.example.com'
+            }
+            Use-GovernanceSession -Session $memberSession -ScriptBlock {
+                & $Operation $memberSession
+            }
+        }
+
+        $result = @(
+            Use-GovernanceSession -Session $masterSession -ScriptBlock {
+                Invoke-GovernanceTenantOnboardingBatch -MasterSession $masterSession -Engine $global:ToolkitTest.FakeEngine -GoverningTenantFqdn 'master.example.com' -ConfigurationPath $global:ToolkitTest.ConfigFile -GovernedTenantFqdn 'member.example.com' -TimeoutSeconds 120 -Confirm:$false
+            }
+        )
+
+        $result.Count | Should -Be 1
+        $result[0].Status | Should -BeExactly 'Onboarded'
+        $script:GetOrCreateInvitationCalls | Should -Be 1
+        $result[0].InvitationCreated | Should -BeTrue
+        $result[0].InitialRequestsFound | Should -Be 1
+        $result[0].InitialRequestsCreated | Should -Be 1
+    }
+
+    It 'verifies an existing pending request against its accepted initial snapshot version rather than a later template version' {
+        $masterSession = [pscustomobject]@{
+            Engine     = $global:ToolkitTest.FakeEngine
+            Kind       = 'Master'
+            TenantFqdn = 'master.example.com'
+            TenantId   = $global:ToolkitTest.MasterId
+        }
+        $template = [pscustomobject]@{ Id = 'tpl-1'; DisplayName = 'Bnk-Tier1-01'; Version = 2 }
+        $accepted = [pscustomobject]@{
+            Template        = $template
+            Kind            = 'Initial'
+            RequestId       = 'request-old'
+            ExpectedVersion = 1
+        }
+        Mock Get-GovernanceRelationship {
+            @(
+                [pscustomobject]@{
+                    id                = 'relationship-initial'
+                    governingTenantId = $global:ToolkitTest.MasterId
+                    governedTenantId  = $global:ToolkitTest.MemberId
+                    status            = 'active'
+                    policySnapshot    = [pscustomobject]@{ policyId = 'tpl-1'; version = '1' }
+                }
+            )
+        }
+
+        $verification = Use-GovernanceSession -Session $masterSession -ScriptBlock {
+            Test-GovernanceOnboardingResult -MasterTenantId $global:ToolkitTest.MasterId -MemberTenantId $global:ToolkitTest.MemberId -RequiredTemplate @($template) -Accepted @($accepted)
+        }
+
+        $verification.Complete | Should -BeTrue
+        @($verification.Verified).Count | Should -Be 1
+        @($verification.Missing).Count | Should -Be 0
+    }
+
+    It 'returns AlreadyOnboarded from the focused onboarding script without Member authentication or mutation' {
+        $scriptPath = Join-Path -Path $script:RelationshipsRoot -ChildPath 'Invoke-GovernanceTenantOnboarding.ps1'
+
+        $result = & $scriptPath -GoverningTenantFqdn 'master.example.com' -GovernedTenantFqdn 'member.example.com' -ConfigurationPath $global:ToolkitTest.ConfigFile -EngineModulePath $global:ToolkitTest.EngineFolder -Confirm:$false 6>$null
+
+        $result.Status | Should -BeExactly 'AlreadyOnboarded'
+        $result.Error | Should -BeNullOrEmpty
+        $result.AuthenticationIdentity | Should -BeNullOrEmpty
+        @($global:ToolkitTest.ConnectedTenants) | Should -Be @($global:ToolkitTest.MasterId)
+        @($global:ToolkitTest.GraphCalls | Where-Object { $_.Method -ne 'GET' }) | Should -BeNullOrEmpty
+    }
+
+    It 'returns Skipped under -WhatIf without authenticating to the Member or mutating initial state' {
+        $global:ToolkitTest.CustomRelationships = @()
+        $scriptPath = Join-Path -Path $script:RelationshipsRoot -ChildPath 'Invoke-GovernanceTenantOnboarding.ps1'
+
+        $result = & $scriptPath -GoverningTenantFqdn 'master.example.com' -GovernedTenantFqdn 'member.example.com' -ConfigurationPath $global:ToolkitTest.ConfigFile -EngineModulePath $global:ToolkitTest.EngineFolder -WhatIf 6>$null
+
+        $result.Status | Should -BeExactly 'Skipped'
+        $result.Error | Should -BeNullOrEmpty
+        @($global:ToolkitTest.ConnectedTenants) | Should -Be @($global:ToolkitTest.MasterId)
+        @($global:ToolkitTest.GraphCalls | Where-Object { $_.Method -ne 'GET' }) | Should -BeNullOrEmpty
+    }
+
+    It 'onboards a NotOnboarded Member through invitation, initial request, acceptance and verification only' {
+        $global:ToolkitTest.CustomRelationships = @()
+        $scriptPath = Join-Path -Path $script:RelationshipsRoot -ChildPath 'Invoke-GovernanceTenantOnboarding.ps1'
+
+        $result = & $scriptPath -GoverningTenantFqdn 'master.example.com' -GovernedTenantFqdn 'member.example.com' -ConfigurationPath $global:ToolkitTest.ConfigFile -EngineModulePath $global:ToolkitTest.EngineFolder -Confirm:$false 6>$null
+
+        $result.Status | Should -BeExactly 'Onboarded' -Because ([string] $result.Error)
+        $result.InvitationCreated | Should -BeTrue
+        $result.InitialRequestsCreated | Should -Be 1
+        $result.RequestsAccepted | Should -Be 1
+        $result.RelationshipsExpected | Should -Be 1
+        $result.RelationshipsVerified | Should -Be 1
+        $result.RequestsFailed | Should -Be 0
+        $result.Error | Should -BeNullOrEmpty
+        @($global:ToolkitTest.ConnectedTenants) | Should -Be @($global:ToolkitTest.MasterId, $global:ToolkitTest.MemberId)
+        @($global:ToolkitTest.GraphCalls | Where-Object {
+                $_.Method -eq 'POST' -and $_.Url -like '*/governanceInvitations'
+            }).Count | Should -Be 1
+        @($global:ToolkitTest.GraphCalls | Where-Object {
+                $_.Method -eq 'POST' -and $_.Url -like '*/governanceRequests'
+            }).Count | Should -Be 1
+        @($global:ToolkitTest.GraphCalls | Where-Object {
+                $_.Method -eq 'PATCH' -and $_.Url -like '*/governanceRequests/*'
+            }).Count | Should -Be 1
+        @($global:ToolkitTest.GraphCalls | Where-Object {
+                $_.Method -eq 'PATCH' -and $_.Url -like '*/governanceRelationships/*'
+            }).Count | Should -Be 0
+    }
+
+    It 'resumes PendingOnboarding without recreating its existing initial request' {
+        $existingRequest = [pscustomobject]@{
+            id                 = 'req-existing-initial'
+            governingTenantId  = $global:ToolkitTest.MasterId
+            governedTenantId   = $global:ToolkitTest.MemberId
+            status             = 'pending'
+            expirationDateTime = [DateTime]::UtcNow.AddDays(2).ToString('o')
+            policySnapshot     = [pscustomobject]@{ policyId = 'tpl-bnk-01'; version = '2' }
+        }
+        $global:ToolkitTest.CustomRelationships = @()
+        $global:ToolkitTest.CustomMasterRequests = @($existingRequest)
+        $global:ToolkitTest.CustomInvitations = @()
+        $scriptPath = Join-Path -Path $script:RelationshipsRoot -ChildPath 'Invoke-GovernanceTenantOnboarding.ps1'
+
+        $result = & $scriptPath -GoverningTenantFqdn 'master.example.com' -GovernedTenantFqdn 'member.example.com' -ConfigurationPath $global:ToolkitTest.ConfigFile -EngineModulePath $global:ToolkitTest.EngineFolder -Confirm:$false 6>$null
+
+        $result.Status | Should -BeExactly 'Onboarded'
+        $result.InitialRequestsFound | Should -Be 1
+        $result.InitialRequestsCreated | Should -Be 0
+        @($global:ToolkitTest.GraphCalls | Where-Object {
+                $_.Method -eq 'POST' -and $_.Url -like '*/governanceRequests'
+            }).Count | Should -Be 0
+        @($global:ToolkitTest.GraphCalls | Where-Object {
+                $_.Method -eq 'POST' -and $_.Url -like '*/governanceInvitations'
+            }).Count | Should -Be 0
+    }
+
+    It 'returns PendingOnboarding when the operator skips an initial request' {
+        $global:ToolkitTest.CustomRelationships = @()
+        $global:ToolkitTest.CustomMasterRequests = @(
+            [pscustomobject]@{
+                id                 = 'req-existing-initial'
+                governingTenantId  = $global:ToolkitTest.MasterId
+                governedTenantId   = $global:ToolkitTest.MemberId
+                status             = 'pending'
+                expirationDateTime = [DateTime]::UtcNow.AddDays(2).ToString('o')
+                policySnapshot     = [pscustomobject]@{ policyId = 'tpl-bnk-01'; version = '2' }
+            }
+        )
+        Mock Approve-GovernanceRequest { 'Declined' }
+        $scriptPath = Join-Path -Path $script:RelationshipsRoot -ChildPath 'Invoke-GovernanceTenantOnboarding.ps1'
+
+        $result = & $scriptPath -GoverningTenantFqdn 'master.example.com' -GovernedTenantFqdn 'member.example.com' -ConfigurationPath $global:ToolkitTest.ConfigFile -EngineModulePath $global:ToolkitTest.EngineFolder -Confirm:$false 6>$null
+
+        $result.Status | Should -BeExactly 'PendingOnboarding'
+        $result.RequestsSkipped | Should -Be 1
+        $result.RequestsAccepted | Should -Be 0
+        $result.RelationshipsVerified | Should -Be 0
+        $result.Error | Should -BeNullOrEmpty
+    }
+
+    It 'returns Failed for an initial request Graph failure without treating onboarding as pending' {
+        $global:ToolkitTest.CustomRelationships = @()
+        Mock New-GovernanceRequest { throw 'Graph request creation failed' }
+        $scriptPath = Join-Path -Path $script:RelationshipsRoot -ChildPath 'Invoke-GovernanceTenantOnboarding.ps1'
+
+        $result = & $scriptPath -GoverningTenantFqdn 'master.example.com' -GovernedTenantFqdn 'member.example.com' -ConfigurationPath $global:ToolkitTest.ConfigFile -EngineModulePath $global:ToolkitTest.EngineFolder -Confirm:$false 6>$null
+
+        $result.Status | Should -BeExactly 'Failed'
+        $result.RequestsFailed | Should -BeGreaterThan 0
+        $result.Error | Should -Match 'konnte nicht angelegt'
+        @($global:ToolkitTest.GraphCalls | Where-Object {
+                $_.Method -eq 'PATCH' -and $_.Url -like '*/governanceRelationships/*'
+            }).Count | Should -Be 0
+    }
+
+    It 'returns Failed when an accepted initial request cannot be verified in Master001' {
+        $global:ToolkitTest.CustomRelationships = @()
+        Mock Confirm-AcceptedRelationship {
+            [pscustomobject]@{
+                Verified   = @()
+                Unverified = @($Accepted)
+            }
+        }
+        $scriptPath = Join-Path -Path $script:RelationshipsRoot -ChildPath 'Invoke-GovernanceTenantOnboarding.ps1'
+
+        $result = & $scriptPath -GoverningTenantFqdn 'master.example.com' -GovernedTenantFqdn 'member.example.com' -ConfigurationPath $global:ToolkitTest.ConfigFile -EngineModulePath $global:ToolkitTest.EngineFolder -Confirm:$false 6>$null
+
+        $result.Status | Should -BeExactly 'Failed'
+        $result.RequestsAccepted | Should -Be 1
+        $result.Error | Should -Match 'nicht als aktive Beziehung verifiziert'
+        @($global:ToolkitTest.GraphCalls | Where-Object {
+                $_.Method -eq 'PATCH' -and $_.Url -like '*/governanceRelationships/*'
+            }).Count | Should -Be 0
     }
 
     It 'ignores an invalid supplied PIM duration when the Master role is already active' {

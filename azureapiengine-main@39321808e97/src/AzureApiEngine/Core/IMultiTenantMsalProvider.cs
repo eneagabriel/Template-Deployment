@@ -144,6 +144,30 @@ public interface IMultiTenantMsalProvider
         => AcquireInteractiveAsync(tenantId, scopes, clientId, redirectUri, ct);
 
     /// <summary>
+    /// Erwirbt interaktiv ein Benutzer-Token und erlaubt dem Aufrufer, bei
+    /// einem neuen Tenant explizit die MSAL-Kontoauswahl zu erzwingen.
+    /// </summary>
+    /// <param name="tenantId">Kanonische Tenant-ID oder Authority-Domäne.</param>
+    /// <param name="scopes">Angeforderte Berechtigungsumfänge.</param>
+    /// <param name="clientId">Public-Client-ID.</param>
+    /// <param name="redirectUri">Optionale Redirect-URI.</param>
+    /// <param name="loginHint">Nur bei Reauthentication desselben Tenants zulässiger Kontohinweis.</param>
+    /// <param name="forceAccountSelection">
+    /// Erzwingt <c>Prompt.SelectAccount</c> und deaktiviert die automatische Auswahl des ersten
+    /// gecachten Kontos. Der Wert ist bei einem neuen Member-Tenant zu setzen.
+    /// </param>
+    /// <param name="ct">CancellationToken.</param>
+    Task<TokenEntry> AcquireInteractiveAsync(
+        string tenantId,
+        string[] scopes,
+        string clientId,
+        string? redirectUri,
+        string? loginHint,
+        bool forceAccountSelection,
+        CancellationToken ct = default)
+        => AcquireInteractiveAsync(tenantId, scopes, clientId, redirectUri, loginHint, ct);
+
+    /// <summary>
     /// Prüft, ob für den angegebenen Tenant/Scope eine Tokenakquise über diesen
     /// Provider grundsätzlich möglich ist (App-Registrierung vorhanden).
     /// <para>

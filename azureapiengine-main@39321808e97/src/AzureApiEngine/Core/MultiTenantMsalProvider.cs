@@ -281,11 +281,35 @@ public sealed class MultiTenantMsalProvider : IMultiTenantMsalProvider
         string? redirectUri,
         string? loginHint,
         CancellationToken ct = default)
+        => await AcquireInteractiveAsync(
+                tenantId,
+                scopes,
+                clientId,
+                redirectUri,
+                loginHint,
+                forceAccountSelection: false,
+                ct)
+            .ConfigureAwait(false);
+
+    /// <inheritdoc />
+    public async Task<TokenEntry> AcquireInteractiveAsync(
+        string tenantId,
+        string[] scopes,
+        string clientId,
+        string? redirectUri,
+        string? loginHint,
+        bool forceAccountSelection,
+        CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
         if (scopes is null || scopes.Length == 0)
             throw new ArgumentException("At least one scope must be provided.", nameof(scopes));
+        if (forceAccountSelection && !string.IsNullOrWhiteSpace(loginHint))
+            throw new ArgumentException(
+                "ForceAccountSelection darf nicht mit LoginHint kombiniert werden; ein Kontohinweis gilt nur " +
+                "für eine Neuanmeldung im identischen Tenant-Kontext.",
+                nameof(loginHint));
 
         var key = $"{tenantId}::{clientId}::{redirectUri ?? "<default>"}";
 
@@ -324,10 +348,7 @@ public sealed class MultiTenantMsalProvider : IMultiTenantMsalProvider
             tenantId: tenantId);
 
         var accounts = await app.GetAccountsAsync().ConfigureAwait(false);
-        var first = string.IsNullOrWhiteSpace(loginHint)
-            ? accounts.FirstOrDefault()
-            : accounts.FirstOrDefault(account =>
-                string.Equals(account.Username, loginHint, StringComparison.OrdinalIgnoreCase));
+        var first = SelectCachedAccount(accounts, loginHint, forceAccountSelection);
 
         AuthenticationResult result;
 
@@ -350,7 +371,9 @@ public sealed class MultiTenantMsalProvider : IMultiTenantMsalProvider
                 var interactive = app.AcquireTokenInteractive(scopes)
                     .WithUseEmbeddedWebView(false);
 
-                if (!string.IsNullOrWhiteSpace(loginHint))
+                if (forceAccountSelection)
+                    interactive = interactive.WithPrompt(Prompt.SelectAccount);
+                else if (!string.IsNullOrWhiteSpace(loginHint))
                     interactive = interactive.WithLoginHint(loginHint);
 
                 result = await interactive.ExecuteAsync(ct).ConfigureAwait(false);
@@ -361,7 +384,9 @@ public sealed class MultiTenantMsalProvider : IMultiTenantMsalProvider
             var interactive = app.AcquireTokenInteractive(scopes)
                 .WithUseEmbeddedWebView(false);
 
-            if (!string.IsNullOrWhiteSpace(loginHint))
+            if (forceAccountSelection)
+                interactive = interactive.WithPrompt(Prompt.SelectAccount);
+            else if (!string.IsNullOrWhiteSpace(loginHint))
                 interactive = interactive.WithLoginHint(loginHint);
 
             result = await interactive.ExecuteAsync(ct).ConfigureAwait(false);
@@ -376,6 +401,28 @@ public sealed class MultiTenantMsalProvider : IMultiTenantMsalProvider
             tenantId: result.TenantId);
 
         return new TokenEntry(result.AccessToken, result.ExpiresOn, result.TenantId, upn);
+    }
+
+    /// <summary>
+    /// Wählt ein gecachtes Konto nur innerhalb des aktuellen Tenant-Clients. Wird für den ersten
+    /// Login eines neuen Members explizite Kontoauswahl verlangt, liefert die Funktion absichtlich
+    /// keinen Account, sodass der anschließende interaktive Pfad mit Prompt.SelectAccount läuft.
+    /// </summary>
+    internal static IAccount? SelectCachedAccount(
+        IEnumerable<IAccount> accounts,
+        string? loginHint,
+        bool forceAccountSelection)
+    {
+        ArgumentNullException.ThrowIfNull(accounts);
+
+        if (forceAccountSelection)
+            return null;
+
+        if (string.IsNullOrWhiteSpace(loginHint))
+            return accounts.FirstOrDefault();
+
+        return accounts.FirstOrDefault(account =>
+            string.Equals(account.Username, loginHint, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <inheritdoc />

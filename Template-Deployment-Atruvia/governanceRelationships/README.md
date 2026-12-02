@@ -41,7 +41,7 @@ Verarbeitung, nacheinander und pro Member isoliert.
 
 | Bereich | Menüpunkt | Fokussiertes Skript |
 | --- | --- | --- |
-| ONBOARDING | `[1]` Invoke-GovernanceRelationship – vollständigen 3-Wege-Handshake für einen oder alle Member ausführen | `Invoke-GovernanceRelationship.ps1` |
+| ONBOARDING | `[1]` Invoke-GovernanceTenantOnboarding – noch nicht verwaltete Member über den initialen 3-Wege-Handshake onboarden | `Invoke-GovernanceTenantOnboarding.ps1` |
 | ERMITTLUNG UND VERGLEICH (lesend) | `[2]` Get-GovernanceTemplate – Templates mit Rollen- und Anwendungszuweisungen anzeigen | `Get-GovernanceTemplate.ps1` |
 | ERMITTLUNG UND VERGLEICH (lesend) | `[3]` Get-GovernanceRelationship – gefilterte Governance-Beziehungen aller Member anzeigen | `Get-GovernanceRelationship.ps1` |
 | ERMITTLUNG UND VERGLEICH (lesend) | `[4]` Get-GovernanceRelationshipForMember – gefilterte Beziehungen eines validierten Member-FQDN anzeigen | `Get-GovernanceRelationship.ps1` |
@@ -52,6 +52,93 @@ Verarbeitung, nacheinander und pro Member isoliert.
 | BEREINIGUNG | `[9]` Remove-GovernanceRelationshipCandidate – verwaiste oder leere Beziehungen nach Bestätigung beenden | `Remove-GovernanceRelationshipCandidate.ps1` |
 | VOLLSTÄNDIGER ABLAUF | `[10]` Invoke-GovernanceRelationshipForMember – einen Member vollständig abgleichen | `Invoke-GovernanceRelationship.ps1` |
 | VOLLSTÄNDIGER ABLAUF | `[11]` Invoke-GovernanceRelationship – alle konfigurierten Member vollständig abgleichen | `Invoke-GovernanceRelationship.ps1` |
+
+### Fokussiertes Initial-Onboarding über Option [1]
+
+Option `[1]` ist ausschließlich für Member ohne aktive Governance-Beziehung zuständig. Vor der Auswahl führt das
+Toolkit in Master001 die schreibfreie
+`Find-GovernanceTenantOnboardingCandidate.ps1`-Ermittlung aus. Dabei wird jeder konfigurierte FQDN in die kanonische
+Tenant-ID aufgelöst; Beziehungen werden ausschließlich über `governedTenantId` zugeordnet. Ein gleichlautender
+Anzeigename spielt für den Match keine Rolle.
+
+Für jeden konfigurierten Member wird genau eines der folgenden Kandidatenfelder ausgegeben:
+
+| Status | Bedeutung |
+| --- | --- |
+| `AlreadyOnboarded` | Mindestens eine aktive Governance-Beziehung existiert. Fehlende oder veraltete zusätzliche Templates sind Beziehungspflege, kein Onboarding. |
+| `NotOnboarded` | Keine aktive Beziehung, keine gültige Initial-Einladung und kein passender offener Initial-Request. |
+| `PendingOnboarding` | Keine aktive Beziehung, aber eine gültige Einladung oder ein passender offener Initial-Request erlaubt die Fortsetzung. |
+| `ResolutionFailed` | FQDN/Tenant-ID, Konfiguration oder der Master-only-Discovery-Zustand konnten nicht zuverlässig ermittelt werden. |
+
+Option `[1]` zeigt anschließend nur `NotOnboarded`- und `PendingOnboarding`-Kandidaten zur Auswahl an. Der Operator
+wählt genau einen Kandidaten, alle Kandidaten oder nur ausstehendes Onboarding. Bereits onboardete Member werden als
+erfolgreicher No-change-Zustand berichtet; sie lösen weder eine Member-Anmeldung noch Einladung, Request oder Annahme
+aus. Sind alle Member bereits onboardet, endet die Operation erfolgreich ohne Onboarding-Aktion.
+
+Der fokussierte Ablauf besteht ausschließlich aus:
+
+```text
+Member -> Master   gültige Einladung wiederverwenden oder initial erzeugen
+Master -> Member   nur noch fehlende Initial-Requests der Tenant-Gruppe anlegen
+Member             jeden vorhandenen oder neuen Initial-Request explizit bestätigen
+Master             aktive Beziehung je erwarteter Template-ID und Version verifizieren
+```
+
+Direkte schreibfreie Kandidatenermittlung:
+
+```powershell
+$candidateParameters = @{
+    GoverningTenantFqdn = '6hys28.onmicrosoft.com'
+    ConfigurationPath   = '.\governanceRelationships\6hys28.onmicrosoft.com'
+}
+$candidate = .\governanceRelationships\Find-GovernanceTenantOnboardingCandidate.ps1 @candidateParameters
+$candidate | Format-Table MemberName, MemberTenantFqdn, Status, ActiveRelationshipCount, PendingInitialRequestCount
+```
+
+Direktes Initial-Onboarding eines genau konfigurierten Members:
+
+```powershell
+$onboardingParameters = @{
+    GoverningTenantFqdn       = '6hys28.onmicrosoft.com'
+    ConfigurationPath         = '.\governanceRelationships\6hys28.onmicrosoft.com'
+    GovernedTenantFqdn        = 'm365x61557987.onmicrosoft.com'
+    RoleActivationDurationHours = 4
+}
+$result = .\governanceRelationships\Invoke-GovernanceTenantOnboarding.ps1 @onboardingParameters
+$result | Format-List
+```
+
+Ohne `-GovernedTenantFqdn` verarbeitet der direkte fokussierte Aufruf alle konfigurierten Member. Das Menü selbst
+ermittelt und präsentiert die Kandidatenliste; das fokussierte Skript verwendet bei direkter Ausführung kein `Read-Host`.
+
+Das Onboarding-Ergebnis enthält:
+
+```text
+MemberName, MemberTenantFqdn, MemberTenantId, Status, InvitationId,
+InvitationCreated, InvitationReused, TemplatesRequired, InitialRequestsFound,
+InitialRequestsCreated, RequestsAccepted, RequestsSkipped, RequestsFailed,
+RelationshipsExpected, RelationshipsVerified, AuthenticationIdentity,
+StartedAt, CompletedAt, Duration, Error, Diagnostics
+```
+
+Ergebnisstatus:
+
+| Status | Bedeutung |
+| --- | --- |
+| `Onboarded` | Alle erwarteten Initial-Beziehungen sind mit der erwarteten Template-ID und Version aktiv verifiziert. |
+| `AlreadyOnboarded` | Vor der Operation bestand mindestens eine aktive Beziehung; es wurde keine Onboarding-Mutation durchgeführt. |
+| `PendingOnboarding` | Requests wurden noch nicht bestätigt oder bleiben offen, ohne technischen Fehler. |
+| `Skipped` | Die Onboarding-Aktion oder Einladung wurde durch den Operator beziehungsweise `-WhatIf` nicht ausgeführt. |
+| `Failed` | Anmeldung, Autorisierung, Graph, Request-Erstellung/-Annahme, Tenant-Validierung oder Verifikation ist technisch fehlgeschlagen. |
+
+Option `[1]` verarbeitet absichtlich keine `Stale`-Aktualisierung, keinen Wartungs-PendingRequest-Backlog eines bereits
+onboardeten Members, keine `OtherGroup`-, `Orphan`- oder `Empty`-Bereinigung und keine Terminierung. Diese Aufgaben
+bleiben bei `[5]`, `[6]`, `[7]`, `[8]` und `[9]`.
+
+`Invoke-GovernanceRelationship.ps1` bleibt weiterhin direkt aufrufbar. Die sichtbaren Aktionen `[10]` und `[11]` behalten
+in diesem Refactor vorübergehend ihre bisherige, uneingeschränkte End-to-End-Semantik und werden nicht still auf den
+neuen Onboarding-Vertrag umgelenkt. Sie sind Übergangseinstiege; eine spätere Maintenance-/Update-Operation ist nicht
+Teil dieser Änderung.
 
 Die Beziehungsansichten `[3]` und `[4]` fragen im interaktiven Betrieb den Statusfilter ab; `[1] Nur aktive
 Beziehungen` ist die Vorgabe. `[2]` zeigt ausschließlich `terminated`, `[3]` alle zurückgegebenen Beziehungen.

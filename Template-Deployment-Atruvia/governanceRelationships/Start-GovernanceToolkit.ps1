@@ -202,11 +202,11 @@ function Get-GovernanceFailedMemberResult {
     .DESCRIPTION
     Diese rein lesende Klassifizierungsfunktion wird in der Member-Dispatcher- und der Launcher-Nachverarbeitung
     verwendet. Toolkit-Operationen liefern unterschiedliche Geschäftsobjekte: Templates, Beziehungen und
-    Beendigungskandidaten besitzen nicht zwingend eine Status-Eigenschaft, während End-to-End-, Request- und
-    Beendigungsabläufe Member-Ergebnisse mit den Eigenschaften Member und Status zurückgeben. Die Funktion prüft
-    deshalb beide Eigenschaften ausdrücklich, bevor Status gelesen wird. Operationserläuterungen und ErrorRecords
-    bleiben getrennt im Diagnosespeicher; die Funktion verändert weder Ausgabeobjekte noch Tenant-Zustand und ruft
-    Microsoft Graph nicht auf.
+    Beendigungskandidaten besitzen nicht zwingend eine Status-Eigenschaft, während End-to-End-, Request-,
+    Beendigungs- und Onboarding-Abläufe Member-Ergebnisse mit Member oder MemberTenantFqdn sowie Status zurückgeben.
+    Die Funktion prüft deshalb beide möglichen Memberfelder und Status ausdrücklich, bevor Failed gelesen wird.
+    Operationserläuterungen und ErrorRecords bleiben getrennt im Diagnosespeicher; die Funktion verändert weder
+    Ausgabeobjekte noch Tenant-Zustand und ruft Microsoft Graph nicht auf.
 
     .PARAMETER Output
     Beliebige, eventuell null oder leere Ausgabe eines fokussierten Operator-Skripts.
@@ -216,7 +216,8 @@ function Get-GovernanceFailedMemberResult {
     oder mit künstlichen Status-Eigenschaften ergänzt.
 
     .NOTES
-    Member und Status bilden den bestehenden gemeinsamen Marker der strukturierten Member-Ergebnisschemata.
+    Member oder MemberTenantFqdn und Status bilden den bestehenden gemeinsamen Marker der strukturierten
+    Member-Ergebnisschemata.
     #>
     param(
         [AllowNull()]
@@ -230,6 +231,11 @@ function Get-GovernanceFailedMemberResult {
         }
 
         $memberProperty = $outputItem.PSObject.Properties['Member']
+
+        if ($null -eq $memberProperty) {
+            $memberProperty = $outputItem.PSObject.Properties['MemberTenantFqdn']
+        }
+
         $statusProperty = $outputItem.PSObject.Properties['Status']
 
         if ($null -eq $memberProperty -or $null -eq $statusProperty) {
@@ -454,7 +460,7 @@ function Get-GovernanceToolkitOperationIdentity {
     )
 
     $mapping = @{
-        '1'  = [pscustomobject]@{ Operation = 'Member onboarden'; BusinessStep = 'Drei-Wege-Governance-Handshake ausführen'; DisplayName = 'Member-Tenant onboarden'; ResultLabel = 'Verarbeitete Member' }
+        '1'  = [pscustomobject]@{ Operation = 'Member-Tenant initial onboarden'; BusinessStep = 'Initiale Governance-Drei-Wege-Onboardings ausführen'; DisplayName = 'Member-Tenants onboarden'; ResultLabel = 'Ausgewählte Member' }
         '2'  = [pscustomobject]@{ Operation = 'Governance-Templates lesen'; BusinessStep = 'Policy Templates in Master001 ermitteln'; DisplayName = 'Governance Policy Templates anzeigen'; ResultLabel = 'Angezeigte Templates' }
         '3'  = [pscustomobject]@{ Operation = 'Governance-Beziehungen lesen'; BusinessStep = 'Alle Beziehungen in Master001 ermitteln'; DisplayName = 'Governance-Beziehungen anzeigen'; ResultLabel = 'Angezeigte Ergebnisse' }
         '4'  = [pscustomobject]@{ Operation = 'Member-Beziehungen lesen'; BusinessStep = 'Beziehungen eines Members ermitteln'; DisplayName = 'Governance-Beziehungen für Member anzeigen'; ResultLabel = 'Angezeigte Ergebnisse' }
@@ -1028,26 +1034,91 @@ function Invoke-GovernanceToolkitSelection {
     switch ($choice) {
         '1' {
             if ($null -ne $sessionContext) {
-                $selectedMembers = @(
-                    Select-GovernanceToolkitMember -ConfiguredMember $configuredMembers -RequestedMember $nonEmptyMembers -HostUi $HostUi
-                )
                 $callParams['ConfigurationPath'] = $resolvedConfiguration
-                $output = @(
-                    Invoke-GovernanceToolkitMemberScript -ScriptName 'Invoke-GovernanceRelationship.ps1' -SelectedMember $selectedMembers -Parameters $callParams -SupportsStateChange -MemberSessionRequired -HostUi $HostUi
+                $candidateParameters = @{}
+
+                foreach ($key in $callParams.Keys) {
+                    $candidateParameters[$key] = $callParams[$key]
+                }
+
+                if ($nonEmptyMembers.Count -gt 0) {
+                    $candidateParameters['GovernedTenantFqdn'] = $nonEmptyMembers
+                }
+
+                # Option [1] ermittelt den Initial-Onboarding-Zustand vor jeder Member-Auswahl rein in Master001.
+                $candidates = @(
+                    Invoke-GovernanceToolkitScript -ScriptName 'Find-GovernanceTenantOnboardingCandidate.ps1' -Parameters $candidateParameters
                 )
+                Write-GovernanceOnboardingCandidateSummary -Candidate $candidates
+                $eligibleCandidates = @(
+                    $candidates | Where-Object { [string] $_.Status -in @('NotOnboarded', 'PendingOnboarding') }
+                )
+                $nonActionResults = @(
+                    foreach ($candidate in @($candidates | Where-Object { [string] $_.Status -in @('AlreadyOnboarded', 'ResolutionFailed') })) {
+                        ConvertTo-GovernanceOnboardingCandidateResult -Candidate $candidate
+                    }
+                )
+                $selectedCandidates = @()
+
+                if ($nonEmptyMembers.Count -gt 0) {
+                    $selectedCandidates = $eligibleCandidates
+                }
+                elseif ($eligibleCandidates.Count -eq 0) {
+                    if (@($candidates | Where-Object { [string] $_.Status -ne 'AlreadyOnboarded' }).Count -eq 0) {
+                        Write-Log -Symbol Done -Message 'Alle konfigurierten Member sind bereits onboardet.'
+                        Write-Log -Message 'Es ist keine Onboarding-Aktion erforderlich.'
+                    }
+                    else {
+                        Write-Log -Level WARN -Message 'Es liegen keine sicher ausführbaren Onboarding-Kandidaten vor.'
+                    }
+                }
+                else {
+                    $actionSelection = Read-GovernanceOnboardingActionSelection -Candidate $candidates -HostUi $HostUi
+
+                    switch ($actionSelection) {
+                        'One' {
+                            $selectedCandidate = Read-GovernanceOnboardingMemberSelection -Candidate $eligibleCandidates -HostUi $HostUi
+
+                            if ($null -eq $selectedCandidate) {
+                                return [pscustomobject]@{ Quit = $false; Handled = $true; Completed = $false; Output = @() }
+                            }
+
+                            $selectedCandidates = @($selectedCandidate)
+                        }
+                        'All' {
+                            $selectedCandidates = $eligibleCandidates
+                        }
+                        'Pending' {
+                            $selectedCandidates = @(
+                                $eligibleCandidates | Where-Object { [string] $_.Status -eq 'PendingOnboarding' }
+                            )
+                        }
+                        'Back' {
+                            return [pscustomobject]@{ Quit = $false; Handled = $true; Completed = $false; Output = @() }
+                        }
+                    }
+                }
+
+                $actionResults = @()
+
+                if ($selectedCandidates.Count -gt 0) {
+                    $selectedMemberFqdns = @($selectedCandidates | ForEach-Object { [string] $_.MemberTenantFqdn })
+                    $actionResults = @(
+                        Invoke-GovernanceToolkitMemberScript -ScriptName 'Invoke-GovernanceTenantOnboarding.ps1' -SelectedMember $selectedMemberFqdns -Parameters $callParams -SupportsStateChange -MemberSessionRequired -HostUi $HostUi
+                    )
+                }
+
+                $output = @($nonActionResults) + $actionResults
             }
             else {
                 $singleMember = if ($nonEmptyMembers.Count -gt 0) { $nonEmptyMembers[0] } else { '' }
-                $singleMember = Read-GovernanceOperatorInput -Prompt 'Zu onboardender Member-Tenant FQDN' -ParameterName 'GovernedTenantFqdn' -CurrentValue $singleMember -HostUi $HostUi
-                $suggestedCfg = Resolve-ToolkitDefaultConfigurationPath -MasterFqdn $resolvedMaster -CurrentPath $ConfigPath
-                $resolvedCfg = Read-GovernanceOperatorInput -Prompt 'Pfad zu governanceRelationships.json für den Drei-Wege-Handshake' -ParameterName 'ConfigurationPath' -CurrentValue $ConfigPath -DefaultValue $suggestedCfg -AllowEmpty -HostUi $HostUi
-                $callParams['GovernedTenantFqdn'] = @($singleMember)
+                $callParams['ConfigurationPath'] = $ConfigPath
 
-                if (-not [string]::IsNullOrWhiteSpace($resolvedCfg)) {
-                    $callParams['ConfigurationPath'] = $resolvedCfg
+                if (-not [string]::IsNullOrWhiteSpace($singleMember)) {
+                    $callParams['GovernedTenantFqdn'] = @($singleMember)
                 }
 
-                $output = @(Invoke-GovernanceToolkitScript -ScriptName 'Invoke-GovernanceRelationship.ps1' -Parameters $callParams -SupportsStateChange)
+                $output = @(Invoke-GovernanceToolkitScript -ScriptName 'Invoke-GovernanceTenantOnboarding.ps1' -Parameters $callParams -SupportsStateChange)
             }
         }
         '2' {
@@ -1282,10 +1353,13 @@ function Invoke-GovernanceToolkitSelection {
         }
     }
 
-    # Die drei getrennten Reconciliation-Operationen erzeugen ihre fachliche Übersicht genau einmal im Launcher.
+    # Onboarding sowie die drei getrennten Reconciliation-Operationen erzeugen ihre Fachübersicht im Launcher.
     # Direkte Skriptaufrufe rendern dieselben Funktionen selbst, nachdem kein Toolkit-Kontext vorhanden ist.
     if ($null -ne $sessionContext) {
-        if ($choice -eq '5') {
+        if ($choice -eq '1') {
+            Write-GovernanceOnboardingResultSummary -Result $output
+        }
+        elseif ($choice -eq '5') {
             Write-GovernanceComparisonSummary -Result $output
         }
         elseif ($choice -eq '6') {
@@ -1490,7 +1564,12 @@ function Start-GovernanceToolkitSession {
                     $failedResults = @(Get-GovernanceFailedMemberResult -Output $outcome.Output)
 
                     foreach ($failedResult in $failedResults) {
-                        $failedTenant = [string] (Get-SafeProperty -InputObject $failedResult -Name 'Member' -Default $resolvedMaster)
+                        $failedTenant = [string] (Get-SafeProperty -InputObject $failedResult -Name 'MemberTenantFqdn' -Default '')
+
+                        if ([string]::IsNullOrWhiteSpace($failedTenant)) {
+                            $failedTenant = [string] (Get-SafeProperty -InputObject $failedResult -Name 'Member' -Default $resolvedMaster)
+                        }
+
                         $registeredError = Get-GovernanceOperationError -Tenant $failedTenant
 
                         if ($null -eq $registeredError -and $failedTenant -ne $resolvedMaster) {
@@ -1561,7 +1640,12 @@ function Start-GovernanceToolkitSession {
                         HostUi        = $HostUi
                     }
 
-                    if ($choice -eq '5') {
+                    if ($choice -eq '1') {
+                        $completionParameters.Summary = @(
+                            Get-GovernanceOnboardingCompletionSummary -Result @($outcome.Output)
+                        )
+                    }
+                    elseif ($choice -eq '5') {
                         $comparisonOverview = Get-GovernanceComparisonOverview -Result @($outcome.Output)
                         $completionParameters.Summary = @(
                             [pscustomobject]@{ Label = 'Verarbeitete Member'; Count = $comparisonOverview.ProcessedMembers }

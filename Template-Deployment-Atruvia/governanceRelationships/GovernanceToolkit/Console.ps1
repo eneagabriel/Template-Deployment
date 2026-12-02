@@ -657,8 +657,118 @@ function Write-SignInNotice {
         $text = (
             "Anmeldung am Member ${fqdn}: Bitte ein für diesen Member autorisiertes Konto auswählen. Zulässig sind ein " +
             'lokales Member-Konto oder ein autorisiertes Master/GDAP-Konto. Ein Konto eines anderen Members wird ' +
-            "nicht automatisch übernommen. $window"
+            "nicht automatisch übernommen; die Kontoauswahl wird für diesen neuen Tenant explizit geöffnet. $window"
         )
+    }
+
+    function Read-GovernanceRolePropagationDecision {
+        <#
+        .SYNOPSIS
+        Liest nach erfolgreicher PIM-Aktivierung die bewusste W/R/A-Entscheidung zur Token-Neuausstellung.
+
+        .DESCRIPTION
+        Diese reine Konsolen- und Eingabefunktion erscheint nur, wenn Tenant, Konto, Scopes und PIM-Aktivierungszeitfenster
+        bereits gültig sind, die erwartete Rollentemplate-ID aber noch im wids-Claim des neu ausgestellten Tokens fehlt.
+        W wartet zehn Sekunden außerhalb dieser Funktion im Authentifizierungspfad, R fordert das Token sofort erneut an
+        und A bricht ausschließlich den aktuellen Member als fachlich ausstehend ab. Die Funktion öffnet selbst kein
+        Browserfenster, ruft Microsoft Graph nicht auf und verändert keinen Token.
+
+        .PARAMETER RoleName
+        Anzeigename der erfolgreich über PIM bereitgestellten Rolle.
+
+        .PARAMETER TenantFqdn
+        FQDN des unveränderten Ziel-Tenants.
+
+        .PARAMETER Account
+        Erwarteter UPN, der für alle Tokenversuche gleich bleiben muss.
+
+        .PARAMETER ActivationStartUtc
+        Start der erfolgreichen PIM-Aktivierung in UTC.
+
+        .PARAMETER ActivationEndUtc
+        Ende der erfolgreichen PIM-Aktivierung in UTC.
+
+        .PARAMETER Attempt
+        Nummer des gerade fehlgeschlagenen, bereits ausgestellten Tokenversuchs.
+
+        .PARAMETER MaximumAttempts
+        Maximal erlaubte Anzahl frisch angeforderter Tokens.
+
+        .PARAMETER HostUi
+        Optionale Host-UI für deterministische Offline-Pester-Tests.
+
+        .OUTPUTS
+        System.String. Wait, Retry oder Abort.
+
+        .NOTES
+        Die Tasten sind absichtlich eindeutig. Mehrfache Browserfenster werden niemals automatisch oder ohne diese
+        Operatorinformation geöffnet.
+        #>
+        param(
+            [Parameter(Mandatory)]
+            [string] $RoleName,
+
+            [Parameter(Mandatory)]
+            [string] $TenantFqdn,
+
+            [Parameter(Mandatory)]
+            [string] $Account,
+
+            [AllowNull()]
+            [object] $ActivationStartUtc = $null,
+
+            [AllowNull()]
+            [object] $ActivationEndUtc = $null,
+
+            [Parameter(Mandatory)]
+            [ValidateRange(1, 3)]
+            [int] $Attempt,
+
+            [Parameter(Mandatory)]
+            [ValidateRange(1, 3)]
+            [int] $MaximumAttempts,
+
+            [AllowNull()]
+            [object] $HostUi = $null
+        )
+
+        $startText = if ($null -eq $ActivationStartUtc) { 'unbekannt' } else { ([DateTime] $ActivationStartUtc).ToLocalTime().ToString('dd.MM.yyyy HH:mm:ss') }
+        $endText = if ($null -eq $ActivationEndUtc) { 'unbekannt' } else { ([DateTime] $ActivationEndUtc).ToLocalTime().ToString('dd.MM.yyyy HH:mm:ss') }
+        $lines = @(
+            ''
+            "Die PIM-Rolle „$RoleName“ wurde erfolgreich aktiviert, ist aber noch nicht im neuen Token enthalten."
+            ''
+            "Tenant: $TenantFqdn"
+            "Konto:  $Account"
+            "Aktivierungszeit: $startText–$endText"
+            ''
+            "Versuch $Attempt von $MaximumAttempts."
+            ''
+            '[W] 10 Sekunden warten und Token erneut anfordern'
+            '[R] Token jetzt erneut anfordern'
+            '[A] Vorgang abbrechen'
+            ''
+        )
+
+        foreach ($line in $lines) {
+            $safeLine = Protect-SensitiveText -Value $line
+            Write-Log -Message $safeLine -ConsoleLine @(New-ConsoleSegment -Text $safeLine)
+        }
+
+        $ui = if ($null -ne $HostUi) { $HostUi } else { $Host.UI }
+
+        while ($true) {
+            Write-Log -Symbol Wait -Message 'Auswahl eingeben:'
+            $choice = ([string] $ui.ReadLine()).Trim().ToUpperInvariant()
+
+            switch ($choice) {
+                'W' { return 'Wait' }
+                'R' { return 'Retry' }
+                'A' { return 'Abort' }
+            }
+
+            Write-Log -Level WARN -Message 'Bitte [W], [R] oder [A] eingeben.'
+        }
     }
 
     Write-Log -Message $text -Symbol Wait -Highlight
@@ -2105,6 +2215,358 @@ function Write-TemplatePlan {
 # Interaktive Menü- und Operator-Darstellungsfunktionen des Toolkits
 # ---------------------------------------------------------------------------
 
+function Get-GovernanceOnboardingCandidateOverview {
+    <#
+    .SYNOPSIS
+    Aggregiert reine Onboarding-Kandidatenzähler ohne Fachobjekte oder Tenant-Zustände zu verändern.
+
+    .DESCRIPTION
+    Diese Darstellungs-Hilfsfunktion zählt die vier Kandidatenstatus der fokussierten Master001-Discovery:
+    AlreadyOnboarded, NotOnboarded, PendingOnboarding und ResolutionFailed. Sie ruft Microsoft Graph nicht auf, trifft
+    keine Auswahlentscheidung und verändert die Kandidaten nicht. Der Launcher verwendet sie nur für die Überschrift
+    ONBOARDING-STATUS.
+
+    .PARAMETER Candidate
+    Kandidatenobjekte aus Find-GovernanceTenantOnboardingCandidate.
+
+    .OUTPUTS
+    PSCustomObject mit ConfiguredMembers, AlreadyOnboarded, PendingOnboarding, NotOnboarded und ResolutionFailed.
+
+    .NOTES
+    Ein Member mit nur einer aktiven Beziehung zählt bereits als AlreadyOnboarded; fehlende zusätzliche Templates werden
+    nicht als Onboarding-Kandidaten eingestuft.
+    #>
+    param(
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $Candidate = @()
+    )
+
+    $items = @($Candidate | Where-Object { $null -ne $_ })
+
+    return [pscustomobject]@{
+        ConfiguredMembers    = $items.Count
+        AlreadyOnboarded     = @($items | Where-Object { [string] $_.Status -eq 'AlreadyOnboarded' }).Count
+        PendingOnboarding    = @($items | Where-Object { [string] $_.Status -eq 'PendingOnboarding' }).Count
+        NotOnboarded         = @($items | Where-Object { [string] $_.Status -eq 'NotOnboarded' }).Count
+        ResolutionFailed     = @($items | Where-Object { [string] $_.Status -eq 'ResolutionFailed' }).Count
+    }
+}
+
+function Write-GovernanceOnboardingCandidateSummary {
+    <#
+    .SYNOPSIS
+    Zeigt vor jeder Auswahl die vollständige, deutsche Zusammenfassung des aktuellen Initial-Onboardings.
+
+    .DESCRIPTION
+    Diese reine Konsolenfunktion präsentiert die von der Master-only-Kandidaten-Discovery berechneten vier Zustände.
+    Sie authentifiziert weder Master noch Member, ruft Microsoft Graph nicht auf und steuert keine Auswahl. Bereits
+    onboardete Member und nicht auflösbare Konfigurationen bleiben sichtbar, ohne als ausführbare Kandidaten angeboten
+    zu werden.
+
+    .PARAMETER Candidate
+    Kandidatenobjekte aus Find-GovernanceTenantOnboardingCandidate.
+
+    .OUTPUTS
+    Kein Rückgabewert. Schreibt ausschließlich die ONBOARDING-STATUS-Zeilen über Write-Log.
+
+    .NOTES
+    Die Anzeige erfolgt einmal vor dem Untermenü von Option [1].
+    #>
+    param(
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $Candidate = @()
+    )
+
+    $overview = Get-GovernanceOnboardingCandidateOverview -Candidate $Candidate
+    Write-Log -Message ''
+    Write-Log -Message 'ONBOARDING-STATUS'
+    Write-Log -Message '-----------------'
+    Write-Log -Message ("Konfigurierte Member:       $($overview.ConfiguredMembers)")
+    Write-Log -Message ("Bereits onboardet:          $($overview.AlreadyOnboarded)")
+    Write-Log -Message ("Onboarding ausstehend:      $($overview.PendingOnboarding)")
+    Write-Log -Message ("Noch nicht onboardet:       $($overview.NotOnboarded)")
+    Write-Log -Message ("Nicht auflösbar:            $($overview.ResolutionFailed)")
+    Write-Log -Message ''
+}
+
+function Read-GovernanceOnboardingActionSelection {
+    <#
+    .SYNOPSIS
+    Liest die ausschließlich für vorhandene Onboarding-Kandidaten zulässige Untermenü-Auswahl.
+
+    .DESCRIPTION
+    Diese Präsentations- und Eingabefunktion bietet nur One, All, Pending oder Back an. One listet die von Discovery
+    validierten NotOnboarded- und PendingOnboarding-Kandidaten nummeriert auf; der Operator gibt keinen beliebigen FQDN
+    ein. All benennt bei gemischtem Bestand ausdrücklich beide ausführbaren Kategorien. Die Funktion ruft weder
+    AzureApiEngine noch Microsoft Graph auf und verändert keinen Kandidaten.
+
+    .PARAMETER Candidate
+    Kandidatenobjekte der aktuellen Master001-Discovery.
+
+    .PARAMETER HostUi
+    Optionale Host-UI-Instanz für deterministische Offline-Pester-Tests.
+
+    .OUTPUTS
+    System.String. One, All, Pending oder Back.
+
+    .NOTES
+    Die möglichen Tasten hängen vom vorhandenen Bestand ab; AlreadyOnboarded und ResolutionFailed werden nie als
+    ausführbare Auswahl angeboten.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]] $Candidate,
+
+        [AllowNull()]
+        [object] $HostUi = $null
+    )
+
+    $eligible = @($Candidate | Where-Object { [string] $_.Status -in @('NotOnboarded', 'PendingOnboarding') })
+    $notOnboarded = @($eligible | Where-Object { [string] $_.Status -eq 'NotOnboarded' })
+    $pending = @($eligible | Where-Object { [string] $_.Status -eq 'PendingOnboarding' })
+    $ui = if ($null -ne $HostUi) { $HostUi } else { $Host.UI }
+
+    while ($true) {
+        Write-Log -Message '[1] Einen noch nicht onboardeten Member auswählen' -ConsoleLine @(
+            New-ConsoleSegment -Text '[1] Einen noch nicht onboardeten Member auswählen'
+        )
+
+        if ($notOnboarded.Count -gt 0 -and $pending.Count -gt 0) {
+            Write-Log -Message '[2] Alle noch nicht und ausstehend onboardbaren Member onboarden' -ConsoleLine @(
+                New-ConsoleSegment -Text '[2] Alle noch nicht und ausstehend onboardbaren Member onboarden'
+            )
+        }
+        else {
+            Write-Log -Message '[2] Alle noch nicht onboardeten Member onboarden' -ConsoleLine @(
+                New-ConsoleSegment -Text '[2] Alle noch nicht onboardeten Member onboarden'
+            )
+        }
+
+        if ($pending.Count -gt 0) {
+            Write-Log -Message '[3] Ausstehendes Onboarding fortsetzen' -ConsoleLine @(
+                New-ConsoleSegment -Text '[3] Ausstehendes Onboarding fortsetzen'
+            )
+        }
+
+        Write-Log -Message '[H] Zurück zum Hauptmenü' -ConsoleLine @(
+            New-ConsoleSegment -Text '[H] Zurück zum Hauptmenü'
+        )
+        Write-Log -Symbol Wait -Message 'Auswahl eingeben:'
+        $answer = if ($null -eq ($raw = $ui.ReadLine())) { '' } else { ([string] $raw).Trim() }
+
+        switch ($answer.ToUpperInvariant()) {
+            '1' { return 'One' }
+            '2' { return 'All' }
+            '3' {
+                if ($pending.Count -gt 0) {
+                    return 'Pending'
+                }
+            }
+            'H' { return 'Back' }
+        }
+
+        Write-Log -Level WARN -Message 'Bitte eine angezeigte Onboarding-Auswahl eingeben.'
+    }
+}
+
+function Read-GovernanceOnboardingMemberSelection {
+    <#
+    .SYNOPSIS
+    Wählt genau einen Member aus der bereits validierten Onboarding-Kandidatenliste aus.
+
+    .DESCRIPTION
+    Diese reine Operator-Eingabefunktion zeigt nur NotOnboarded und PendingOnboarding an und akzeptiert ausschließlich
+    eine sichtbare Nummer oder H. Anzeigename, FQDN und Status dienen nur der Darstellung; der zurückgegebene Member
+    kommt unverändert aus dem validierten Kandidatenobjekt. AzureApiEngine und Microsoft Graph werden nicht aufgerufen.
+
+    .PARAMETER Candidate
+    Aktuelle Kandidatenobjekte; nur ausführbare Zustände werden angezeigt.
+
+    .PARAMETER HostUi
+    Optionale Host-UI-Instanz für Offline-Tests.
+
+    .OUTPUTS
+    PSCustomObject des ausgewählten Kandidaten oder $null bei H.
+
+    .NOTES
+    Beliebige FQDN-Eingaben und Abgleiche über Anzeigenamen sind bewusst ausgeschlossen.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]] $Candidate,
+
+        [AllowNull()]
+        [object] $HostUi = $null
+    )
+
+    $eligible = @($Candidate | Where-Object { [string] $_.Status -in @('NotOnboarded', 'PendingOnboarding') })
+
+    while ($true) {
+        Write-Log -Message ''
+        Write-Log -Message 'NOCH NICHT ONBOARDETE MEMBER'
+        Write-Log -Message '----------------------------'
+
+        for ($index = 0; $index -lt $eligible.Count; $index++) {
+            $item = $eligible[$index]
+            $text = "[$($index + 1)] $($item.MemberName) | $($item.MemberTenantFqdn) | $($item.Status)"
+            Write-Log -Message $text -ConsoleLine @(New-ConsoleSegment -Text $text)
+        }
+
+        Write-Log -Message '[H] Zurück' -ConsoleLine @(New-ConsoleSegment -Text '[H] Zurück')
+        Write-Log -Symbol Wait -Message 'Member auswählen:'
+        $ui = if ($null -ne $HostUi) { $HostUi } else { $Host.UI }
+        $answer = if ($null -eq ($raw = $ui.ReadLine())) { '' } else { ([string] $raw).Trim() }
+
+        if ($answer.Equals('H', [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $null
+        }
+
+        $position = 0
+
+        if ([int]::TryParse($answer, [ref] $position) -and $position -ge 1 -and $position -le $eligible.Count) {
+            return $eligible[$position - 1]
+        }
+
+        Write-Log -Level WARN -Message 'Bitte eine sichtbare Member-Nummer oder [H] eingeben.'
+    }
+}
+
+function Write-GovernanceAlreadyOnboarded {
+    <#
+    .SYNOPSIS
+    Meldet einen bereits durch eine aktive Beziehung onboardeten Member ohne Fehlerzustand.
+
+    .DESCRIPTION
+    Diese reine Konsolenfunktion erläutert, dass mindestens eine aktive Governance-Beziehung die Initial-Phase
+    abschließt. Fehlende oder veraltete weitere Templates werden nicht erneut als Onboarding behandelt, sondern an
+    Vergleichs- oder Update-Operationen verwiesen. Sie liest und verändert keine Tenant-Ressource.
+
+    .PARAMETER Member
+    Der Member-FQDN.
+
+    .PARAMETER ActiveRelationshipCount
+    Anzahl der durch governedTenantId passenden aktiven Beziehungen.
+
+    .OUTPUTS
+    Kein Rückgabewert. Schreibt die deutsche No-change-Meldung über Write-Log.
+
+    .NOTES
+    AlreadyOnboarded ist ein erfolgreicher No-change-Zustand; AuthenticationIdentity bleibt leer, wenn die fokussierte
+    Operation den Member nicht anmelden musste.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [string] $Member,
+
+        [Parameter(Mandatory)]
+        [int] $ActiveRelationshipCount
+    )
+
+    Write-Log -Symbol Done -Message "$Member ist bereits onboardet."
+    Write-Log -Indent 1 -Message "Aktive Governance-Beziehungen: $ActiveRelationshipCount"
+    Write-Log -Indent 1 -Message (
+        'Für die Prüfung und Aktualisierung bestehender Beziehungen verwenden Sie ' +
+        '„Compare-GovernanceRelationship“ oder „Update-GovernanceRelationship“.'
+    )
+}
+
+function Get-GovernanceOnboardingCompletionSummary {
+    <#
+    .SYNOPSIS
+    Aggregiert Onboarding-Ergebnisse zu den exakt für Option [1] vorgesehenen Abschlusszählern.
+
+    .DESCRIPTION
+    Diese reine Darstellungs-Hilfsfunktion zählt nur onboarding-spezifische Statuswerte. Bereits onboardete Member sind
+    erfolgreich, aber nicht ausgewählt; Pending ist kein technischer Fehler. Wartungsfelder wie Current, Stale, Orphan
+    oder Terminated werden weder gelesen noch angezeigt.
+
+    .PARAMETER Result
+    Onboarding-Ergebnisobjekte aus Invoke-GovernanceTenantOnboarding.ps1.
+
+    .OUTPUTS
+    PSCustomObject-Elemente mit Label und Count für Show-GovernanceOperationCompletion.
+
+    .NOTES
+    Ausgewählte Member entspricht den Ergebnissen, die nicht nur den No-change-Status AlreadyOnboarded tragen.
+    #>
+    param(
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $Result = @()
+    )
+
+    $items = @($Result | Where-Object { $null -ne $_ })
+    $selectedCount = @(
+        $items | Where-Object {
+            [string] (Get-SafeProperty -InputObject $_ -Name 'Status' -Default '') -ne 'AlreadyOnboarded'
+        }
+    ).Count
+
+    return @(
+        [pscustomobject]@{ Label = 'Ausgewählte Member'; Count = $selectedCount }
+        [pscustomobject]@{ Label = 'Neu onboardet'; Count = @($items | Where-Object { [string] (Get-SafeProperty -InputObject $_ -Name 'Status') -eq 'Onboarded' }).Count }
+        [pscustomobject]@{ Label = 'Bereits onboardet'; Count = @($items | Where-Object { [string] (Get-SafeProperty -InputObject $_ -Name 'Status') -eq 'AlreadyOnboarded' }).Count }
+        [pscustomobject]@{ Label = 'Onboarding ausstehend'; Count = @($items | Where-Object { [string] (Get-SafeProperty -InputObject $_ -Name 'Status') -eq 'PendingOnboarding' }).Count }
+        [pscustomobject]@{ Label = 'Übersprungen'; Count = @($items | Where-Object { [string] (Get-SafeProperty -InputObject $_ -Name 'Status') -eq 'Skipped' }).Count }
+        [pscustomobject]@{ Label = 'Fehlgeschlagen'; Count = @($items | Where-Object { [string] (Get-SafeProperty -InputObject $_ -Name 'Status') -eq 'Failed' }).Count }
+    )
+}
+
+function Write-GovernanceOnboardingResultSummary {
+    <#
+    .SYNOPSIS
+    Zeigt bei direkten Onboarding-Skriptaufrufen eine deutsche fachliche Zusammenfassung je Member.
+
+    .DESCRIPTION
+    Diese reine Konsolenfunktion verwendet ausschließlich das onboarding-spezifische Ergebnisobjekt. Sie unterscheidet
+    Onboarded, AlreadyOnboarded, PendingOnboarding, Skipped und Failed und zeigt keine Wartungszähler. Die Funktion
+    ruft Microsoft Graph nicht auf und verändert weder Rückgabeobjekte noch Tenant-Zustand.
+
+    .PARAMETER Result
+    Strukturierte Ergebnisse aus Invoke-GovernanceTenantOnboarding.ps1.
+
+    .OUTPUTS
+    Kein Rückgabewert. Schreibt die Zusammenfassung über Write-Log.
+
+    .NOTES
+    Das Toolkit verwendet stattdessen Get-GovernanceOnboardingCompletionSummary im Abschlussblock.
+    #>
+    param(
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $Result = @()
+    )
+
+    $items = @($Result | Where-Object { $null -ne $_ })
+    $summary = @(Get-GovernanceOnboardingCompletionSummary -Result $items)
+    Write-Log -Message ''
+    Write-Log -Message 'ONBOARDING-ZUSAMMENFASSUNG'
+    Write-Log -Message '-------------------------'
+
+    foreach ($entry in $summary) {
+        Write-Log -Message ("$($entry.Label): $($entry.Count)")
+    }
+
+    Write-Log -Message ''
+
+    foreach ($item in $items) {
+        $status = [string] (Get-SafeProperty -InputObject $item -Name 'Status' -Default '')
+        $state = if ($status -eq 'PendingOnboarding') { 'ausstehend' } else { $status }
+        Write-Log -Message (
+            "$(Get-SafeProperty -InputObject $item -Name 'MemberTenantFqdn') | $state | " +
+            "Erwartet $(Get-SafeProperty -InputObject $item -Name 'RelationshipsExpected' -Default 0) | " +
+            "Verifiziert $(Get-SafeProperty -InputObject $item -Name 'RelationshipsVerified' -Default 0) | " +
+            "Requests gefunden $(Get-SafeProperty -InputObject $item -Name 'InitialRequestsFound' -Default 0), " +
+            "erstellt $(Get-SafeProperty -InputObject $item -Name 'InitialRequestsCreated' -Default 0), " +
+            "angenommen $(Get-SafeProperty -InputObject $item -Name 'RequestsAccepted' -Default 0)"
+        )
+    }
+}
+
 function Show-GovernanceToolkitMenu {
     <#
     .SYNOPSIS
@@ -2132,8 +2594,8 @@ function Show-GovernanceToolkitMenu {
         [pscustomobject]@{ Text = ' ONBOARDING'; Color = 'Cyan' }
         [pscustomobject]@{ Text = ' ----------'; Color = 'DarkGray' }
         [pscustomobject]@{ Text = ''; Color = '' }
-        [pscustomobject]@{ Text = ' [1] Invoke-GovernanceRelationship'; Color = '' }
-        [pscustomobject]@{ Text = '     Vollständigen 3-Wege-Handshake für einen oder alle Member ausführen'; Color = 'DarkGray' }
+        [pscustomobject]@{ Text = ' [1] Invoke-GovernanceTenantOnboarding'; Color = '' }
+        [pscustomobject]@{ Text = '     Noch nicht verwaltete Member-Tenants über den 3-Wege-Handshake onboarden'; Color = 'DarkGray' }
         [pscustomobject]@{ Text = ''; Color = '' }
         [pscustomobject]@{ Text = ' ERMITTLUNG UND VERGLEICH'; Color = 'Cyan' }
         [pscustomobject]@{ Text = ' ------------------------'; Color = 'DarkGray' }
@@ -2777,6 +3239,7 @@ function Write-GovernanceDiagnosticDetails {
             "scp=$(@(Get-SafeArray -InputObject $tokenMetadata -Name 'Scopes') -join ', '); " +
             "hint=$($tokenMetadata.AuthenticationHintSupplied); " +
             "hintReason=$($tokenMetadata.AuthenticationHintReason); " +
+            "selectAccount=$($tokenMetadata.ForceAccountSelection); " +
             "context=$($tokenMetadata.AuthenticationContextState)"
         )
     }

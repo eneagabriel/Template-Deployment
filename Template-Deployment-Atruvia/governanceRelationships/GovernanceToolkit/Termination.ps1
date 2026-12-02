@@ -1231,6 +1231,7 @@ function Set-TerminationRoleState {
     $Session.TerminationRoleEndUtc = if ($Plan.Same) { $Session.RoleEndUtc } else { Get-RoleEndUtc -Entries $Entries }
     $Session.TerminationRoleProblem = ''
     $Session.TerminationRoleReady = $true
+    Save-GovernanceAuthenticationContext -Session $Session
 }
 
 function Complete-TerminationRole {

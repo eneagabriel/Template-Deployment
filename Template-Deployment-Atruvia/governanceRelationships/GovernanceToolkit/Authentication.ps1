@@ -126,7 +126,7 @@ function Get-GovernanceTokenMetadata {
 
     .OUTPUTS
     PSCustomObject mit SessionName/SessionKey, TenantFqdn, TenantId, HomeTenantId, ObjectId, PreferredUsername, ClientAppId,
-    IssuedAt, Expires, Wids, Scopes sowie LoginHint- und Authentifizierungskontextstatus.
+    IssuedAt, Expires, Wids, Scopes sowie LoginHint-, SelectAccount- und Authentifizierungskontextstatus.
 
     .NOTES
     Das Ergebnis enthält absichtlich keinen AccessToken, Authorization-Header oder Engine-Cache-Inhalt.
@@ -163,7 +163,14 @@ function Get-GovernanceTokenMetadata {
         Scopes            = [string[]] @(Get-SafeArray -InputObject $claims -Name 'Scopes')
         AuthenticationHintSupplied = [bool] (Get-SafeProperty -InputObject $Session -Name 'AuthenticationHintSupplied' -Default $false)
         AuthenticationHintReason   = [string] (Get-SafeProperty -InputObject $Session -Name 'AuthenticationHintReason')
+        ForceAccountSelection      = [bool] (Get-SafeProperty -InputObject $Session -Name 'ForceAccountSelection' -Default $false)
         AuthenticationContextState = [string] (Get-SafeProperty -InputObject $Session -Name 'AuthenticationContextState' -Default 'New')
+        RoleName                   = [string] (Get-SafeProperty -InputObject $Session -Name 'RoleName')
+        RoleTemplateId             = [string] (Get-SafeProperty -InputObject $Session -Name 'RoleDefinitionId')
+        PimActivationId            = [string] (Get-SafeProperty -InputObject $Session -Name 'RoleActivationId')
+        PimActivationStatus        = [string] (Get-SafeProperty -InputObject $Session -Name 'RoleActivationStatus')
+        PimActivationStartUtc      = Get-SafeProperty -InputObject $Session -Name 'RoleActivationStartUtc'
+        PimActivationEndUtc        = Get-SafeProperty -InputObject $Session -Name 'RoleActivationEndUtc'
     }
 }
 
@@ -481,6 +488,13 @@ function Connect-GovernanceTenant {
             $connectParameters.LoginHint = [string] $Session.LoginHint
             $Session.AuthenticationHintSupplied = $true
         }
+        elseif (
+            [string] $Session.Kind -eq 'Member' -and
+            [string] (Get-SafeProperty -InputObject $Session -Name 'AuthenticationContextState' -Default 'New') -eq 'New'
+        ) {
+            $connectParameters.ForceAccountSelection = $true
+            $Session.ForceAccountSelection = $true
+        }
 
         $connection = Invoke-GovernanceEngineCommand -Name 'Connect-AzureApiEngine' -Parameters $connectParameters
 
@@ -579,8 +593,8 @@ function Get-GovernanceAuthenticationContextStore {
     .DESCRIPTION
     Diese lokale Hilfsfunktion verwendet im interaktiven Toolkit den MemberAuthenticationContexts-Speicher des
     persistenten Startup-Kontexts. In eigenständigen Skriptläufen nutzt sie den Reset-basierten Skriptspeicher. Der
-    Speicher enthält niemals Tokens, Rollenaktivierungen oder Anmeldedaten, sondern nur die bereits geprüfte
-    Kontoidentität eines konkreten Tenant-Schlüssels.
+    Speicher enthält niemals Access- oder Refresh-Tokens, jedoch die sichere Kontozuordnung, Scope/wids-Metadaten sowie
+    die zuletzt geprüften Primär- und Beendigungsrollen eines konkreten Tenant-Schlüssels.
 
     .OUTPUTS
     System.Collections.IDictionary. Der Authentifizierungs-Kontextspeicher des aktuellen Laufs.
@@ -645,8 +659,9 @@ function Save-GovernanceAuthenticationContext {
 
     .DESCRIPTION
     Diese rein lokale Funktion wird erst nach erfolgreicher Tenant-, Konto-, Scope- und wids-Prüfung aufgerufen. Sie
-    hält keine Access-/Refresh-Token und keine Rollenlaufzeit fest, damit Rollen und PIM-Zustände niemals zwischen
-    Member-Tenants übertragen werden. Bei erneutem Besuch desselben Tenants kann nur dessen Account als LoginHint
+    hält sichere Rollen- und PIM-Zeitwerte getrennt je Tenant fest, jedoch niemals Access-/Refresh-Tokens. Beim Aufbau
+    einer neuen aktiven Sitzung werden Rollenwerte nicht ungeprüft übernommen; sie dienen nur dem isolierten
+    Tenant-Kontext und der Diagnose. Bei erneutem Besuch desselben Tenants kann nur dessen Account als LoginHint
     verwendet werden; ein Wechsel zu einer anderen Tenant-ID startet ohne Konto-Hinweis.
 
     .PARAMETER Session
@@ -675,6 +690,28 @@ function Save-GovernanceAuthenticationContext {
         ClientAppId       = [string] (Get-SafeProperty -InputObject $claims -Name 'ClientAppId')
         IssuedAt          = Get-SafeProperty -InputObject $claims -Name 'IssuedAt'
         Expires           = Get-SafeProperty -InputObject $claims -Name 'Expires'
+        Scopes            = [string[]] @(Get-SafeArray -InputObject $claims -Name 'Scopes')
+        Wids              = [string[]] @(Get-SafeArray -InputObject $claims -Name 'Wids')
+        RoleName                 = [string] $Session.RoleName
+        RoleDefinitionId         = [string] $Session.RoleDefinitionId
+        RoleActivated            = [bool] $Session.RoleActivated
+        RoleDelegated            = [bool] $Session.RoleDelegated
+        RoleStartUtc             = $Session.RoleStartUtc
+        RoleEndUtc               = $Session.RoleEndUtc
+        RoleExpirationUtc        = $Session.RoleExpirationUtc
+        RoleAssignmentType       = [string] $Session.RoleAssignmentType
+        RoleActivationId         = [string] (Get-SafeProperty -InputObject $Session -Name 'RoleActivationId')
+        RoleActivationStatus     = [string] (Get-SafeProperty -InputObject $Session -Name 'RoleActivationStatus')
+        RoleActivationRoleDefinitionId = [string] (Get-SafeProperty -InputObject $Session -Name 'RoleActivationRoleDefinitionId')
+        RoleActivationStartUtc   = Get-SafeProperty -InputObject $Session -Name 'RoleActivationStartUtc'
+        RoleActivationEndUtc     = Get-SafeProperty -InputObject $Session -Name 'RoleActivationEndUtc'
+        RoleReady                = [bool] $Session.RoleReady
+        TerminationRoleName          = [string] $Session.TerminationRoleName
+        TerminationRoleDefinitionId  = [string] $Session.TerminationRoleDefinitionId
+        TerminationRoleActivated     = [bool] $Session.TerminationRoleActivated
+        TerminationRoleDelegated     = [bool] $Session.TerminationRoleDelegated
+        TerminationRoleEndUtc        = $Session.TerminationRoleEndUtc
+        TerminationRoleReady         = [bool] $Session.TerminationRoleReady
     }
     $store = Get-GovernanceAuthenticationContextStore
     $store[[string] $Session.SessionKey] = $context
@@ -784,7 +821,11 @@ function New-GovernanceSession {
         LoginHint                   = $loginHint
         AuthenticationHintSupplied  = -not [string]::IsNullOrWhiteSpace($loginHint)
         AuthenticationHintReason    = $loginHintReason
+        ForceAccountSelection       = (
+            $Kind -eq 'Member' -and [string]::IsNullOrWhiteSpace($loginHint)
+        )
         AuthenticationContextState  = $authenticationContextState
+        PreviousAuthenticationContext = $authenticationContext
         Claims                      = $null
         SignInCount                 = 0
         ForbiddenRetryRemaining     = 0
@@ -796,6 +837,11 @@ function New-GovernanceSession {
         RoleEndUtc                  = $null
         RoleExpirationUtc           = $null
         RoleAssignmentType          = ''
+        RoleActivationId            = if ($null -ne $authenticationContext) { [string] (Get-SafeProperty -InputObject $authenticationContext -Name 'RoleActivationId') } else { '' }
+        RoleActivationStatus        = if ($null -ne $authenticationContext) { [string] (Get-SafeProperty -InputObject $authenticationContext -Name 'RoleActivationStatus') } else { '' }
+        RoleActivationRoleDefinitionId = if ($null -ne $authenticationContext) { [string] (Get-SafeProperty -InputObject $authenticationContext -Name 'RoleActivationRoleDefinitionId') } else { '' }
+        RoleActivationStartUtc      = if ($null -ne $authenticationContext) { Get-SafeProperty -InputObject $authenticationContext -Name 'RoleActivationStartUtc' } else { $null }
+        RoleActivationEndUtc        = if ($null -ne $authenticationContext) { Get-SafeProperty -InputObject $authenticationContext -Name 'RoleActivationEndUtc' } else { $null }
         RoleAssignments             = @()
         RoleReady                   = $false
         RoleSkippedByWhatIf         = $false
@@ -1590,7 +1636,8 @@ function Invoke-MasterGovernanceOperation {
     Dieser gemeinsame Ausführungsrahmen stellt sicher, dass alle fokussierten Discovery- und Reconciliation-Skripte
     (Get-GovernanceTemplate.ps1, Get-GovernanceRelationship.ps1, Compare-GovernanceRelationship.ps1,
     New-GovernanceRelationshipRequest.ps1, Approve-GovernanceRelationshipRequest.ps1,
-    Find-GovernanceRelationshipCandidate.ps1 und Remove-GovernanceRelationshipCandidate.ps1) exakt dieselbe Engine-Initialisierung,
+    Find-GovernanceRelationshipCandidate.ps1, Remove-GovernanceRelationshipCandidate.ps1,
+    Find-GovernanceTenantOnboardingCandidate.ps1 und Invoke-GovernanceTenantOnboarding.ps1) exakt dieselbe Engine-Initialisierung,
     Tenant-Auflösung, Browser-Anmeldung und PIM-Rollenvorbereitung an Master001 nutzen wie der Gesamtlauf. Die Funktion
     importiert das Engine-Modul. Bei einem Aufruf aus Start-GovernanceToolkit.ps1 verwendet er die bereits
     authentifizierte Master001-Sitzung wieder, ohne zweite Anmeldung und ohne Stoppen der gemeinsamen Engine. Beim
@@ -1769,7 +1816,8 @@ function Invoke-MemberGovernanceOperation {
 
     .DESCRIPTION
     Dieser Ausführungsrahmen wird von fokussierten Operator-Skripten genutzt, die sowohl Master001 als auch einen
-    Member-Tenant benötigen (Approve-GovernanceRelationshipRequest.ps1 und Remove-GovernanceRelationshipCandidate.ps1). Er prüft
+    Member-Tenant benötigen     (Approve-GovernanceRelationshipRequest.ps1, Remove-GovernanceRelationshipCandidate.ps1 und
+    Invoke-GovernanceTenantOnboarding.ps1). Er prüft
     die Restlaufzeit des Master001-Tokens, löst und validiert die Member-Tenant-ID (Get-MemberPreflightError), erstellt
     die Member-Sitzung mit optionalem Beendigungs-Scope, meldet interaktiv am Member an, stellt die Rolle per PIM oder
     GDAP-Delegation bereit und führt den übergebenen Skriptblock innerhalb von Use-GovernanceSession für den Member aus.

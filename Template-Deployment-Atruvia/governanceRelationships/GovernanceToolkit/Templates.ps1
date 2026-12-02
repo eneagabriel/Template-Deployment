@@ -246,7 +246,8 @@ function Get-GovernedTenantList {
 
     .DESCRIPTION
     Diese Vorprüfungsfunktion ermittelt für Invoke-GovernanceRelationship.ps1, Compare-GovernanceRelationship.ps1,
-    New-GovernanceRelationshipRequest.ps1 und Find-GovernanceRelationshipCandidate.ps1 die Ziel-Member. Sind sowohl
+    New-GovernanceRelationshipRequest.ps1, Find-GovernanceRelationshipCandidate.ps1 sowie die beiden fokussierten
+    Onboarding-Skripte die Ziel-Member. Sind sowohl
     -GovernedTenantFqdn als auch -ConfigurationPath angegeben, prüft sie, dass jeder angeforderte Member in der
     Konfiguration enthalten ist. Sie liest nur lokal, ruft Microsoft Graph nicht auf und bricht ab, wenn kein Member
     ermittelt werden konnte.

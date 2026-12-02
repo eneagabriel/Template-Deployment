@@ -51,7 +51,7 @@ namespace GovernanceHandshakeTests {
     function global:Remove-AzureApiEngine { [CmdletBinding()] param($Engine) }
     function global:Connect-AzureApiEngine {
         [CmdletBinding()]
-        param($Engine, $TenantId, $ClientId, $Scopes, $RedirectUri, $LoginHint)
+        param($Engine, $TenantId, $ClientId, $Scopes, $RedirectUri, $LoginHint, [switch] $ForceAccountSelection)
     }
     function global:Invoke-AzureApiRequest {
         [CmdletBinding()]
@@ -2968,6 +2968,7 @@ Describe 'Connect-GovernanceTenant' {
             $TenantId -eq $script:MemberId -and
             $ClientId -eq $script:GraphCliClientId -and
             -not $PSBoundParameters.ContainsKey('LoginHint') -and
+            $ForceAccountSelection -and
             -not $PSBoundParameters.ContainsKey('Scopes') -and
             -not $PSBoundParameters.ContainsKey('RedirectUri')
         }
@@ -2993,6 +2994,7 @@ Describe 'Connect-GovernanceTenant' {
         $sameTenant.SessionKey | Should -BeExactly "Member::$script:MemberId"
         $sameTenant.AuthenticationContextState | Should -BeExactly 'Reused'
         $sameTenant.LoginHint | Should -BeExactly 'admin@member.example.com'
+        $sameTenant.ForceAccountSelection | Should -BeFalse
         $sameTenant.ExpectedAccount | Should -BeExactly 'admin@member.example.com'
         $sameTenant.RoleName | Should -BeExactly ''
         $sameTenant.RoleEndUtc | Should -BeNullOrEmpty
@@ -3000,20 +3002,23 @@ Describe 'Connect-GovernanceTenant' {
         $otherTenant.AuthenticationContextState | Should -BeExactly 'New'
         $otherTenant.LoginHint | Should -BeExactly ''
         $otherTenant.AuthenticationHintSupplied | Should -BeFalse
+        $otherTenant.ForceAccountSelection | Should -BeTrue
         $masterTenant = New-GovernanceSession -Kind Master -Engine (New-FakeEngine) -TenantFqdn 'master.example.com' -TenantId $script:MasterId -RequiredScopes $script:MasterRequiredScopes
         $masterTenant.SessionKey | Should -BeExactly "Master::$script:MasterId"
         $masterTenant.LoginHint | Should -BeExactly ''
 
         $stored = Get-GovernanceAuthenticationContext -SessionKey $sameTenant.SessionKey
         $stored.Account | Should -BeExactly 'admin@member.example.com'
+        $stored.RoleName | Should -BeExactly $script:TgaName
+        $stored.RoleEndUtc | Should -BeExactly $script:Session.RoleEndUtc
         @($stored.PSObject.Properties.Name | Where-Object {
-                $_ -match 'Token|Role|Claim'
+                $_ -match 'AccessToken|RefreshToken|Authorization'
             }).Count | Should -Be 0
 
         Connect-GovernanceTenant -Session $sameTenant
 
         Should -Invoke Connect-AzureApiEngine -ParameterFilter {
-            $TenantId -eq $script:MemberId -and $LoginHint -eq 'admin@member.example.com'
+            $TenantId -eq $script:MemberId -and $LoginHint -eq 'admin@member.example.com' -and -not $ForceAccountSelection
         }
     }
 
@@ -3055,7 +3060,7 @@ Describe 'Connect-GovernanceTenant' {
         Connect-GovernanceTenant -Session $script:Session
 
         $order = @($script:Order)
-        $notice = @(0..($order.Count - 1) | Where-Object { $order[$_] -like 'LOG Anmeldung am Member member.example.com: Bitte ein für diesen Member autorisiertes Konto auswählen. Zulässig sind ein lokales Member-Konto oder ein autorisiertes Master/GDAP-Konto. Ein Konto eines anderen Members wird nicht automatisch übernommen.*' })
+        $notice = @(0..($order.Count - 1) | Where-Object { $order[$_] -like 'LOG Anmeldung am Member member.example.com: Bitte ein für diesen Member autorisiertes Konto auswählen. Zulässig sind ein lokales Member-Konto oder ein autorisiertes Master/GDAP-Konto. Ein Konto eines anderen Members wird nicht automatisch übernommen;*' })
         $connect = @(0..($order.Count - 1) | Where-Object { $order[$_] -eq 'CONNECT' })
         $signedIn = @(0..($order.Count - 1) | Where-Object { $order[$_] -eq "LOG Angemeldet admin@member.example.com $($script:ConsoleDot) Tenant geprüft $($script:ConsoleDot) 2 Scopes" })
         $notice.Count | Should -Be 1
@@ -4212,7 +4217,7 @@ Describe 'Console output' {
         It 'offers an account of the Member or a Master account (delegation) for the Member' {
             Write-SignInNotice -Session (New-TestSession -Kind Member)
 
-            @(Get-HostLine)[-1] | Should -Be '  ? Anmeldung am Member member.example.com: Bitte ein für diesen Member autorisiertes Konto auswählen. Zulässig sind ein lokales Member-Konto oder ein autorisiertes Master/GDAP-Konto. Ein Konto eines anderen Members wird nicht automatisch übernommen. Das Anmeldefenster kann hinter anderen Fenstern liegen.'
+            @(Get-HostLine)[-1] | Should -Be '  ? Anmeldung am Member member.example.com: Bitte ein für diesen Member autorisiertes Konto auswählen. Zulässig sind ein lokales Member-Konto oder ein autorisiertes Master/GDAP-Konto. Ein Konto eines anderen Members wird nicht automatisch übernommen; die Kontoauswahl wird für diesen neuen Tenant explizit geöffnet. Das Anmeldefenster kann hinter anderen Fenstern liegen.'
         }
 
         It 'asks for the same account on the second sign-in and names the reason' {
@@ -13414,10 +13419,10 @@ Describe 'Invoke-HandshakeBatch' {
             $script:World.Engine.Tokens[$member2.Id].TenantId | Should -BeExactly $member2.Id
             $script:World.Engine.Tokens[$member1.Id].TenantId | Should -BeExactly $member1.Id
             Should -Invoke Connect-AzureApiEngine -Times 1 -Exactly -ParameterFilter {
-                $TenantId -eq $member1.Id -and -not $PSBoundParameters.ContainsKey('LoginHint')
+                $TenantId -eq $member1.Id -and -not $PSBoundParameters.ContainsKey('LoginHint') -and $ForceAccountSelection
             }
             Should -Invoke Connect-AzureApiEngine -Times 1 -Exactly -ParameterFilter {
-                $TenantId -eq $member2.Id -and -not $PSBoundParameters.ContainsKey('LoginHint')
+                $TenantId -eq $member2.Id -and -not $PSBoundParameters.ContainsKey('LoginHint') -and $ForceAccountSelection
             }
         }
 

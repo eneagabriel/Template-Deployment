@@ -98,6 +98,13 @@ public sealed class ConnectAzureApiEngineCommand : PSCmdlet
     public string? LoginHint { get; set; }
 
     /// <summary>
+    /// Erzwingt eine sichtbare MSAL-Kontoauswahl statt der stillen Verwendung des ersten
+    /// für den Tenant gecachten Kontos. Geeignet für den ersten Login eines neuen Member-Tenants.
+    /// </summary>
+    [Parameter]
+    public SwitchParameter ForceAccountSelection { get; set; }
+
+    /// <summary>
     /// Wird aufgerufen, wenn die Pipeline/der Nutzer das Cmdlet abbricht.
     /// </summary>
     protected override void StopProcessing()
@@ -148,6 +155,7 @@ public sealed class ConnectAzureApiEngineCommand : PSCmdlet
                 clientIdToUse!,
                 RedirectUri,
                 LoginHint,
+                ForceAccountSelection.IsPresent,
                 _cts.Token)
             .GetAwaiter()
             .GetResult();

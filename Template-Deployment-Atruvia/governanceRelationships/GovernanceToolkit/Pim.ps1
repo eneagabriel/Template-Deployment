@@ -1667,6 +1667,7 @@ function Initialize-DelegatedRole {
         "Rolle über Delegation im Token, Restlaufzeit $($lifetime.RemainingMinutes) Minuten " +
         "(begrenzt durch: $($lifetime.LimitedBy))"
     )
+    Save-GovernanceAuthenticationContext -Session $Session
     Write-Log -Symbol Done -Message "Rolle '$roleText' (Delegation): $(Get-RemainingTimeText -Lifetime $lifetime)"
 }
 
@@ -1767,6 +1768,7 @@ function Initialize-DelegatedTerminationRole {
         )
     }
 
+    Save-GovernanceAuthenticationContext -Session $Session
     return [pscustomobject]@{ Ready = $true; MissingRole = '' }
 }
 
@@ -2280,6 +2282,7 @@ function Initialize-GovernanceRole {
     )
     $sessionLifetime = Assert-SessionLifetime -Session $Session
     $Session.RoleReady = $true
+    Save-GovernanceAuthenticationContext -Session $Session
 
     $stateText = if ($renewed) { 'erneuert' } elseif ($activated) { 'neu aktiviert' } else { 'bereits aktiv' }
     Write-Log -Detail -Message (

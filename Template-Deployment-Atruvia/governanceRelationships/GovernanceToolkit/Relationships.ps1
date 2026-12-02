@@ -378,8 +378,9 @@ function New-GovernanceInvitation {
     Sendet im Member-Tenant eine neue Governance-Einladung an Master001 (POST governanceInvitations v1.0).
 
     .DESCRIPTION
-    Diese zustandsändernde Onboarding-Funktion führt in Invoke-MemberPhase1 innerhalb der aktiven Member-Sitzung Schritt
-    1 des Drei-Wege-Handshakes aus, sofern noch keine gültige Einladung vorliegt. Sie sendet POST
+    Diese zustandsändernde Onboarding-Funktion führt im Legacy-Modus Invoke-MemberPhase1 und im fokussierten Pfad
+    Get-OrCreateGovernanceInvitation innerhalb der aktiven Member-Sitzung Schritt 1 des Drei-Wege-Handshakes aus, sofern
+    noch keine gültige Einladung vorliegt. Sie sendet POST
     /v1.0/directory/tenantGovernance/governanceInvitations mit governingTenantId und gibt das normierte Einladungsobjekt
     zurück. Fehlt in der Antwort eine ID, bricht sie mit einer Ausnahme ab.
 
@@ -701,7 +702,7 @@ function New-GovernanceRequest {
 
     .DESCRIPTION
     Diese zustandsändernde Funktion ist die einzige Stelle im Toolkit, die Governance Requests in Master001 erzeugt
-    (Schritt 2 des Handshakes sowie New-GovernanceRelationshipRequest.ps1). Sie sendet zuerst POST
+    (Schritt 2 des Handshakes, New-GovernanceRelationshipRequest.ps1 und New-GovernanceInitialRequest). Sie sendet zuerst POST
     /v1.0/directory/tenantGovernance/governanceRequests mit tenantGovernancePolicyTemplate@odata.bind. Schlägt v1.0
     fehl (außer bei Transportfehler, HTTP 401/403/429 oder bereits angelegtem Request nach 5xx), führt sie genau einen
     protokollierten Rückfall auf den beta-Endpunkt mit governancePolicyTemplate@odata.bind aus. Lehnt Graph wegen einer
@@ -1362,7 +1363,7 @@ function Invoke-RequestAcceptance {
 
     .DESCRIPTION
     Diese zustandsändernde Fachfunktion läuft sowohl in Invoke-MemberPhase2 als auch in
-    Approve-GovernanceRelationshipRequest.ps1 innerhalb der aktiven Member-Sitzung. Sie wartet mit Backoff auf die
+    Approve-GovernanceRelationshipRequest.ps1 und im fokussierten Initial-Onboarding innerhalb der aktiven Member-Sitzung. Sie wartet mit Backoff auf die
     Sichtbarkeit aller übergebenen Requests, prüft Request-ID und policyId gegen das erwartete Template, gibt den
     vollständigen Snapshot im Konsolenrahmen aus (Write-RequestSnapshot) und nimmt jeden Request über
     Approve-GovernanceRequest (ConfirmImpact High) an.
@@ -1560,8 +1561,8 @@ function Confirm-AcceptedRelationship {
     Prüft in Master001 mit Backoff, dass zu jedem angenommenen Request eine aktive Beziehung mit erwarteter Version besteht.
 
     .DESCRIPTION
-    Diese lesende Verifikationsfunktion wird nach Invoke-RequestAcceptance (sowohl im End-to-End-Lauf als auch in
-    Approve-GovernanceRelationshipRequest.ps1) innerhalb der Master001-Sitzung aufgerufen. Sie liest die Beziehungen des
+    Diese lesende Verifikationsfunktion wird nach Invoke-RequestAcceptance (im End-to-End-Lauf, in
+    Approve-GovernanceRelationshipRequest.ps1 und im fokussierten Initial-Onboarding) innerhalb der Master001-Sitzung aufgerufen. Sie liest die Beziehungen des
     Members wiederholt über Get-GovernanceRelationship, bis jede angenommene Vorlage aktiv mit erwarteter Snapshot-Version
     vorliegt oder das Zeitlimit abläuft. Sie verändert keinen Zustand.
 
@@ -2005,6 +2006,1420 @@ function Get-GovernanceRequestAcceptanceOverview {
         RelationshipVerificationFailed = $verificationFailed
         RequestsStillPending = $stillPending
         MemberRows = $memberRows.ToArray()
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Fokussierte Onboarding-Kandidaten, Initial-Handshake und Onboarding-Ergebnisse
+# ---------------------------------------------------------------------------
+
+function New-GovernanceOnboardingCandidate {
+    <#
+    .SYNOPSIS
+    Erstellt das feste Ergebnisobjekt eines schreibfrei ermittelten Onboarding-Kandidaten.
+
+    .DESCRIPTION
+    Diese lokale Fabrikfunktion normalisiert den Onboarding-Discovery-Status je konfiguriertem Member-Tenant. Mindestens
+    eine aktive Beziehung bedeutet bereits dabei fachlich bereits onboardet; Missing oder Stale gehört anschließend
+    ausschließlich zur Beziehungspflege. Die Funktion ruft weder Microsoft Graph noch AzureApiEngine auf und verändert
+    weder Tenant- noch Sitzungszustand. Sie wird vor jeder Auswahl und vor einer möglichen Member-Anmeldung verwendet.
+
+    .PARAMETER MemberName
+    Anzeigename aus einem vorhandenen Graph-Objekt oder, falls keiner vorliegt, der konfigurierte Member-FQDN.
+
+    .PARAMETER MemberTenantFqdn
+    Der primäre, konfigurierte FQDN des Member-Tenants.
+
+    .PARAMETER MemberTenantId
+    Die kanonisch aufgelöste Tenant-GUID oder leer bei ResolutionFailed.
+
+    .PARAMETER Status
+    Einer der Zustände AlreadyOnboarded, NotOnboarded, PendingOnboarding oder ResolutionFailed.
+
+    .PARAMETER ActiveRelationshipCount
+    Anzahl der ausschließlich über governedTenantId passend ermittelten aktiven Beziehungen.
+
+    .PARAMETER PendingInitialRequestCount
+    Anzahl gültiger, offener Initial-Requests für verwaltete Templates dieses Members.
+
+    .PARAMETER InvitationId
+    ID der gültigen oder zuletzt beobachteten Einladung, falls vorhanden.
+
+    .PARAMETER InvitationStatus
+    Valid, Expired oder None.
+
+    .PARAMETER Reason
+    Verständliche fachliche Begründung des Kandidatenstatus.
+
+    .PARAMETER Error
+    Technischer Fehlertext bei ResolutionFailed; sonst $null.
+
+    .PARAMETER Diagnostics
+    Ausschließlich bereinigte, tokenfreie Diagnosehinweise.
+
+    .OUTPUTS
+    PSCustomObject mit dem verbindlichen Onboarding-Kandidatenvertrag.
+
+    .NOTES
+    Matchentscheidungen dürfen niemals aus Anzeigenamen oder FQDN-Textgleichheit statt governedTenantId abgeleitet werden.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [string] $MemberName,
+
+        [Parameter(Mandatory)]
+        [string] $MemberTenantFqdn,
+
+        [string] $MemberTenantId = '',
+
+        [Parameter(Mandatory)]
+        [ValidateSet('AlreadyOnboarded', 'NotOnboarded', 'PendingOnboarding', 'ResolutionFailed')]
+        [string] $Status,
+
+        [int] $ActiveRelationshipCount = 0,
+
+        [int] $PendingInitialRequestCount = 0,
+
+        [string] $InvitationId = '',
+
+        [ValidateSet('Valid', 'Expired', 'None')]
+        [string] $InvitationStatus = 'None',
+
+        [string] $Reason = '',
+
+        [AllowNull()]
+        [object] $Error = $null,
+
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $Diagnostics = @()
+    )
+
+    return [pscustomobject]@{
+        MemberName               = $MemberName
+        MemberTenantFqdn         = $MemberTenantFqdn
+        MemberTenantId           = $MemberTenantId
+        Status                   = $Status
+        ActiveRelationshipCount = $ActiveRelationshipCount
+        PendingInitialRequestCount = $PendingInitialRequestCount
+        InvitationId             = $InvitationId
+        InvitationStatus         = $InvitationStatus
+        Reason                   = $Reason
+        Error                    = $Error
+        Diagnostics              = @($Diagnostics)
+    }
+}
+
+function New-GovernanceOnboardingResult {
+    <#
+    .SYNOPSIS
+    Erstellt das feste, onboarding-spezifische Ergebnisobjekt eines ausgewählten Member-Tenants.
+
+    .DESCRIPTION
+    Diese reine Fabrikfunktion trennt den Initial-Handshake von Wartungsfeldern wie Stale, Orphan oder Terminated. Sie
+    wird von Invoke-GovernanceTenantOnboarding für bereits onboardete, erfolgreiche, ausstehende, übersprungene und
+    fehlgeschlagene Member verwendet. Sie ruft keine Microsoft-Graph-Ressource auf, enthält keine Tokens und ändert
+    keinen Tenant-Zustand; Zeitzähler und sichere Diagnosehinweise werden ausschließlich lokal berechnet.
+
+    .PARAMETER MemberName
+    Anzeigename des Members oder der konfigurierte FQDN als sicherer Fallback.
+
+    .PARAMETER MemberTenantFqdn
+    Der konfigurierte Member-FQDN.
+
+    .PARAMETER MemberTenantId
+    Die kanonische Tenant-GUID, falls auflösbar.
+
+    .PARAMETER Status
+    Onboarded, AlreadyOnboarded, PendingOnboarding, Skipped oder Failed.
+
+    .PARAMETER InvitationId
+    Verwendete oder erzeugte Einladungs-ID.
+
+    .PARAMETER InvitationCreated
+    Kennzeichnet, dass während dieses Laufs eine Einladung erzeugt wurde.
+
+    .PARAMETER InvitationReused
+    Kennzeichnet, dass eine gültige Einladung unverändert wiederverwendet wurde.
+
+    .PARAMETER TemplatesRequired
+    Anzahl der für die initiale Beziehungserstellung erwarteten verwalteten Templates.
+
+    .PARAMETER InitialRequestsFound
+    Anzahl vor dem Lauf vorhandener, gültiger Initial-Requests.
+
+    .PARAMETER InitialRequestsCreated
+    Anzahl in diesem Lauf erzeugter Initial-Requests.
+
+    .PARAMETER RequestsAccepted
+    Anzahl bestätigter Initial-Request-Annahmen.
+
+    .PARAMETER RequestsSkipped
+    Anzahl vom Operator abgelehnter oder angehaltener Initial-Requests.
+
+    .PARAMETER RequestsFailed
+    Anzahl technisch fehlgeschlagener Request-Erstellungen oder -Annahmen.
+
+    .PARAMETER RelationshipsExpected
+    Anzahl erwarteter initialer aktiver Beziehungen.
+
+    .PARAMETER RelationshipsVerified
+    Anzahl final mit erwarteter Template-ID und Version geprüfter aktiver Beziehungen.
+
+    .PARAMETER AuthenticationIdentity
+    Sicherer Anzeigename des für diesen Member verwendeten Kontos; niemals Tokeninhalt.
+
+    .PARAMETER StartedAt
+    UTC-Startzeit des Member-Laufs.
+
+    .PARAMETER CompletedAt
+    UTC-Abschlusszeit des Member-Laufs.
+
+    .PARAMETER Duration
+    Optional übergebene Laufdauer; andernfalls CompletedAt minus StartedAt.
+
+    .PARAMETER Error
+    Technischer Fehlertext für Failed oder $null bei fachlich gültigem Ergebnis.
+
+    .PARAMETER Diagnostics
+    Tokenfreie Diagnosedaten zum Tenant, der Operation und dem sicheren Identitätskontext.
+
+    .OUTPUTS
+    PSCustomObject mit dem verbindlichen Onboarding-Ergebnisvertrag ohne Wartungszähler.
+
+    .NOTES
+    Ein PendingOnboarding ist gültiger, unvollständiger Zustand und wird nur bei tatsächlich ausgeschaltetem oder
+    abgelehntem Folgearbeitsschritt ohne technischen Fehler verwendet.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [string] $MemberName,
+
+        [Parameter(Mandatory)]
+        [string] $MemberTenantFqdn,
+
+        [string] $MemberTenantId = '',
+
+        [Parameter(Mandatory)]
+        [ValidateSet('Onboarded', 'AlreadyOnboarded', 'PendingOnboarding', 'Skipped', 'Failed')]
+        [string] $Status,
+
+        [string] $InvitationId = '',
+
+        [bool] $InvitationCreated = $false,
+
+        [bool] $InvitationReused = $false,
+
+        [int] $TemplatesRequired = 0,
+
+        [int] $InitialRequestsFound = 0,
+
+        [int] $InitialRequestsCreated = 0,
+
+        [int] $RequestsAccepted = 0,
+
+        [int] $RequestsSkipped = 0,
+
+        [int] $RequestsFailed = 0,
+
+        [int] $RelationshipsExpected = 0,
+
+        [int] $RelationshipsVerified = 0,
+
+        [string] $AuthenticationIdentity = '',
+
+        [AllowNull()]
+        [object] $StartedAt = $null,
+
+        [AllowNull()]
+        [object] $CompletedAt = $null,
+
+        [AllowNull()]
+        [object] $Duration = $null,
+
+        [AllowNull()]
+        [object] $Error = $null,
+
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $Diagnostics = @()
+    )
+
+    $started = if ($null -eq $StartedAt) { [DateTime]::UtcNow } else { [DateTime] $StartedAt }
+    $completed = if ($null -eq $CompletedAt) { [DateTime]::UtcNow } else { [DateTime] $CompletedAt }
+    $elapsed = if ($Duration -is [TimeSpan]) { [TimeSpan] $Duration } else { $completed - $started }
+
+    return [pscustomobject]@{
+        MemberName             = $MemberName
+        MemberTenantFqdn       = $MemberTenantFqdn
+        MemberTenantId         = $MemberTenantId
+        Status                 = $Status
+        InvitationId           = $InvitationId
+        InvitationCreated      = $InvitationCreated
+        InvitationReused       = $InvitationReused
+        TemplatesRequired      = $TemplatesRequired
+        InitialRequestsFound   = $InitialRequestsFound
+        InitialRequestsCreated = $InitialRequestsCreated
+        RequestsAccepted       = $RequestsAccepted
+        RequestsSkipped        = $RequestsSkipped
+        RequestsFailed         = $RequestsFailed
+        RelationshipsExpected  = $RelationshipsExpected
+        RelationshipsVerified  = $RelationshipsVerified
+        AuthenticationIdentity = $AuthenticationIdentity
+        StartedAt              = $started
+        CompletedAt            = $completed
+        Duration               = $elapsed
+        Error                  = $Error
+        Diagnostics            = @($Diagnostics)
+    }
+}
+
+function Get-GovernanceOnboardingMemberState {
+    <#
+    .SYNOPSIS
+    Liest und klassifiziert den vollständigen Initial-Onboarding-Zustand genau eines konfigurierten Members.
+
+    .DESCRIPTION
+    Diese rein lesende Master001-Funktion löst den FQDN kanonisch auf, gleicht aktive Beziehungen ausschließlich über
+    governedTenantId ab und trennt bereits onboardete Member vor jeder Template-Versionsprüfung. Nur ohne aktive
+    Beziehung werden Gruppe, verwaltete Templates, gültige Einladungen und passende offene Initial-Requests gelesen.
+    Dadurch bleibt ein fehlendes zusätzliches Template eines bereits onboardeten Members Wartungsarbeit und niemals
+    Onboarding. Die Funktion gibt neben dem öffentlichen Kandidaten interne, unveränderte Zustandsdaten für die direkte
+    Wiederverwendung im Onboarding-Plan zurück.
+
+    .PARAMETER MasterSession
+    Die aktive, rollenbereite Master001-Sitzung.
+
+    .PARAMETER GoverningTenantFqdn
+    Der FQDN von Master001 zur Konfigurationsprüfung.
+
+    .PARAMETER ConfigurationPath
+    Pfad oder Verzeichnis der Datei governanceRelationships.json.
+
+    .PARAMETER MemberTenantFqdn
+    Ein zuvor aus der Konfiguration ausgewählter Member-FQDN.
+
+    .PARAMETER TenantGroup
+    Bereits gelesene, normalisierte Gruppen aus Get-TenantGroupList.
+
+    .PARAMETER TemplateByPrefix
+    Cache der pro Präfix einmal aus Graph gelesenen verwalteten Templates.
+
+    .OUTPUTS
+    PSCustomObject mit Candidate sowie internen Templates, Invitations, PendingRequests und Relationships.
+
+    .NOTES
+    Führt nur GET-Aufrufe in Master001 aus; Anzeigenamen werden ausschließlich dargestellt und nie für Tenant-Matches
+    verwendet. Ein aufgelöster Member muss sich zwingend von Master001 unterscheiden.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $MasterSession,
+
+        [Parameter(Mandatory)]
+        [string] $GoverningTenantFqdn,
+
+        [Parameter(Mandatory)]
+        [string] $ConfigurationPath,
+
+        [Parameter(Mandatory)]
+        [string] $MemberTenantFqdn,
+
+        [Parameter(Mandatory)]
+        [object[]] $TenantGroup,
+
+        [Parameter(Mandatory)]
+        [System.Collections.IDictionary] $TemplateByPrefix
+    )
+
+    Assert-SessionKind -Kind Master -Operation 'Get-GovernanceOnboardingMemberState'
+
+    $memberTenantId = [string] (Resolve-GovernanceTenantId -Tenant $MemberTenantFqdn)
+    $preflightError = Get-MemberPreflightError -MemberFqdn $MemberTenantFqdn -MemberTenantId $memberTenantId -MasterTenantId $MasterSession.TenantId
+
+    if ($preflightError) {
+        throw $preflightError
+    }
+
+    $comparison = [System.StringComparison]::OrdinalIgnoreCase
+    $allRelationships = @(Get-GovernanceRelationship -GovernedTenantId $memberTenantId -GoverningTenantId $MasterSession.TenantId)
+    $memberRelationships = @(
+        $allRelationships | Where-Object {
+            [string]::Equals(
+                [string] (Get-SafeProperty -InputObject $_ -Name 'governedTenantId'),
+                $memberTenantId,
+                $comparison
+            )
+        }
+    )
+    $activeRelationships = @(
+        $memberRelationships | Where-Object {
+            [string]::Equals(
+                [string] (Get-SafeProperty -InputObject $_ -Name 'status'),
+                'active',
+                $comparison
+            )
+        }
+    )
+    $firstName = if ($activeRelationships.Count -gt 0) {
+        [string] (Get-SafeProperty -InputObject $activeRelationships[0] -Name 'governedTenantName')
+    }
+    else {
+        ''
+    }
+
+    if ([string]::IsNullOrWhiteSpace($firstName)) {
+        $firstName = $MemberTenantFqdn
+    }
+
+    # Eine einzige aktive Beziehung beendet die Onboarding-Discovery; Template-Versionspflege gehört zu Option [5]/[6].
+    if ($activeRelationships.Count -gt 0) {
+        $candidate = New-GovernanceOnboardingCandidate -MemberName $firstName -MemberTenantFqdn $MemberTenantFqdn -MemberTenantId $memberTenantId -Status 'AlreadyOnboarded' -ActiveRelationshipCount $activeRelationships.Count -Reason 'Mindestens eine aktive Governance-Beziehung besteht; Beziehungs-Pflege ist kein Initial-Onboarding.' -Diagnostics @("governedTenantId=$memberTenantId", 'Aktive Beziehung(en) fachlich per Tenant-ID zugeordnet.')
+
+        return [pscustomobject]@{
+            Candidate       = $candidate
+            Templates       = @()
+            Invitations     = @()
+            ValidInvitation = $null
+            PendingRequests = @()
+            Relationships   = $memberRelationships
+            Group           = ''
+            Prefix          = ''
+        }
+    }
+
+    $assignment = Resolve-MemberTenantGroup -MemberFqdn $MemberTenantFqdn -MemberTenantId $memberTenantId -TenantGroup $TenantGroup -ConfigurationPath $ConfigurationPath
+
+    if ($assignment.Error) {
+        throw [string] $assignment.Error
+    }
+
+    $prefix = [string] $assignment.Prefix
+
+    # Verwaltete Templates je Präfix nur einmal lesen; dieselbe Tenant-Gruppe darf mehrere Member umfassen.
+    if (-not $TemplateByPrefix.Contains($prefix)) {
+        $TemplateByPrefix[$prefix] = @(Get-ManagedTemplate -Prefix $prefix)
+    }
+
+    $templates = @($TemplateByPrefix[$prefix])
+
+    if ($templates.Count -eq 0) {
+        throw (
+            "Für die Tenant-Gruppe $($assignment.Group) (Präfix $prefix) wurden keine verwalteten Templates gefunden; " +
+            'das Initial-Onboarding kann nicht zuverlässig geplant werden.'
+        )
+    }
+
+    $allInvitations = @(Get-GovernanceInvitation -GoverningTenantId $MasterSession.TenantId -GovernedTenantId $memberTenantId)
+    $now = [DateTime]::UtcNow
+    $validInvitations = @(
+        $allInvitations | Where-Object {
+            $null -ne $_.ExpirationUtc -and $_.ExpirationUtc -gt $now
+        } | Sort-Object -Property ExpirationUtc -Descending
+    )
+    $latestInvitation = @($allInvitations | Sort-Object -Property ExpirationUtc -Descending | Select-Object -First 1)
+    $pendingRequests = @(Get-GovernanceRequest -Kind Master -GoverningTenantId $MasterSession.TenantId -GovernedTenantId $memberTenantId -PendingOnly)
+    $templateIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($template in $templates) {
+        $templateId = [string] $template.Id
+
+        if ($templateId) {
+            $null = $templateIds.Add($templateId)
+        }
+    }
+
+    # Maintenance-Requests bleiben ausgeschlossen; ohne aktive Beziehung ist jeder passende PendingRequest initial.
+    $initialPending = @(
+        $pendingRequests | Where-Object {
+            $templateIds.Contains([string] $_.PolicyId)
+        }
+    )
+    $validInvitation = if ($validInvitations.Count -gt 0) { $validInvitations[0] } else { $null }
+    $invitationId = ''
+    $invitationStatus = 'None'
+
+    if ($null -ne $validInvitation) {
+        $invitationId = [string] $validInvitation.Id
+        $invitationStatus = 'Valid'
+    }
+    elseif ($latestInvitation.Count -gt 0) {
+        $invitationId = [string] $latestInvitation[0].Id
+        $invitationStatus = 'Expired'
+    }
+
+    if ([string]::IsNullOrWhiteSpace($firstName) -and $null -ne $validInvitation) {
+        $firstName = [string] $validInvitation.GovernedTenantName
+    }
+
+    if ([string]::IsNullOrWhiteSpace($firstName) -and $latestInvitation.Count -gt 0) {
+        $firstName = [string] $latestInvitation[0].GovernedTenantName
+    }
+
+    if ([string]::IsNullOrWhiteSpace($firstName)) {
+        $firstName = $MemberTenantFqdn
+    }
+
+    $status = if ($null -ne $validInvitation -or $initialPending.Count -gt 0) {
+        'PendingOnboarding'
+    }
+    else {
+        'NotOnboarded'
+    }
+    $reason = if ($status -eq 'PendingOnboarding') {
+        "Keine aktive Beziehung; Einladung '$invitationStatus' und $($initialPending.Count) initiale Pending-Request(s) erlauben die Fortsetzung."
+    }
+    else {
+        'Keine aktive Beziehung, keine gültige Einladung und kein passender offener Initial-Request.'
+    }
+    $candidate = New-GovernanceOnboardingCandidate -MemberName $firstName -MemberTenantFqdn $MemberTenantFqdn -MemberTenantId $memberTenantId -Status $status -PendingInitialRequestCount $initialPending.Count -InvitationId $invitationId -InvitationStatus $invitationStatus -Reason $reason -Diagnostics @("governedTenantId=$memberTenantId", "Tenant-Gruppe=$($assignment.Group)", "Präfix=$prefix", "Erwartete Templates=$($templates.Count)")
+
+    return [pscustomobject]@{
+        Candidate       = $candidate
+        Templates       = $templates
+        Invitations     = $allInvitations
+        ValidInvitation = $validInvitation
+        PendingRequests = $initialPending
+        Relationships   = $memberRelationships
+        Group           = [string] $assignment.Group
+        Prefix          = $prefix
+    }
+}
+
+function Find-GovernanceTenantOnboardingCandidate {
+    <#
+    .SYNOPSIS
+    Ermittelt in Master001 für jeden konfigurierten Member den fachlichen Initial-Onboarding-Kandidatenstatus.
+
+    .DESCRIPTION
+    Diese schreibfreie Fokusfunktion lädt die konfigurierte Member-Liste, löst jeden Member-FQDN auf und gleicht aktive
+    Beziehungen ausschließlich nach der kanonischen governedTenantId ab. Bereits onboardete Member werden vor
+    Template-Versionsanalyse abgeschlossen. Nur ohne aktive Beziehung werden gültige Einladungen und für die
+    Tenant-Gruppe passende Pending Requests als fortsetzbarer Initial-Onboarding-Zustand geprüft. Auflösungs- oder
+    Member-spezifische Graph-Fehler werden als ResolutionFailed-Objekt zurückgegeben, damit andere Member weiterlaufen.
+
+    .PARAMETER MasterSession
+    Die aktive Master001-Sitzung.
+
+    .PARAMETER GoverningTenantFqdn
+    Der FQDN von Master001, zu dem die Konfiguration gehören muss.
+
+    .PARAMETER ConfigurationPath
+    Pfad oder Verzeichnis der governanceRelationships.json.
+
+    .PARAMETER GovernedTenantFqdn
+    Optionale Auswahl von genau oder mehreren konfigurierten FQDNs; leer bedeutet alle konfigurierten Member.
+
+    .OUTPUTS
+    PSCustomObject je ausgewähltem konfiguriertem Member im Schema von New-GovernanceOnboardingCandidate.
+
+    .NOTES
+    Niemals Member-Anmeldung, keine Einladung, kein Request, kein Beziehungs-PATCH und kein Termination-Aufruf. Dublette
+    oder mehrdeutige Anzeigenamen haben keine Auswirkung; Matchschlüssel ist allein die Tenant-GUID.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $MasterSession,
+
+        [Parameter(Mandatory)]
+        [string] $GoverningTenantFqdn,
+
+        [Parameter(Mandatory)]
+        [string] $ConfigurationPath,
+
+        [string[]] $GovernedTenantFqdn = @()
+    )
+
+    Assert-SessionKind -Kind Master -Operation 'Find-GovernanceTenantOnboardingCandidate'
+
+    $configuration = Read-GovernanceConfiguration -ConfigurationPath $ConfigurationPath -GoverningTenantFqdn $GoverningTenantFqdn
+    $tenantGroups = @(Get-TenantGroupList -Configuration $configuration)
+    $members = @(Get-GovernedTenantList -GovernedTenantFqdn $GovernedTenantFqdn -ConfigurationPath $ConfigurationPath -GoverningTenantFqdn $GoverningTenantFqdn)
+    $templateByPrefix = @{}
+
+    foreach ($member in $members) {
+        try {
+            $stateParameters = @{
+                MasterSession     = $MasterSession
+                GoverningTenantFqdn = $GoverningTenantFqdn
+                ConfigurationPath = $ConfigurationPath
+                MemberTenantFqdn  = $member
+                TenantGroup       = $tenantGroups
+                TemplateByPrefix  = $templateByPrefix
+            }
+            $state = Get-GovernanceOnboardingMemberState @stateParameters
+            $state.Candidate
+        }
+        catch {
+            Register-GovernanceOperationError -ErrorRecord $_ -Tenant $member
+            $friendly = Protect-SensitiveText -Value ([string] $_.Exception.Message)
+            $diagnosticDetails = @(
+                "MemberTenantFqdn=$member"
+                "Operation=Find-GovernanceTenantOnboardingCandidate"
+                $friendly
+            )
+            New-GovernanceOnboardingCandidate -MemberName $member -MemberTenantFqdn $member -Status 'ResolutionFailed' -Reason 'Der Initial-Onboarding-Zustand konnte nicht zuverlässig ermittelt werden.' -Error $friendly -Diagnostics $diagnosticDetails
+        }
+    }
+}
+
+function Get-GovernanceOnboardingPlan {
+    <#
+    .SYNOPSIS
+    Revalidiert unmittelbar vor einem Onboarding-Schritt den Kandidaten- und Initial-Request-Zustand eines Members.
+
+    .DESCRIPTION
+    Diese Master001-Funktion wird nach der Auswahl und vor der ersten Member-Anmeldung erneut aufgerufen. Sie erzwingt,
+    dass neu entstandene aktive Beziehungen als AlreadyOnboarded gestoppt werden, und liefert Templates, Einladung,
+    Initial-Requests und Beziehungen für die eng begrenzte Initial-Handshake-Ausführung. Sie ruft keine
+    Reconciliation-, Orphan-, Empty- oder Termination-Funktion und verändert keinen Zustand.
+
+    .PARAMETER MasterSession
+    Die aktive Master001-Sitzung.
+
+    .PARAMETER GoverningTenantFqdn
+    Der Master-FQDN zur Konfigurationsprüfung.
+
+    .PARAMETER ConfigurationPath
+    Pfad zur governanceRelationships.json.
+
+    .PARAMETER MemberTenantFqdn
+    Der einzelne ausgewählte, konfigurierte Member-FQDN.
+
+    .PARAMETER TenantGroup
+    Bereits normalisierte Konfigurationsgruppen.
+
+    .PARAMETER TemplateByPrefix
+    Präfix-Cache für die in diesem Batch einmal gelesenen Templates.
+
+    .OUTPUTS
+    Interner Onboarding-Plan aus Get-GovernanceOnboardingMemberState.
+
+    .NOTES
+    Diese zweite Lesung ist die verbindliche Sperre: Bei mindestens einer aktiven Beziehung startet kein Member-Login,
+    keine Einladung und kein Initial-Request.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $MasterSession,
+
+        [Parameter(Mandatory)]
+        [string] $GoverningTenantFqdn,
+
+        [Parameter(Mandatory)]
+        [string] $ConfigurationPath,
+
+        [Parameter(Mandatory)]
+        [string] $MemberTenantFqdn,
+
+        [Parameter(Mandatory)]
+        [object[]] $TenantGroup,
+
+        [Parameter(Mandatory)]
+        [System.Collections.IDictionary] $TemplateByPrefix
+    )
+
+    $stateParameters = @{
+        MasterSession       = $MasterSession
+        GoverningTenantFqdn = $GoverningTenantFqdn
+        ConfigurationPath   = $ConfigurationPath
+        MemberTenantFqdn    = $MemberTenantFqdn
+        TenantGroup         = $TenantGroup
+        TemplateByPrefix    = $TemplateByPrefix
+    }
+
+    return Get-GovernanceOnboardingMemberState @stateParameters
+}
+
+function Get-OrCreateGovernanceInvitation {
+    <#
+    .SYNOPSIS
+    Verwendet im Member eine vorhandene gültige Governance-Einladung oder erstellt sie nach Bestätigung neu.
+
+    .DESCRIPTION
+    Diese zustandsändernde Onboarding-Hilfsfunktion wiederholt ausschließlich Schritt 1 des Drei-Wege-Handshakes. Sie
+    liest gültige Einladungen im aktiven Member-Kontext, bevorzugt eine vorhandene Einladung und ruft bei Fehlen
+    New-GovernanceInvitation nur nach ShouldProcess-Freigabe auf. Es gibt keinen Reconciliation-, Request- oder
+    Termination-Zweig. Die Master-Sichtbarkeit wird anschließend separat durch Confirm-GovernanceInvitation geprüft.
+
+    .PARAMETER GoverningTenantId
+    Kanonische Tenant-GUID von Master001.
+
+    .PARAMETER GovernedTenantId
+    Kanonische Tenant-GUID des Members.
+
+    .PARAMETER KnownValidInvitation
+    Optional bereits im Master gültig bestätigtes Einladungsobjekt, das bei nicht replizierter Member-Lesung nicht
+    unnötig dupliziert wird.
+
+    .OUTPUTS
+    PSCustomObject mit Invitation, InvitationId, Created, Reused und Skipped.
+
+    .NOTES
+    Assert-InvitationsEnabled muss vor dem ersten Neuversand einmal in der Master-Sitzung erfolgreich geprüft worden
+    sein. Die tatsächliche Schreiboperation bleibt New-GovernanceInvitation.
+    #>
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
+    param(
+        [Parameter(Mandatory)]
+        [string] $GoverningTenantId,
+
+        [Parameter(Mandatory)]
+        [string] $GovernedTenantId,
+
+        [AllowNull()]
+        [object] $KnownValidInvitation = $null
+    )
+
+    Assert-SessionKind -Kind Member -Operation 'Get-OrCreateGovernanceInvitation'
+
+    $valid = @(
+        Get-GovernanceInvitation -GoverningTenantId $GoverningTenantId -GovernedTenantId $GovernedTenantId -ValidOnly
+    )
+    $existing = if ($valid.Count -gt 0) {
+        $valid[0]
+    }
+    elseif ($null -ne $KnownValidInvitation) {
+        $KnownValidInvitation
+    }
+    else {
+        $null
+    }
+
+    if ($null -ne $existing) {
+        return [pscustomobject]@{
+            Invitation   = $existing
+            InvitationId = [string] $existing.Id
+            Created      = $false
+            Reused       = $true
+            Skipped      = $false
+        }
+    }
+
+    if (-not $PSCmdlet.ShouldProcess($GovernedTenantId, "Governance-Einladung an $GoverningTenantId senden")) {
+        return [pscustomobject]@{
+            Invitation   = $null
+            InvitationId = ''
+            Created      = $false
+            Reused       = $false
+            Skipped      = $true
+        }
+    }
+
+    $created = New-GovernanceInvitation -GoverningTenantId $GoverningTenantId
+
+    return [pscustomobject]@{
+        Invitation   = $created
+        InvitationId = [string] $created.Id
+        Created      = $true
+        Reused       = $false
+        Skipped      = $false
+    }
+}
+
+function New-GovernanceInitialRequest {
+    <#
+    .SYNOPSIS
+    Erzeugt ausschließlich noch fehlende Initial-Requests eines Members ohne aktive Governance-Beziehung.
+
+    .DESCRIPTION
+    Diese zustandsändernde Master001-Hilfsfunktion ordnet vorhandene Pending Requests per Policy-ID den erwarteten
+    verwalteten Templates zu. Bereits vorhandene Initial-Requests werden nicht erneut erstellt. Nur Templates ohne
+    passenden Pending Request bilden Work-Einträge mit Kind Initial. Die tatsächliche POST-Logik und Duplikatbehandlung
+    bleiben unverändert in Invoke-RequestCreation und New-GovernanceRequest. Stale-, Orphan- und Empty-Logik ist nicht
+    aufrufbar.
+
+    .PARAMETER RequiredTemplate
+    Vollständige Liste der für den Initial-Handshake erwarteten verwalteten Templates.
+
+    .PARAMETER ExistingPendingRequest
+    Bereits in Master001 gültig ermittelte Pending-Requests dieses Members.
+
+    .PARAMETER MasterTenantId
+    Kanonische Tenant-GUID von Master001.
+
+    .PARAMETER MemberTenantId
+    Kanonische Tenant-GUID des Members.
+
+    .PARAMETER MemberFqdn
+    Member-FQDN für Diagnose- und Statusmeldungen.
+
+    .OUTPUTS
+    PSCustomObject mit Sent, InitialRequestsFound, Created, Current, FailedCount und Problems.
+
+    .NOTES
+    Darf nur aus einem zuvor verifizierten NotOnboarded- oder PendingOnboarding-Plan ohne aktive Beziehung aufgerufen
+    werden. Work enthält niemals Stale-Beziehungen.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]] $RequiredTemplate,
+
+        [AllowEmptyCollection()]
+        [object[]] $ExistingPendingRequest = @(),
+
+        [Parameter(Mandatory)]
+        [string] $MasterTenantId,
+
+        [Parameter(Mandatory)]
+        [string] $MemberTenantId,
+
+        [Parameter(Mandatory)]
+        [string] $MemberFqdn
+    )
+
+    Assert-SessionKind -Kind Master -Operation 'New-GovernanceInitialRequest'
+
+    $comparison = [System.StringComparison]::OrdinalIgnoreCase
+    $templates = @($RequiredTemplate)
+    $existingRequests = @($ExistingPendingRequest)
+    $existingSent = [System.Collections.Generic.List[object]]::new()
+    $coveredTemplateIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+    # Jeden vorhandenen Initial-Request genau dem erwarteten Template zuordnen und niemals duplizieren.
+    foreach ($request in $existingRequests) {
+        $matchingTemplate = @(
+            $templates | Where-Object {
+                [string]::Equals([string] $_.Id, [string] $request.PolicyId, $comparison)
+            }
+        ) | Select-Object -First 1
+
+        if ($null -eq $matchingTemplate) {
+            continue
+        }
+
+        $null = $coveredTemplateIds.Add([string] $matchingTemplate.Id)
+        $existingSent.Add([pscustomobject]@{
+                Template  = $matchingTemplate
+                Kind      = 'Initial'
+                RequestId = [string] $request.Id
+                Request   = $request
+            })
+    }
+
+    $work = @(
+        foreach ($template in $templates) {
+            if (-not $coveredTemplateIds.Contains([string] $template.Id)) {
+                [pscustomobject]@{
+                    Template     = $template
+                    Kind         = 'Initial'
+                    Relationship = $null
+                }
+            }
+        }
+    )
+    $creation = if ($work.Count -gt 0) {
+        $creationParameters = @{
+            Work           = $work
+            MasterTenantId = $MasterTenantId
+            MemberTenantId = $MemberTenantId
+            MemberFqdn     = $MemberFqdn
+        }
+        Invoke-RequestCreation @creationParameters
+    }
+    else {
+        [pscustomobject]@{
+            Sent        = @()
+            Current     = 0
+            FailedCount = 0
+            Problems    = @()
+        }
+    }
+
+    return [pscustomobject]@{
+        Sent                 = @($existingSent.ToArray()) + @($creation.Sent)
+        InitialRequestsFound = $existingRequests.Count
+        Created              = @($creation.Sent).Count
+        Current              = [int] $creation.Current
+        FailedCount          = [int] $creation.FailedCount
+        Problems             = @($creation.Problems)
+        Work                 = $work
+    }
+}
+
+function Invoke-GovernanceInitialRequestAcceptance {
+    <#
+    .SYNOPSIS
+    Nimmt initiale Governance Requests im Member einzeln an und verifiziert die erwarteten Beziehungen im Master.
+
+    .DESCRIPTION
+    Diese Fachfunktion verwendet ausschließlich den bereits vorhandenen Annahme- und Verifikationspfad:
+    Invoke-RequestAcceptance mit seinen J/A/N/K/S/?-Entscheidungen und Confirm-AcceptedRelationship mit Template-ID und
+    Version. Sie wird nur für NotOnboarded- oder PendingOnboarding-Pläne aufgerufen. Orphan-, Empty-, Stale- und
+    Termination-Logik ist in dieser Funktion weder erreichbar noch aufrufbar.
+
+    .PARAMETER MemberSession
+    Die aktive, rollenbereite Member-Sitzung.
+
+    .PARAMETER MasterSession
+    Die aktive Master001-Sitzung.
+
+    .PARAMETER Sent
+    Bestehende und neu erzeugte Initial-Request-Einträge.
+
+    .PARAMETER TimeoutSeconds
+    Maximale Propagationswartezeit für Member und Master.
+
+    .OUTPUTS
+    PSCustomObject mit Acceptance, Accepted, Skipped, Failed, Verified und Unverified.
+
+    .NOTES
+    Die Annahme erfolgt ausschließlich im Member über PATCH status = accepted; die fachliche Erfolgskontrolle ist die
+    aktive Beziehung mit erwarteter Template-ID und Version in Master001.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $MemberSession,
+
+        [Parameter(Mandatory)]
+        [object] $MasterSession,
+
+        [AllowEmptyCollection()]
+        [object[]] $Sent = @(),
+
+        [Parameter(Mandatory)]
+        [int] $TimeoutSeconds
+    )
+
+    Assert-SessionKind -Kind Member -Operation 'Invoke-GovernanceInitialRequestAcceptance'
+    $null = Assert-SessionLifetime -Session $MemberSession -MinimumMinutes $script:Phase2MinimumMinutes
+    $null = Assert-SessionLifetime -Session $MasterSession -MinimumMinutes $script:Phase2MinimumMinutes
+
+    $entries = @($Sent)
+
+    if ($entries.Count -eq 0) {
+        return [pscustomobject]@{
+            Acceptance = [pscustomobject]@{ Accepted = @(); Skipped = @(); Failed = @(); Pending = 0; Stopped = $false; Problems = @() }
+            Accepted   = @()
+            Skipped    = @()
+            Failed     = @()
+            Verified   = @()
+            Unverified = @()
+        }
+    }
+
+    $acceptanceParameters = @{
+        Sent           = $entries
+        MasterTenantId = [string] $MasterSession.TenantId
+        MemberTenantId = [string] $MemberSession.TenantId
+        MemberFqdn     = [string] $MemberSession.TenantFqdn
+        TimeoutSeconds = $TimeoutSeconds
+    }
+    $acceptance = Invoke-RequestAcceptance @acceptanceParameters
+    $accepted = @($acceptance.Accepted)
+    $verified = @()
+    $unverified = @()
+
+    if ($accepted.Count -gt 0) {
+        $confirmationParameters = @{
+            Accepted       = $accepted
+            MasterTenantId = [string] $MasterSession.TenantId
+            MemberTenantId = [string] $MemberSession.TenantId
+            TimeoutSeconds = $TimeoutSeconds
+        }
+        $confirmation = Use-GovernanceSession -Session $MasterSession -ScriptBlock {
+            Confirm-AcceptedRelationship @confirmationParameters
+        }
+        $verified = @($confirmation.Verified)
+        $unverified = @($confirmation.Unverified)
+    }
+
+    return [pscustomobject]@{
+        Acceptance = $acceptance
+        Accepted   = $accepted
+        Skipped    = @($acceptance.Skipped)
+        Failed     = @($acceptance.Failed)
+        Verified   = $verified
+        Unverified = $unverified
+    }
+}
+
+function Test-GovernanceOnboardingResult {
+    <#
+    .SYNOPSIS
+    Prüft final in Master001 alle erwarteten initialen Governance-Beziehungen nach Template-ID und Version.
+
+    .DESCRIPTION
+    Diese schreibfreie Verifikationsfunktion liest die aktiven Beziehungen des Members erneut und ordnet jedes erwartete
+    verwaltete Template über Find-ActiveRelationship zu. Sie bewertet keine Stale-Version als Updateauftrag, sondern
+    ausschließlich die Vollständigkeit des initialen Onboardings. Ergebnis ist vollständig, sobald zu jedem erwarteten
+    Template eine aktive Beziehung mit exakt erwarteter Snapshot-Version vorhanden ist.
+
+    .PARAMETER MasterTenantId
+    Kanonische Tenant-GUID von Master001.
+
+    .PARAMETER MemberTenantId
+    Kanonische Tenant-GUID des Members.
+
+    .PARAMETER RequiredTemplate
+    Alle verwalteten Templates, die nach dem Initial-Handshake aktive Beziehungen besitzen müssen.
+
+    .PARAMETER Accepted
+    Angenommene Initial-Requests mit ihrer Snapshot-Version. Existiert ein Eintrag, ist diese bei einem vorab vorhandenen
+    Pending Request maßgebliche Initial-Version; eine spätere Template-Version ist Beziehungspflege, nicht Onboarding.
+
+    .OUTPUTS
+    PSCustomObject mit Complete, Relationships, Expected, Verified und Missing.
+
+    .NOTES
+    Der Aufruf muss in der Master001-Sitzung erfolgen. Die Funktion verändert keine Beziehung und ruft keine
+    Termination- oder Reconciliation-Funktion auf.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [string] $MasterTenantId,
+
+        [Parameter(Mandatory)]
+        [string] $MemberTenantId,
+
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]] $RequiredTemplate,
+
+        [AllowEmptyCollection()]
+        [object[]] $Accepted = @()
+    )
+
+    Assert-SessionKind -Kind Master -Operation 'Test-GovernanceOnboardingResult'
+
+    $relationships = @(Get-GovernanceRelationship -GovernedTenantId $MemberTenantId -GoverningTenantId $MasterTenantId)
+    $verified = [System.Collections.Generic.List[object]]::new()
+    $missing = [System.Collections.Generic.List[object]]::new()
+    $acceptedVersionByPolicyId = @{}
+
+    foreach ($acceptedEntry in @($Accepted)) {
+        $policyId = [string] (Get-SafeProperty -InputObject (Get-SafeProperty -InputObject $acceptedEntry -Name 'Template') -Name 'Id')
+
+        if ($policyId) {
+            $acceptedVersionByPolicyId[$policyId] = Get-SafeProperty -InputObject $acceptedEntry -Name 'ExpectedVersion'
+        }
+    }
+
+    # Jedes Initial-Template unabhängig anhand ID und exakter Version gegen die aktiven Beziehungen prüfen.
+    foreach ($template in @($RequiredTemplate)) {
+        $policyId = [string] $template.Id
+        $expectedVersion = if ($acceptedVersionByPolicyId.ContainsKey($policyId)) {
+            $acceptedVersionByPolicyId[$policyId]
+        }
+        else {
+            $template.Version
+        }
+        $matchParameters = @{
+            Relationship    = $relationships
+            PolicyId        = $policyId
+            ExpectedVersion = $expectedVersion
+        }
+        $relationship = Find-ActiveRelationship @matchParameters
+
+        if ($null -ne $relationship) {
+            $verified.Add([pscustomobject]@{
+                    Template     = $template
+                    Relationship = $relationship
+                })
+        }
+        else {
+            $missing.Add($template)
+        }
+    }
+
+    return [pscustomobject]@{
+        Complete      = ($missing.Count -eq 0)
+        Relationships = $relationships
+        Expected      = @($RequiredTemplate)
+        Verified      = $verified.ToArray()
+        Missing       = $missing.ToArray()
+    }
+}
+
+function ConvertTo-GovernanceOnboardingCandidateResult {
+    <#
+    .SYNOPSIS
+    Überführt nicht auszuführende Discovery-Kandidaten in das verbindliche Onboarding-Ergebnis-Schema.
+
+    .DESCRIPTION
+    Diese lokale Konvertierungsfunktion wird für AlreadyOnboarded- und ResolutionFailed-Kandidaten verwendet, damit das
+    Toolkit auch bei ausgelassener Member-Anmeldung strukturierte Ergebnisse liefern kann. AlreadyOnboarded ist ein
+    erfolgreicher No-change-Zustand ohne Error; ResolutionFailed wird als Failed ohne Mutation abgebildet. Sie ruft weder
+    AzureApiEngine noch Microsoft Graph auf und verändert keinen Kandidaten.
+
+    .PARAMETER Candidate
+    Ein Kandidatenobjekt aus Find-GovernanceTenantOnboardingCandidate.
+
+    .OUTPUTS
+    New-GovernanceOnboardingResult-Objekt oder eine klare Ausnahme für einen ausführbaren Kandidatenstatus.
+
+    .NOTES
+    NotOnboarded und PendingOnboarding müssen weiterhin durch Invoke-GovernanceTenantOnboardingBatch verarbeitet werden;
+    ihre fehlende Ausführung darf nicht fälschlich als AlreadyOnboarded dargestellt werden.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $Candidate
+    )
+
+    switch ([string] $Candidate.Status) {
+        'AlreadyOnboarded' {
+            return New-GovernanceOnboardingResult -MemberName ([string] $Candidate.MemberName) -MemberTenantFqdn ([string] $Candidate.MemberTenantFqdn) -MemberTenantId ([string] $Candidate.MemberTenantId) -Status 'AlreadyOnboarded' -RelationshipsExpected 0 -RelationshipsVerified ([int] $Candidate.ActiveRelationshipCount) -StartedAt ([DateTime]::UtcNow) -CompletedAt ([DateTime]::UtcNow) -Diagnostics @($Candidate.Diagnostics)
+        }
+        'ResolutionFailed' {
+            return New-GovernanceOnboardingResult -MemberName ([string] $Candidate.MemberName) -MemberTenantFqdn ([string] $Candidate.MemberTenantFqdn) -MemberTenantId ([string] $Candidate.MemberTenantId) -Status 'Failed' -Error $Candidate.Error -StartedAt ([DateTime]::UtcNow) -CompletedAt ([DateTime]::UtcNow) -Diagnostics @($Candidate.Diagnostics)
+        }
+        default {
+            throw "Kandidatenstatus '$($Candidate.Status)' darf nicht ohne Onboarding-Ausführung konvertiert werden."
+        }
+    }
+}
+
+function Invoke-GovernanceTenantOnboardingBatch {
+    <#
+    .SYNOPSIS
+    Führt für ausgewählte konfigurierte Member ausschließlich den Initial-Handshake bis zur verifizierten aktiven Beziehung aus.
+
+    .DESCRIPTION
+    Diese Orchestrierungsfunktion ist der einzige Fachpfad des neuen Menüpunktes [1]. Sie revalidiert je Member die
+    kanonische Tenant-ID und fordert zuvor bereits onboardete Member nicht nochmals an. Ohne aktive Beziehung verwendet
+    sie vorhandene oder neue Einladungen, erzeugt nur fehlende Initial-Requests, übergibt ausschließlich diese Requests
+    an die bestehende Member-Annahme und verifiziert jeden erwarteten Template-Snapshot in Master001. Sie ruft nie
+    Get-ReconciliationPlan, Invoke-MemberPhase2, Stale-Logik oder Termination auf. Member-Sitzungen bleiben über den
+    bestehenden Invoke-MemberGovernanceOperation-Pfad und AzureApiEngine-Kontexte getrennt.
+
+    .PARAMETER MasterSession
+    Die aktive Master001-Sitzung des Toolkits oder Direktaufrufs.
+
+    .PARAMETER Engine
+    Die gemeinsam verwendete AzureApiEngine.
+
+    .PARAMETER GoverningTenantFqdn
+    Der Master-FQDN.
+
+    .PARAMETER ConfigurationPath
+    Pfad zur governanceRelationships.json.
+
+    .PARAMETER GovernedTenantFqdn
+    Ausgewählte konfigurierte Member-FQDNs; leer bedeutet alle konfigurierten Member.
+
+    .PARAMETER RoleActivationDurationMinutes
+    Optionale, bereits auf Minuten normalisierte PIM-Dauer.
+
+    .PARAMETER RoleActivationJustification
+    PIM-Begründung für Master-/Member-Aktivierungen.
+
+    .PARAMETER RoleActivationTicketNumber
+    Optionale PIM-Ticketnummer.
+
+    .PARAMETER RoleActivationTicketSystem
+    Optionales PIM-Ticketsystem.
+
+    .PARAMETER RenewExpiringRole
+    Erlaubt die bestehende PIM-Erneuerungslogik.
+
+    .PARAMETER TimeoutSeconds
+    Maximale PIM-, Propagations- und Verifikationswartezeit.
+
+    .OUTPUTS
+    Ein New-GovernanceOnboardingResult-Objekt je angefordertem Member.
+
+    .NOTES
+    Tenantübergreifende Konten werden ausschließlich nach target-tenant tid und denselben Sicherheitsprüfungen der
+    vorhandenen Authentifizierung behandelt. AlreadyOnboarded führt weder Member-Anmeldung noch Mutation aus.
+    #>
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
+    param(
+        [Parameter(Mandatory)]
+        [object] $MasterSession,
+
+        [Parameter(Mandatory)]
+        [object] $Engine,
+
+        [Parameter(Mandatory)]
+        [string] $GoverningTenantFqdn,
+
+        [Parameter(Mandatory)]
+        [string] $ConfigurationPath,
+
+        [string[]] $GovernedTenantFqdn = @(),
+
+        [ValidateRange(1, 1440)]
+        [int] $RoleActivationDurationMinutes,
+
+        [ValidateNotNullOrEmpty()]
+        [string] $RoleActivationJustification = $script:DefaultActivationJustification,
+
+        [string] $RoleActivationTicketNumber = '',
+
+        [string] $RoleActivationTicketSystem = '',
+
+        [switch] $RenewExpiringRole,
+
+        [Parameter(Mandatory)]
+        [ValidateRange(1, 14400)]
+        [int] $TimeoutSeconds
+    )
+
+    Assert-SessionKind -Kind Master -Operation 'Invoke-GovernanceTenantOnboardingBatch'
+
+    $configuration = Read-GovernanceConfiguration -ConfigurationPath $ConfigurationPath -GoverningTenantFqdn $GoverningTenantFqdn
+    $tenantGroups = @(Get-TenantGroupList -Configuration $configuration)
+    $selectedMembers = @(Get-GovernedTenantList -GovernedTenantFqdn $GovernedTenantFqdn -ConfigurationPath $ConfigurationPath -GoverningTenantFqdn $GoverningTenantFqdn)
+    $templateByPrefix = @{}
+
+    foreach ($memberFqdn in $selectedMembers) {
+        $startedAt = [DateTime]::UtcNow
+        $candidate = $null
+
+        try {
+            # Kandidat unmittelbar vor jeglicher Anmeldung und Mutation erneut lesen; Active beendet Option [1].
+            $planParameters = @{
+                MasterSession       = $MasterSession
+                GoverningTenantFqdn = $GoverningTenantFqdn
+                ConfigurationPath   = $ConfigurationPath
+                MemberTenantFqdn    = $memberFqdn
+                TenantGroup         = $tenantGroups
+                TemplateByPrefix    = $templateByPrefix
+            }
+            $plan = Get-GovernanceOnboardingPlan @planParameters
+            $candidate = $plan.Candidate
+
+            if ($candidate.Status -eq 'AlreadyOnboarded') {
+                Write-GovernanceAlreadyOnboarded -Member $candidate.MemberTenantFqdn -ActiveRelationshipCount $candidate.ActiveRelationshipCount
+                $completedAt = [DateTime]::UtcNow
+                New-GovernanceOnboardingResult -MemberName $candidate.MemberName -MemberTenantFqdn $candidate.MemberTenantFqdn -MemberTenantId $candidate.MemberTenantId -Status 'AlreadyOnboarded' -TemplatesRequired 0 -InitialRequestsFound 0 -RelationshipsExpected 0 -RelationshipsVerified $candidate.ActiveRelationshipCount -StartedAt $startedAt -CompletedAt $completedAt -Diagnostics $candidate.Diagnostics
+                continue
+            }
+
+            if ($candidate.Status -eq 'ResolutionFailed') {
+                $completedAt = [DateTime]::UtcNow
+                New-GovernanceOnboardingResult -MemberName $candidate.MemberName -MemberTenantFqdn $candidate.MemberTenantFqdn -MemberTenantId $candidate.MemberTenantId -Status 'Failed' -StartedAt $startedAt -CompletedAt $completedAt -Error $candidate.Error -Diagnostics $candidate.Diagnostics
+                continue
+            }
+
+            if ($WhatIfPreference) {
+                $templateCount = @($plan.Templates).Count
+                Write-Log -Message (
+                    "WhatIf: ${memberFqdn}: $templateCount initiale Template-Beziehung(en) würden nach " +
+                    'Einladungsprüfung, Request-Erstellung, expliziter Annahme und Master-Verifikation verarbeitet; ' +
+                    'es wird nichts geschrieben.'
+                )
+                $completedAt = [DateTime]::UtcNow
+                New-GovernanceOnboardingResult -MemberName $candidate.MemberName -MemberTenantFqdn $candidate.MemberTenantFqdn -MemberTenantId $candidate.MemberTenantId -Status 'Skipped' -InvitationId $candidate.InvitationId -InvitationReused ($candidate.InvitationStatus -eq 'Valid') -TemplatesRequired @($plan.Templates).Count -InitialRequestsFound @($plan.PendingRequests).Count -RelationshipsExpected @($plan.Templates).Count -StartedAt $startedAt -CompletedAt $completedAt -Diagnostics @($candidate.Diagnostics + "WhatIf; keine Member-Anmeldung und keine Mutation.")
+                continue
+            }
+
+            $pendingPolicyIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+            foreach ($pendingRequest in @($plan.PendingRequests)) {
+                $null = $pendingPolicyIds.Add([string] $pendingRequest.PolicyId)
+            }
+
+            $hasUncoveredTemplate = @(
+                $plan.Templates | Where-Object {
+                    -not $pendingPolicyIds.Contains([string] $_.Id)
+                }
+            ).Count -gt 0
+            $requiresNewInvitation = (
+                $null -eq $plan.ValidInvitation -and
+                $hasUncoveredTemplate
+            )
+
+            # Die Master-Einstellung nur lesen, wenn tatsächlich eine neue Einladung versendet werden könnte.
+            if ($requiresNewInvitation) {
+                Use-GovernanceSession -Session $MasterSession -ScriptBlock {
+                    $null = Assert-InvitationsEnabled
+                }
+            }
+
+            $memberOperationParameters = @{
+                MasterSession               = $MasterSession
+                Engine                      = $Engine
+                GovernedTenantFqdn          = $memberFqdn
+                AccessCapability            = 'RequestAcceptance'
+                RoleActivationJustification = $RoleActivationJustification
+                RoleActivationTicketNumber  = $RoleActivationTicketNumber
+                RoleActivationTicketSystem  = $RoleActivationTicketSystem
+                RenewExpiringRole           = [bool] $RenewExpiringRole
+                TimeoutSeconds              = $TimeoutSeconds
+                Operation                   = {
+                    param($memberSession)
+
+                    # Nach der möglicherweise längeren Member-Anmeldung erneut prüfen: eine parallele aktive Beziehung
+                    # beendet die Onboarding-Operation und darf niemals in Pflege- oder Terminierungslogik kippen.
+                    $activeNow = @(
+                        Use-GovernanceSession -Session $MasterSession -ScriptBlock {
+                            $relationships = @(Get-GovernanceRelationship -GovernedTenantId $memberSession.TenantId -GoverningTenantId $MasterSession.TenantId)
+                            @(
+                                $relationships | Where-Object {
+                                    [string]::Equals(
+                                        [string] (Get-SafeProperty -InputObject $_ -Name 'governedTenantId'),
+                                        [string] $memberSession.TenantId,
+                                        [System.StringComparison]::OrdinalIgnoreCase
+                                    ) -and
+                                    [string]::Equals(
+                                        [string] (Get-SafeProperty -InputObject $_ -Name 'status'),
+                                        'active',
+                                        [System.StringComparison]::OrdinalIgnoreCase
+                                    )
+                                }
+                            )
+                        }
+                    )
+
+                    if ($activeNow.Count -gt 0) {
+                        return [pscustomobject]@{
+                            Outcome             = 'AlreadyOnboarded'
+                            ActiveCount         = $activeNow.Count
+                            AuthenticationIdentity = [string] $memberSession.Account
+                            InvitationId        = [string] $candidate.InvitationId
+                            InvitationCreated   = $false
+                            InvitationReused    = $false
+                            Problems            = @()
+                        }
+                    }
+
+                    $invitationId = [string] $candidate.InvitationId
+                    $invitationCreated = $false
+                    $invitationReused = $false
+
+                    # Eine gültige Einladung wird wiederverwendet. Fehlt sie und decken vorhandene Pending-Requests
+                    # nicht sämtliche erwarteten Templates ab, muss die Einladung vor neuen Initial-Requests nach
+                    # ShouldProcess-Freigabe erzeugt oder im Member wiedergefunden werden.
+                    if ($null -ne $plan.ValidInvitation) {
+                        $invitationId = [string] $plan.ValidInvitation.Id
+                        $invitationReused = $true
+                    }
+                    elseif ($requiresNewInvitation) {
+                        $invitation = Get-OrCreateGovernanceInvitation -GoverningTenantId $MasterSession.TenantId -GovernedTenantId $memberSession.TenantId
+
+                        if ($invitation.Skipped) {
+                            return [pscustomobject]@{
+                                Outcome                = 'Skipped'
+                                AuthenticationIdentity = [string] $memberSession.Account
+                                InvitationId           = ''
+                                InvitationCreated      = $false
+                                InvitationReused       = $false
+                                Problems               = @()
+                            }
+                        }
+
+                        $invitationId = [string] $invitation.InvitationId
+                        $invitationCreated = [bool] $invitation.Created
+                        $invitationReused = [bool] $invitation.Reused
+                    }
+
+                    if ($invitationId) {
+                        $confirmation = Use-GovernanceSession -Session $MasterSession -ScriptBlock {
+                            Confirm-GovernanceInvitation -MasterTenantId $MasterSession.TenantId -MemberTenantId $memberSession.TenantId -ExpectedInvitationId $invitationId -TimeoutSeconds $TimeoutSeconds
+                        }
+
+                        if ($null -eq $confirmation) {
+                            throw 'Die Initial-Einladung ist nach dem Wartezeitlimit in Master001 nicht gültig sichtbar.'
+                        }
+
+                        $invitationId = [string] $confirmation.Id
+                    }
+
+                    $initialRequest = Use-GovernanceSession -Session $MasterSession -ScriptBlock {
+                        New-GovernanceInitialRequest -RequiredTemplate @($plan.Templates) -ExistingPendingRequest @($plan.PendingRequests) -MasterTenantId $MasterSession.TenantId -MemberTenantId $memberSession.TenantId -MemberFqdn $memberSession.TenantFqdn
+                    }
+                    $acceptance = Invoke-GovernanceInitialRequestAcceptance -MemberSession $memberSession -MasterSession $MasterSession -Sent @($initialRequest.Sent) -TimeoutSeconds $TimeoutSeconds
+                    $verification = Use-GovernanceSession -Session $MasterSession -ScriptBlock {
+                        Test-GovernanceOnboardingResult -MasterTenantId $MasterSession.TenantId -MemberTenantId $memberSession.TenantId -RequiredTemplate @($plan.Templates) -Accepted @($acceptance.Accepted)
+                    }
+
+                    return [pscustomobject]@{
+                        Outcome                = 'Completed'
+                        AuthenticationIdentity = [string] $memberSession.Account
+                        InvitationId           = $invitationId
+                        InvitationCreated      = $invitationCreated
+                        InvitationReused       = $invitationReused
+                        InitialRequest         = $initialRequest
+                        Acceptance             = $acceptance
+                        Verification           = $verification
+                        Problems               = @($initialRequest.Problems) + @($acceptance.Acceptance.Problems)
+                    }
+                }
+            }
+
+            if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {
+                $memberOperationParameters.RoleActivationDurationMinutes = $RoleActivationDurationMinutes
+            }
+
+            $outcome = Invoke-MemberGovernanceOperation @memberOperationParameters
+
+            if ($null -eq $outcome -or [string] $outcome.Outcome -eq 'Skipped') {
+                $completedAt = [DateTime]::UtcNow
+                New-GovernanceOnboardingResult -MemberName $candidate.MemberName -MemberTenantFqdn $candidate.MemberTenantFqdn -MemberTenantId $candidate.MemberTenantId -Status 'Skipped' -InvitationId ([string] (Get-SafeProperty -InputObject $outcome -Name 'InvitationId')) -TemplatesRequired @($plan.Templates).Count -InitialRequestsFound @($plan.PendingRequests).Count -RelationshipsExpected @($plan.Templates).Count -AuthenticationIdentity ([string] (Get-SafeProperty -InputObject $outcome -Name 'AuthenticationIdentity')) -StartedAt $startedAt -CompletedAt $completedAt -Diagnostics @("Initial-Onboarding übersprungen; kein technischer Fehler.")
+                continue
+            }
+
+            if ([string] $outcome.Outcome -eq 'AlreadyOnboarded') {
+                Write-GovernanceAlreadyOnboarded -Member $candidate.MemberTenantFqdn -ActiveRelationshipCount ([int] $outcome.ActiveCount)
+                $completedAt = [DateTime]::UtcNow
+                New-GovernanceOnboardingResult -MemberName $candidate.MemberName -MemberTenantFqdn $candidate.MemberTenantFqdn -MemberTenantId $candidate.MemberTenantId -Status 'AlreadyOnboarded' -InvitationId ([string] $outcome.InvitationId) -TemplatesRequired @($plan.Templates).Count -RelationshipsExpected @($plan.Templates).Count -RelationshipsVerified ([int] $outcome.ActiveCount) -AuthenticationIdentity ([string] $outcome.AuthenticationIdentity) -StartedAt $startedAt -CompletedAt $completedAt -Diagnostics @('Zwischen Discovery und erster Mutation wurde eine aktive Beziehung erkannt.')
+                continue
+            }
+
+            $initialRequest = $outcome.InitialRequest
+            $acceptance = $outcome.Acceptance
+            $verification = $outcome.Verification
+            $problems = [System.Collections.Generic.List[string]]::new()
+
+            foreach ($problem in @($outcome.Problems)) {
+                if (-not [string]::IsNullOrWhiteSpace([string] $problem)) {
+                    $problems.Add([string] $problem)
+                }
+            }
+
+            if ([int] $initialRequest.FailedCount -gt 0) {
+                $problems.Add("$($initialRequest.FailedCount) Initial-Request(s) konnten nicht angelegt werden.")
+            }
+
+            if (@($acceptance.Unverified).Count -gt 0) {
+                $problems.Add("$(@($acceptance.Unverified).Count) angenommene Initial-Request(s) konnten nicht als aktive Beziehung verifiziert werden.")
+            }
+
+            $requestsFailed = [int] $initialRequest.FailedCount + @($acceptance.Failed).Count
+            $requestsSkipped = @($acceptance.Skipped).Count
+            $completedAt = [DateTime]::UtcNow
+            $resultStatus = if ($requestsFailed -gt 0 -or $problems.Count -gt 0) {
+                'Failed'
+            }
+            elseif ([bool] $verification.Complete) {
+                'Onboarded'
+            }
+            else {
+                'PendingOnboarding'
+            }
+            $errorText = if ($resultStatus -eq 'Failed') { Protect-SensitiveText -Value ($problems -join ' ') } else { $null }
+            $diagnostics = [System.Collections.Generic.List[string]]::new()
+
+            foreach ($diagnosticItem in @($candidate.Diagnostics)) {
+                $diagnostics.Add([string] $diagnosticItem)
+            }
+
+            if (@($verification.Missing).Count -gt 0) {
+                $diagnostics.Add(
+                    "Nicht verifizierte Template-IDs=$(@($verification.Missing | ForEach-Object { [string] $_.Id }) -join ',')"
+                )
+            }
+
+            New-GovernanceOnboardingResult -MemberName $candidate.MemberName -MemberTenantFqdn $candidate.MemberTenantFqdn -MemberTenantId $candidate.MemberTenantId -Status $resultStatus -InvitationId ([string] $outcome.InvitationId) -InvitationCreated ([bool] $outcome.InvitationCreated) -InvitationReused ([bool] $outcome.InvitationReused) -TemplatesRequired @($plan.Templates).Count -InitialRequestsFound ([int] $initialRequest.InitialRequestsFound) -InitialRequestsCreated ([int] $initialRequest.Created) -RequestsAccepted @($acceptance.Accepted).Count -RequestsSkipped $requestsSkipped -RequestsFailed $requestsFailed -RelationshipsExpected @($plan.Templates).Count -RelationshipsVerified @($verification.Verified).Count -AuthenticationIdentity ([string] $outcome.AuthenticationIdentity) -StartedAt $startedAt -CompletedAt $completedAt -Error $errorText -Diagnostics $diagnostics.ToArray()
+        }
+        catch {
+            Register-GovernanceOperationError -ErrorRecord $_ -Tenant $memberFqdn
+            $failure = if ($null -ne $_.Exception.Data -and $_.Exception.Data.Contains('GovernanceFriendlyMessage')) {
+                Protect-SensitiveText -Value ([string] $_.Exception.Data['GovernanceFriendlyMessage'])
+            }
+            else {
+                Protect-SensitiveText -Value (
+                    Get-GraphFailureMessage -ErrorRecord $_ -ForbiddenMessage $script:MemberForbiddenMessage
+                )
+            }
+            $memberName = if ($null -ne $candidate) { [string] $candidate.MemberName } else { $memberFqdn }
+            $memberId = if ($null -ne $candidate) { [string] $candidate.MemberTenantId } else { '' }
+            $completedAt = [DateTime]::UtcNow
+            New-GovernanceOnboardingResult -MemberName $memberName -MemberTenantFqdn $memberFqdn -MemberTenantId $memberId -Status 'Failed' -StartedAt $startedAt -CompletedAt $completedAt -Error $failure -Diagnostics @("Operation=Invoke-GovernanceTenantOnboardingBatch", $failure)
+        }
     }
 }
 

@@ -160,6 +160,12 @@ Connect-AzureApiEngine -Engine $engine `
   -TenantId "contoso.com" `
   -LoginHint "admin@contoso.com" `
   -Scopes "Directory.Read.All"
+
+# Neuer Tenant-Kontext ohne Übernahme eines zuvor verwendeten Kontos:
+Connect-AzureApiEngine -Engine $engine `
+  -TenantId "fabrikam.com" `
+  -ForceAccountSelection `
+  -Scopes "Directory.Read.All"
 ```
 
 - Erwirbt ein Benutzer‑Access‑Token via MSAL PublicClient (interaktiver Flow).
@@ -168,6 +174,9 @@ Connect-AzureApiEngine -Engine $engine `
 - Ohne `-TenantId` wird `organizations` verwendet; der Benutzer wählt den Tenant im Login‑Dialog selbst.
 - Mit `-LoginHint` wird das Konto im MSAL-Cache ausgewählt bzw. im Systembrowser vorausgewählt.
   Das Rückgabeobjekt enthält das tatsächlich ausgewählte Konto in `Account`.
+- Mit `-ForceAccountSelection` wird kein erstes gecachtes Konto still ausgewählt. MSAL öffnet
+  `Prompt.SelectAccount`, damit insbesondere beim Wechsel zu einem anderen Tenant ein passendes
+  Konto gewählt werden kann. `-ForceAccountSelection` darf nicht mit `-LoginHint` kombiniert werden.
 
 ### 2.5 Request ausführen – asynchroner Pfad mit `Add-AzureApiRequest`
 

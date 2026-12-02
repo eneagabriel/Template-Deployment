@@ -256,6 +256,12 @@
             wird sowohl bei der Kontenwahl im MSAL-Cache als auch im Browserdialog verwendet.
             </summary>
         </member>
+        <member name="P:AzureApiEngine.Commands.ConnectAzureApiEngineCommand.ForceAccountSelection">
+            <summary>
+            Erzwingt eine sichtbare MSAL-Kontoauswahl statt der stillen Verwendung des ersten
+            für den Tenant gecachten Kontos. Geeignet für den ersten Login eines neuen Member-Tenants.
+            </summary>
+        </member>
         <member name="M:AzureApiEngine.Commands.ConnectAzureApiEngineCommand.StopProcessing">
             <summary>
             Wird aufgerufen, wenn die Pipeline/der Nutzer das Cmdlet abbricht.
@@ -4905,6 +4911,22 @@
             einem optionalen LoginHint ein.
             </summary>
         </member>
+        <member name="M:AzureApiEngine.IMultiTenantMsalProvider.AcquireInteractiveAsync(System.String,System.String[],System.String,System.String,System.String,System.Boolean,System.Threading.CancellationToken)">
+            <summary>
+            Erwirbt interaktiv ein Benutzer-Token und erlaubt dem Aufrufer, bei
+            einem neuen Tenant explizit die MSAL-Kontoauswahl zu erzwingen.
+            </summary>
+            <param name="tenantId">Kanonische Tenant-ID oder Authority-Domäne.</param>
+            <param name="scopes">Angeforderte Berechtigungsumfänge.</param>
+            <param name="clientId">Public-Client-ID.</param>
+            <param name="redirectUri">Optionale Redirect-URI.</param>
+            <param name="loginHint">Nur bei Reauthentication desselben Tenants zulässiger Kontohinweis.</param>
+            <param name="forceAccountSelection">
+            Erzwingt <c>Prompt.SelectAccount</c> und deaktiviert die automatische Auswahl des ersten
+            gecachten Kontos. Der Wert ist bei einem neuen Member-Tenant zu setzen.
+            </param>
+            <param name="ct">CancellationToken.</param>
+        </member>
         <member name="M:AzureApiEngine.IMultiTenantMsalProvider.CanAcquire(System.String,AzureApiEngine.ApiResourceScope)">
             <summary>
             Prüft, ob für den angegebenen Tenant/Scope eine Tokenakquise über diesen
@@ -5050,6 +5072,16 @@
         </member>
         <member name="M:AzureApiEngine.MultiTenantMsalProvider.AcquireInteractiveAsync(System.String,System.String[],System.String,System.String,System.String,System.Threading.CancellationToken)">
             <inheritdoc />
+        </member>
+        <member name="M:AzureApiEngine.MultiTenantMsalProvider.AcquireInteractiveAsync(System.String,System.String[],System.String,System.String,System.String,System.Boolean,System.Threading.CancellationToken)">
+            <inheritdoc />
+        </member>
+        <member name="M:AzureApiEngine.MultiTenantMsalProvider.SelectCachedAccount(System.Collections.Generic.IEnumerable{Microsoft.Identity.Client.IAccount},System.String,System.Boolean)">
+            <summary>
+            Wählt ein gecachtes Konto nur innerhalb des aktuellen Tenant-Clients. Wird für den ersten
+            Login eines neuen Members explizite Kontoauswahl verlangt, liefert die Funktion absichtlich
+            keinen Account, sodass der anschließende interaktive Pfad mit Prompt.SelectAccount läuft.
+            </summary>
         </member>
         <member name="M:AzureApiEngine.MultiTenantMsalProvider.CanAcquire(System.String,AzureApiEngine.ApiResourceScope)">
             <inheritdoc />
