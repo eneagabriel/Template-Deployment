@@ -1880,8 +1880,8 @@ function Initialize-GovernanceRole {
     Rollenauswahl für das Annehmen von Governance Requests getrennt von Beziehungsterminierung. Bei RequestAcceptance
     prüft Initialize-GovernanceRole nach PIM ausschließlich Tenant, Konto, Pflichtscope und wids; die anschließende
     request-spezifische Member-Abfrage und der echte PATCH liefern die autoritative Operationsprüfung.
-    TemplateManagement verschiebt die Endpoint-Prüfung in den direkt folgenden, einmaligen Policy-Template-Abruf, damit
-    die getrennte Leseprobe keine zweite vollständige Template-Anfrage erzeugt.
+    TemplateManagement und RelationshipRead verschieben die Endpoint-Prüfung in den direkt folgenden einmaligen
+    Inventarabruf, damit eine getrennte Leseprobe keine zweite vollständige Sammlung erzeugt.
 
     .PARAMETER RenewExpiringRole
     Erlaubt das Deaktivieren und Neuaktivieren einer per PIM aktivierten Rolle mit weniger als 15 Minuten Restlaufzeit.

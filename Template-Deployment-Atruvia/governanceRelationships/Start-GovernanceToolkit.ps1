@@ -609,6 +609,7 @@ function Initialize-GovernanceToolkitContext {
 
     .OUTPUTS
     PSCustomObject mit GoverningTenantFqdn, ConfigurationPath, Engine, MasterSession, MasterAccount, ConfiguredMembers,
+    ConfiguredMemberMetadata,
     ActiveRoleName, ActiveRoleAssignmentType, ActiveRoleStartUtc, ActiveRoleExpirationUtc,
     RoleActivationDurationHours, RoleActivationDurationMinutes, RoleActivationDurationWasSupplied,
     RoleActivationDurationProvider, ActiveRoles, GovernanceRoleIds, MemberAuthenticationContexts und
@@ -751,9 +752,14 @@ function Initialize-GovernanceToolkitContext {
             )
         }
 
-        # Erst nach erfolgreicher Master-Authentifizierung die vollständig deduplizierte Member-Liste festhalten.
+        # Erst nach erfolgreicher Master-Authentifizierung die vollständig deduplizierten Member-Metadaten festhalten.
+        $configuredMemberParameters = @{
+            ConfigurationPath   = $configurationFilePath
+            GoverningTenantFqdn = $GoverningTenantFqdn
+        }
+        $configuredMemberMetadata = @(Get-GovernanceConfiguredMemberMetadata @configuredMemberParameters)
         $configuredMembers = @(
-            Get-GovernedTenantList -ConfigurationPath $configurationFilePath -GoverningTenantFqdn $GoverningTenantFqdn
+            $configuredMemberMetadata | ForEach-Object { [string] $_.MemberTenantFqdn }
         )
         $validStoredHours = $null
         $storedHoursValue = $null
@@ -779,6 +785,7 @@ function Initialize-GovernanceToolkitContext {
             MasterAccount             = [string] $masterSession.Account
             MasterSignInCount         = [int] $masterSession.SignInCount
             ConfiguredMembers         = $configuredMembers
+            ConfiguredMemberMetadata  = $configuredMemberMetadata
             ActiveRoleName                = [string] $masterSession.RoleName
             ActiveRoleAssignmentType      = [string] $masterSession.RoleAssignmentType
             ActiveRoleStartUtc            = $masterSession.RoleStartUtc
@@ -1476,10 +1483,16 @@ function Invoke-GovernanceRelationshipInventoryMenuOperation {
         [string] $sessionContext.ConfigurationPath
     }
     $configuredMembers = @(
-        Get-GovernanceConfiguredMemberMetadata `
-            -ConfigurationPath $resolvedConfiguration `
-            -GoverningTenantFqdn $MasterFqdn
+        Get-SafeArray -InputObject $sessionContext -Name 'ConfiguredMemberMetadata'
     )
+
+    if ($configuredMembers.Count -eq 0) {
+        $configuredMemberParameters = @{
+            ConfigurationPath   = $resolvedConfiguration
+            GoverningTenantFqdn = $MasterFqdn
+        }
+        $configuredMembers = @(Get-GovernanceConfiguredMemberMetadata @configuredMemberParameters)
+    }
     $configuredByFqdn = @{}
 
     foreach ($configuredMember in $configuredMembers) {
@@ -1528,9 +1541,11 @@ function Invoke-GovernanceRelationshipInventoryMenuOperation {
         $selectedMember = $null
 
         if ($scope -eq 'OneMember') {
-            $selectedMember = Read-GovernanceConfiguredMemberSelection `
-                -ConfiguredMember $orderedMembers.ToArray() `
-                -HostUi $HostUi
+            $memberSelectionParameters = @{
+                ConfiguredMember = $orderedMembers.ToArray()
+                HostUi           = $HostUi
+            }
+            $selectedMember = Read-GovernanceConfiguredMemberSelection @memberSelectionParameters
 
             if ($null -eq $selectedMember) {
                 continue
@@ -1567,13 +1582,25 @@ function Invoke-GovernanceRelationshipInventoryMenuOperation {
             $callParams.ConfiguredMembersOnly = $true
         }
 
-        $output = @(
-            Invoke-GovernanceToolkitScript `
-                -ScriptName 'Get-GovernanceRelationship.ps1' `
-                -Parameters $callParams
-        )
+        $scriptInvocationParameters = @{
+            ScriptName = 'Get-GovernanceRelationship.ps1'
+            Parameters = $callParams
+        }
+        $output = @(Invoke-GovernanceToolkitScript @scriptInvocationParameters)
         $scopeText = if ($null -ne $selectedMember) {
-            [string] $selectedMember.MemberName
+            $resolvedMemberName = if (@($output).Count -gt 0) {
+                [string] (Get-SafeProperty -InputObject $output[0] -Name 'MemberName')
+            }
+            else {
+                ''
+            }
+
+            if ([string]::IsNullOrWhiteSpace($resolvedMemberName)) {
+                [string] $selectedMember.MemberName
+            }
+            else {
+                $resolvedMemberName
+            }
         }
         else {
             'Alle konfigurierten Member'

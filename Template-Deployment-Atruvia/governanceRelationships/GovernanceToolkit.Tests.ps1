@@ -377,6 +377,27 @@ Describe 'Toolkit file structure, architecture and German documentation' {
         $relationshipsText | Should -Match 'function Test-GovernanceOnboardingResult'
     }
 
+    It 'keeps the visible relationship inventory script free of comparison and governance mutation calls' {
+        $relationshipScript = Join-Path -Path $script:RelationshipsRoot -ChildPath 'Get-GovernanceRelationship.ps1'
+        $scriptText = [System.IO.File]::ReadAllText($relationshipScript)
+
+        foreach ($forbidden in @(
+                'Invoke-GovernanceRelationshipComparison'
+                'Get-ReconciliationPlan'
+                'New-GovernanceRequest'
+                'Approve-GovernanceRequest'
+                'Get-GovernanceInvitation'
+                'New-GovernanceInvitation'
+                'Invoke-TerminationPhase'
+                'Remove-GovernanceRelationship'
+                "Method 'POST'"
+                "Method 'PATCH'"
+                "Method 'DELETE'"
+            )) {
+            $scriptText | Should -Not -Match [regex]::Escape($forbidden)
+        }
+    }
+
     It 'creates onboarding result objects without maintenance-only fields' {
         $started = [DateTime]::UtcNow
         $result = New-GovernanceOnboardingResult -MemberName 'Member 1' -MemberTenantFqdn 'member1.example.com' -MemberTenantId $script:MemberId -Status 'Onboarded' -StartedAt $started -CompletedAt $started
@@ -413,12 +434,12 @@ Describe 'Toolkit file structure, architecture and German documentation' {
 
         $readme | Should -Match 'Invoke-GovernanceTenantOnboarding.*Verfügbar'
         $readme | Should -Match 'Get-GovernanceTemplate.*Verfügbar'
-        $readme | Should -Match '\[3\].*Get-GovernanceRelationship.*In Vorbereitung'
+        $readme | Should -Match '\[3\].*Get-GovernanceRelationship.*Verfügbar'
         $readme | Should -Match '\[7\].*Remove-GovernanceRelationship.*In Vorbereitung'
         $readme | Should -Match 'Übergangskompatibilität für direkte `-Action`-Aufrufe'
         $readme | Should -Match 'Historische direkte Werte `-Action 3` bis `-Action 11`'
         $readme | Should -Match '(?s)nicht.*mit den neuen sichtbaren Menüpositionen gleichzusetzen'
-        $readme | Should -Match '(?s)Auswahl eines geplanten Eintrags.*startet kein\s*Fachskript'
+        $readme | Should -Match '(?s)Auswahl eines verbleibenden geplanten Eintrags.*startet kein\s*Fachskript'
     }
 }
 
@@ -538,7 +559,7 @@ Describe 'Operator menu display and routing' {
         $noUi.ReadCount | Should -Be 1
     }
 
-    It 'renders the target menu with active 1-2 and planned 3-7 operations' {
+    It 'renders the target menu with active 1-3 and planned 4-7 operations' {
         $captured = Show-GovernanceToolkitMenu *>&1
         $lines = @((Get-CapturedConsoleLines -Output $captured) | ForEach-Object { $_.Trim() })
         $joined = $lines -join "`n"
@@ -640,13 +661,13 @@ Describe 'Operator menu display and routing' {
         Should -Invoke Invoke-Graph -Times 0 -Exactly
     }
 
-    It 'selects all configured Members by default and maps scope choices <Input>' -ForEach @(
-        @{ Input = ''; Expected = 'AllConfiguredMembers' }
-        @{ Input = '1'; Expected = 'AllConfiguredMembers' }
-        @{ Input = '2'; Expected = 'OneMember' }
-        @{ Input = 'h'; Expected = $null }
+    It 'selects all configured Members by default and maps scope choices <Answer>' -ForEach @(
+        @{ Answer = ''; Expected = 'AllConfiguredMembers' }
+        @{ Answer = '1'; Expected = 'AllConfiguredMembers' }
+        @{ Answer = '2'; Expected = 'OneMember' }
+        @{ Answer = 'h'; Expected = $null }
     ) {
-        $ui = New-FakeHostUi -Answers @($Input)
+        $ui = New-FakeHostUi -Answers @($Answer)
 
         $scope = Read-GovernanceRelationshipScope -HostUi $ui
 
@@ -836,6 +857,8 @@ Describe 'Operator menu display and routing' {
             Should -BeExactly 'Angezeigte Templates'
         (Get-GovernanceToolkitOperationIdentity -Selection '3').DisplayName |
             Should -BeExactly 'Governance-Beziehungen anzeigen'
+        (Get-GovernanceToolkitOperationIdentity -Selection '3').ResultLabel |
+            Should -BeExactly 'Angezeigte Beziehungen'
         (Get-GovernanceToolkitOperationIdentity -Selection '1').DisplayName |
             Should -BeExactly 'Member-Tenants onboarden'
         (Get-GovernanceToolkitOperationIdentity -Selection '1').ResultLabel |
@@ -1539,6 +1562,34 @@ Describe 'Operator menu display and routing' {
         $allLines | Should -Contain 'Keine Governance-Beziehungen entsprechen dem ausgewählten Filter.'
     }
 
+    It 'preserves a malformed or future relationship as normalized inventory instead of throwing' {
+        $raw = [pscustomobject]@{
+            id                 = 'rel-future'
+            governingTenantId  = $script:MasterId
+            governedTenantId   = 'tenant-without-config-metadata'
+            status             = 'futureStatus'
+            policySnapshot     = [pscustomobject]@{
+                policyId = ''
+                version  = 'not-a-version'
+            }
+            futureGraphField = 'preserved'
+        }
+
+        $item = ConvertTo-GovernanceRelationshipInventoryObject `
+            -Relationship $raw `
+            -TemplateDisplayName @{}
+
+        $item.RelationshipId | Should -BeExactly 'rel-future'
+        $item.Status | Should -BeExactly 'futureStatus'
+        $item.PolicyTemplateId | Should -BeNullOrEmpty
+        $item.PolicyTemplateVersion | Should -BeNullOrEmpty
+        $item.PolicyTemplateDisplayName | Should -BeExactly 'Nicht verfügbar'
+        @($item.DelegatedRoleSnapshot).Count | Should -Be 0
+        @($item.ApplicationSnapshot).Count | Should -Be 0
+        [object]::ReferenceEquals($item.OriginalObject, $raw) | Should -BeTrue
+        $item.OriginalObject.futureGraphField | Should -BeExactly 'preserved'
+    }
+
     It 'does not re-emit option 2 templates as raw objects after their formatted menu display' {
         $script:MenuTemplates = @(
             [pscustomobject]@{ Id = 'tpl-1'; DisplayName = 'Bnk-Tier0-01'; Version = 1 }
@@ -1952,6 +2003,30 @@ Describe 'Operator menu display and routing' {
         $ui.ReadCount | Should -Be 0
     }
 
+    It 'routes visible active option 3 through the dedicated inventory handler and never the legacy dispatcher' {
+        Mock Invoke-GovernanceRelationshipInventoryMenuOperation {
+            [pscustomobject]@{
+                Quit      = $false
+                Handled   = $true
+                Completed = $true
+                Planned   = $false
+                Output    = @([pscustomobject]@{ RelationshipId = 'rel-1' })
+            }
+        }
+        Mock Invoke-GovernanceToolkitSelection {}
+
+        $outcome = Invoke-GovernanceInteractiveMenuSelection `
+            -Selection '3' `
+            -MasterFqdn 'master.example.com' `
+            -CommonOptions $script:CommonOpts `
+            -HostUi (New-FakeHostUi)
+
+        $outcome.Completed | Should -BeTrue
+        @($outcome.Output)[0].RelationshipId | Should -BeExactly 'rel-1'
+        Should -Invoke Invoke-GovernanceRelationshipInventoryMenuOperation -Times 1 -Exactly
+        Should -Invoke Invoke-GovernanceToolkitSelection -Times 0 -Exactly
+    }
+
     It 'maps visible option 3 all-scope to configured-only normalized inventory without Member authentication' {
         $global:GovernanceToolkitSessionContext = $script:FakeStartupContext
         $members = @(
@@ -2035,6 +2110,7 @@ Describe 'Operator menu display and routing' {
 
     It 'returns from visible option 3 before invoking the relationship script on H' -ForEach @(
         @{ Answers = @('H'); Label = 'scope' }
+        @{ Answers = @('2', 'H', 'H'); Label = 'Member back to scope and scope exit' }
         @{ Answers = @('1', 'H'); Label = 'filter' }
     ) {
         $global:GovernanceToolkitSessionContext = $script:FakeStartupContext
@@ -2206,6 +2282,8 @@ Describe 'Operator menu display and routing' {
         $joined | Should -Match 'Member mit Beziehungen:.*2'
         $joined | Should -Not -Match 'Angezeigte Ergebnisse:'
         $lines | Should -Contain 'HAUPTMENÜ'
+        @($captured | Where-Object { $null -ne $_.PSObject.Properties['RelationshipId'] }).Count |
+            Should -Be 0
         Should -Invoke Invoke-GovernanceToolkitScript -Times 1 -Exactly
         Should -Invoke Show-GovernanceToolkitMenu -Times 2 -Exactly
     }
@@ -4388,6 +4466,10 @@ Describe 'Authentication dispatch and read-only vs state-changing operator scrip
             Should -BeNullOrEmpty
         @($global:ToolkitTest.GraphCalls | Where-Object { $_.Url -like '*/governanceInvitations*' }) |
             Should -BeNullOrEmpty
+        @($global:ToolkitTest.GraphCalls | Where-Object { $_.Url -like '*/governanceRelationships*' }).Count |
+            Should -Be 1
+        @($global:ToolkitTest.GraphCalls | Where-Object { $_.Url -like '*/governancePolicyTemplates*' }).Count |
+            Should -Be 1
     }
 
     It 'returns a successful empty normalized inventory when configured Members have no matching relationship' {
@@ -4522,6 +4604,46 @@ Describe 'Authentication dispatch and read-only vs state-changing operator scrip
         )
 
         $output.Count | Should -Be 0
+    }
+
+    It 'normalizes one configured Member by canonical governedTenantId and preserves a scalar FQDN' {
+        $global:ToolkitTest.CustomRelationships = @(
+            [pscustomobject]@{
+                id                 = 'rel-member'
+                governingTenantId  = $global:ToolkitTest.MasterId
+                governedTenantId   = $global:ToolkitTest.MemberId
+                governedTenantName = 'Member002'
+                status             = 'terminated'
+                createdDateTime    = '2026-10-01T08:00:00Z'
+                policySnapshot     = [pscustomobject]@{ policyId = 'tpl-deleted'; version = '1' }
+            }
+            [pscustomobject]@{
+                id                 = 'rel-same-name-other-tenant'
+                governingTenantId  = $global:ToolkitTest.MasterId
+                governedTenantId   = '00000000-0000-0000-0000-0000000000f4'
+                governedTenantName = 'Member002'
+                status             = 'terminated'
+                policySnapshot     = [pscustomobject]@{ policyId = 'tpl-deleted'; version = '1' }
+            }
+        )
+        $scriptPath = Join-Path -Path $script:RelationshipsRoot -ChildPath 'Get-GovernanceRelationship.ps1'
+
+        $output = @(
+            & $scriptPath `
+                -GoverningTenantFqdn 'master.example.com' `
+                -ConfigurationPath $global:ToolkitTest.ConfigFile `
+                -GovernedTenantFqdn 'member.example.com' `
+                -InventoryContract `
+                -RelationshipStatus 'Terminated' `
+                -EngineModulePath $global:ToolkitTest.EngineFolder 6>$null
+        )
+
+        $output.Count | Should -Be 1
+        $output[0].RelationshipId | Should -BeExactly 'rel-member'
+        $output[0].GovernedTenantId | Should -BeExactly $global:ToolkitTest.MemberId
+        $output[0].MemberTenantFqdn | Should -BeExactly 'member.example.com'
+        $output[0].PolicyTemplateDisplayName | Should -BeExactly 'Nicht mehr vorhanden'
+        $output[0].Status | Should -BeExactly 'terminated'
     }
 
     It 'runs Compare-GovernanceRelationship.ps1 read-only in Master001 and classifies Missing and Orphan accurately' {

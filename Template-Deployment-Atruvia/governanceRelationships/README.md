@@ -13,8 +13,8 @@ Die Hilfe des Skripts ist die maßgebliche Beschreibung aller Parameter: `Get-He
 ## Interaktives Governance Relationship Toolkit
 
 Neben dem direkten End-to-End-Aufruf steht mit `Start-GovernanceToolkit.ps1` ein interaktives Operator-Menü bereit.
-Das sichtbare Menü zeigt bereits die Zielarchitektur mit sieben Operationen; ausführbar sind derzeit nur die vollständig
-validierten Operationen `[1]` und `[2]`. Die übrigen Einträge bleiben sichtbar, aber wirkungslos, bis ihr eigener
+Das sichtbare Menü zeigt bereits die Zielarchitektur mit sieben Operationen; ausführbar sind derzeit die vollständig
+validierten Operationen `[1]`, `[2]` und `[3]`. Die übrigen Einträge bleiben sichtbar, aber wirkungslos, bis ihr eigener
 Funktionsumfang implementiert und geprüft wurde. Gemeinsame Module liegen weiterhin unter `GovernanceToolkit\`.
 
 ```powershell
@@ -46,13 +46,13 @@ Verarbeitung, nacheinander und pro Member isoliert.
 | --- | --- | --- |
 | ONBOARDING | `[1]` Invoke-GovernanceTenantOnboarding – noch nicht verwaltete Member-Tenants über den 3-Wege-Handshake onboarden | Verfügbar |
 | ERMITTLUNG | `[2]` Get-GovernanceTemplate – verwaltete Governance Policy Templates und Zuweisungen anzeigen | Verfügbar |
-| ERMITTLUNG | `[3]` Get-GovernanceRelationship – Governance-Beziehungen für alle oder einen bestimmten Member anzeigen; Filter: aktiv, beendet oder alle | In Vorbereitung |
+| ERMITTLUNG | `[3]` Get-GovernanceRelationship – Governance-Beziehungen für alle oder einen bestimmten Member anzeigen; Filter: aktiv, beendet oder alle | Verfügbar |
 | BEZIEHUNGSPFLEGE | `[4]` Compare-GovernanceRelationship – bestehende Beziehungen mit den aktuellen Templates vergleichen | In Vorbereitung |
 | BEZIEHUNGSPFLEGE | `[5]` Update-GovernanceRelationship – fehlende oder veraltete Beziehungen aktualisieren | In Vorbereitung |
 | BEREINIGUNG | `[6]` Remove-GovernanceRelationshipCandidate – verwaiste oder leere Beziehungen nach Bestätigung beenden | In Vorbereitung |
 | BEREINIGUNG | `[7]` Remove-GovernanceRelationship – eine oder alle aktiven Beziehungen eines Members nach Bestätigung beenden | In Vorbereitung |
 
-Die Auswahl eines geplanten Eintrags zeigt nur den Informationsdialog `FUNKTION IN VORBEREITUNG`; sie startet kein
+Die Auswahl eines verbleibenden geplanten Eintrags zeigt nur den Informationsdialog `FUNKTION IN VORBEREITUNG`; sie startet kein
 Fachskript, authentifiziert keinen Member, sendet keine Graph-Anfrage, erzeugt kein Fachobjekt und ruft keinen
 Completion-Block auf. Nach `[H]` erscheint der standardisierte `HAUPTMENÜ`-Trenner.
 
@@ -123,6 +123,53 @@ zustandsändernde Vorbereitung des Master-Kontexts; die Governance-Template-Date
 
 Der direkte und der nicht-interaktive `-Action 2`-Aufruf geben die strukturierten Template-Objekte über die Pipeline
 zurück. Der interaktive Menüablauf formatiert sie einmal und unterdrückt anschließend die automatische Rohdarstellung.
+
+### Fokussierte Beziehungsinventur über Option [3]
+
+Die sichtbare Option `[3]` ist eine rein lesende Master001-Inventur. Vor dem ersten Graph-Aufruf fragt sie lokal den
+Beziehungsumfang (`Alle konfigurierten Member` oder genau ein konfigurierter Member) und anschließend `Active`,
+`Terminated` oder `All` ab. Die Member-Auswahl ist nummeriert und verwendet ausschließlich die Konfigurationsreihenfolge;
+beliebige FQDNs können in diesem Untermenü nicht eingegeben werden. H in der Memberliste führt zum Umfangsmenü zurück;
+H in Umfang oder Filter kehrt mit dem standardisierten Hauptmenü-Trenner zurück.
+
+`Alle konfigurierten Member` liest die Master-Partnersicht einmal und filtert lokal ausschließlich Beziehungen, deren
+`governedTenantId` zu einem konfigurierten Member gehört. Beziehungen mit unbekannten oder zukünftigen Statuswerten
+bleiben bei `All` erhalten. Beziehungen unkonfigurierter Tenants werden aus der finalen Standardansicht ausgeschlossen.
+Die historische direkte Gesamtsicht bleibt ohne diesen Opt-in-Filter erreichbar.
+
+Die normalisierte Menüausgabe verwendet je konfiguriertem Member die stabile Felderstruktur:
+
+```text
+RelationshipId, Status, DisplayName, GovernedTenantId, GovernedTenantName,
+MemberName, MemberTenantFqdn, PolicyTemplateId, PolicyTemplateDisplayName,
+PolicyTemplateVersion, CreatedDateTime, RelationshipType,
+DelegatedRoleSnapshot, ApplicationSnapshot, OriginalObject
+```
+
+`OriginalObject` enthält das unveränderte Graph-Objekt einschließlich unbekannter zukünftiger Eigenschaften. Historische
+direkte Aufrufe von `Get-GovernanceRelationship.ps1` sowie direkte Legacy-Aktionen 3 und 4 behalten standardmäßig ihre
+bisherigen rohen Graph-Objekte. Der finale Menühandler aktiviert den neuen Vertrag opt-in über `-InventoryContract`.
+
+Direkte Beispielsätze:
+
+```powershell
+# Historische gesamte Master-Sicht; rohe Graph-Objekte
+$all = .\governanceRelationships\Get-GovernanceRelationship.ps1 `
+    -GoverningTenantFqdn '6hys28.onmicrosoft.com' `
+    -RelationshipStatus All
+
+# Historische Einzel-Member-Sicht
+$one = .\governanceRelationships\Get-GovernanceRelationship.ps1 `
+    -GoverningTenantFqdn '6hys28.onmicrosoft.com' `
+    -ConfigurationPath '.\governanceRelationships\6hys28.onmicrosoft.com' `
+    -GovernedTenantFqdn 'm365x61557987.onmicrosoft.com' `
+    -RelationshipStatus Active
+```
+
+Direkte Aufrufe benötigen für die Beziehungsabfrage `TenantGovernance-Relationship.Read.All`, die PIM-Rollenprüfung
+und nur die Policy-Template-Leseberechtigung, wenn Template-Anzeigenamen aufgelöst werden. Sie verwenden keine
+Settings-, Invitations- oder Requests-Leseprobe. Die interaktive Operation wiederverwendet ausschließlich die
+existierende Master-Sitzung, führt keine Member-Anmeldung und ändert weder Beziehungen noch Konfiguration.
 
 ### Fokussiertes Initial-Onboarding über Option [1]
 

@@ -20,10 +20,12 @@
     Primärer Domänenname (FQDN) oder Tenant-GUID des Master001-Tenants.
 
 .PARAMETER GovernedTenantFqdn
-    Optionaler FQDN oder Tenant-GUID eines einzelnen Member-Tenants zur gezielten Filterung (Menüpunkt [4]).
+    Optionaler FQDN oder Tenant-GUID eines einzelnen Member-Tenants zur gezielten Filterung (historischer direkter
+    Action [4] oder finale sichtbare Einzel-Member-Auswahl [3]).
 
 .PARAMETER PromptForMember
-    Fordert im interaktiven Betrieb die Eingabe von -GovernedTenantFqdn an, falls der Wert leer übergeben wurde.
+    Historischer Legacy-Hilfsmodus, der eine FQDN-Eingabe anfordert. Die sichtbare Menüoperation [3] liefert stattdessen
+    eine bereits validierte skalare Auswahl und setzt diesen Schalter nicht.
 
 .PARAMETER RelationshipStatus
     Statusfilter Active (Standard), Terminated oder All. Pending-Governance-Requests gehören nicht zu diesem
@@ -202,6 +204,15 @@ $operationParameters = @{
 
         $memberId = ''
         $memberMetadata = @()
+        $sharedToolkitContext = Get-GovernanceToolkitSessionContext -GoverningTenantFqdn $GoverningTenantFqdn
+        $sharedMemberMetadata = @()
+
+        if ($null -ne $sharedToolkitContext) {
+            $sharedMemberMetadata = @(
+                Get-SafeArray -InputObject $sharedToolkitContext -Name 'ConfiguredMemberMetadata' |
+                    ForEach-Object { $_.PSObject.Copy() }
+            )
+        }
 
         if (-not [string]::IsNullOrWhiteSpace($GovernedTenantFqdn)) {
             $memberId = [string] (Resolve-GovernanceTenantId -Tenant $GovernedTenantFqdn)
@@ -214,11 +225,25 @@ $operationParameters = @{
             $relationships = @(Get-GovernanceRelationship -GovernedTenantId $memberId -GoverningTenantId $masterSession.TenantId)
 
             if ($InventoryContract) {
-                if (-not [string]::IsNullOrWhiteSpace($ConfigurationPath)) {
+                if ($sharedMemberMetadata.Count -gt 0) {
                     $memberMetadata = @(
-                        Get-GovernanceConfiguredMemberMetadata `
-                            -ConfigurationPath $ConfigurationPath `
-                            -GoverningTenantFqdn $GoverningTenantFqdn |
+                        $sharedMemberMetadata |
+                            Where-Object {
+                                [string]::Equals(
+                                    [string] $_.MemberTenantFqdn,
+                                    $GovernedTenantFqdn,
+                                    [System.StringComparison]::OrdinalIgnoreCase
+                                )
+                            }
+                    )
+                }
+                elseif (-not [string]::IsNullOrWhiteSpace($ConfigurationPath)) {
+                    $configuredMemberParameters = @{
+                        ConfigurationPath   = $ConfigurationPath
+                        GoverningTenantFqdn = $GoverningTenantFqdn
+                    }
+                    $memberMetadata = @(
+                        Get-GovernanceConfiguredMemberMetadata @configuredMemberParameters |
                             Where-Object {
                                 [string]::Equals(
                                     [string] $_.MemberTenantFqdn,
@@ -243,14 +268,19 @@ $operationParameters = @{
             }
         }
         else {
-            $relationships = @(Get-AllGovernanceRelationship -GoverningTenantId $masterSession.TenantId)
-
             if ($ConfiguredMembersOnly) {
-                $memberMetadata = @(
-                    Get-GovernanceConfiguredMemberMetadata `
-                        -ConfigurationPath $ConfigurationPath `
-                        -GoverningTenantFqdn $GoverningTenantFqdn
-                )
+                $memberMetadata = if ($sharedMemberMetadata.Count -gt 0) {
+                    @($sharedMemberMetadata)
+                }
+                else {
+                    $configuredMemberParameters = @{
+                        ConfigurationPath   = $ConfigurationPath
+                        GoverningTenantFqdn = $GoverningTenantFqdn
+                    }
+                    @(
+                        Get-GovernanceConfiguredMemberMetadata @configuredMemberParameters
+                    )
+                }
                 $configuredTenantIds = [System.Collections.Generic.HashSet[string]]::new(
                     [System.StringComparer]::OrdinalIgnoreCase
                 )
@@ -264,10 +294,12 @@ $operationParameters = @{
                         )
                     }
 
-                    $configuredPreflight = Get-MemberPreflightError `
-                        -MemberFqdn $configuredMember.MemberTenantFqdn `
-                        -MemberTenantId $configuredTenantId `
-                        -MasterTenantId $masterSession.TenantId
+                    $preflightParameters = @{
+                        MemberFqdn     = $configuredMember.MemberTenantFqdn
+                        MemberTenantId = $configuredTenantId
+                        MasterTenantId = $masterSession.TenantId
+                    }
+                    $configuredPreflight = Get-MemberPreflightError @preflightParameters
 
                     if ($configuredPreflight) {
                         throw $configuredPreflight
@@ -276,7 +308,11 @@ $operationParameters = @{
                     $configuredMember.TenantId = $configuredTenantId
                     $null = $configuredTenantIds.Add($configuredTenantId)
                 }
+            }
 
+            $relationships = @(Get-AllGovernanceRelationship -GoverningTenantId $masterSession.TenantId)
+
+            if ($ConfiguredMembersOnly) {
                 $relationships = @(
                     $relationships | Where-Object {
                         $configuredTenantIds.Contains(
@@ -331,10 +367,12 @@ $operationParameters = @{
                         $null
                     }
 
-                    ConvertTo-GovernanceRelationshipInventoryObject `
-                        -Relationship $relationship `
-                        -Member $relationshipMember `
-                        -TemplateDisplayName $templateDisplayNames
+                    $inventoryParameters = @{
+                        Relationship       = $relationship
+                        Member             = $relationshipMember
+                        TemplateDisplayName = $templateDisplayNames
+                    }
+                    ConvertTo-GovernanceRelationshipInventoryObject @inventoryParameters
                 }
             )
             $inventory = @(

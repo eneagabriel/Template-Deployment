@@ -3213,7 +3213,8 @@ function Read-GovernanceRelationshipFilter {
     Zeigt den Beziehungsfilter an und liest eine gültige Auswahl 1 bis 3 oder H.
 
     .DESCRIPTION
-    Diese Konsolenfunktion wird nach der Auswahl [3] oder bei [4] nach der Member-Auswahl verwendet. Leere Eingabe
+    Diese Konsolenfunktion wird nach Umfang und Member-Auswahl der sichtbaren Operation [3] sowie in den historischen
+    direkten Beziehungsansichten verwendet. Leere Eingabe
     bedeutet Active, weil aktive Governance Relationships die skalierbare Standardansicht sind. Die Auswahl wird auf
     Active, Terminated und All abgebildet. Ausstehend beziehungsweise pending gehört zu Governance Relationship Requests
     und wird in dieser Beziehungsansicht bewusst nicht als Statusfilter angeboten. H liefert $null, sodass der Launcher
@@ -3363,39 +3364,39 @@ function Read-GovernanceConfiguredMemberSelection {
     )
 
     $members = @($ConfiguredMember | Where-Object { $null -ne $_ })
+    Write-Log -Message ''
+    Write-Log -Message 'MEMBER AUSWÄHLEN'
+    Write-Log -Message '----------------'
+    Write-Log -Message ''
+
+    for ($index = 0; $index -lt $members.Count; $index++) {
+        $member = $members[$index]
+        $memberName = [string] (Get-SafeProperty -InputObject $member -Name 'MemberName')
+        $memberFqdn = [string] (
+            Get-SafeProperty -InputObject $member -Name 'MemberTenantFqdn' -Default (
+                Get-SafeProperty -InputObject $member -Name 'TenantPrimaryDomain'
+            )
+        )
+        $memberText = if (
+            -not [string]::IsNullOrWhiteSpace($memberName) -and
+            -not [string]::Equals($memberName, $memberFqdn, [System.StringComparison]::OrdinalIgnoreCase)
+        ) {
+            "$memberName | $memberFqdn"
+        }
+        else {
+            $memberFqdn
+        }
+        $line = "[$($index + 1)] $memberText"
+        Write-Log -Message $line -ConsoleLine @(New-ConsoleSegment -Text $line)
+    }
+
+    if ($members.Count -eq 0) {
+        Write-Log -Level WARN -Message 'Die Konfiguration enthält keine auswählbaren Member.'
+    }
+
+    Write-Log -Message '[H] Zurück' -ConsoleLine @(New-ConsoleSegment -Text '[H] Zurück')
 
     while ($true) {
-        Write-Log -Message ''
-        Write-Log -Message 'MEMBER AUSWÄHLEN'
-        Write-Log -Message '----------------'
-        Write-Log -Message ''
-
-        for ($index = 0; $index -lt $members.Count; $index++) {
-            $member = $members[$index]
-            $memberName = [string] (Get-SafeProperty -InputObject $member -Name 'MemberName')
-            $memberFqdn = [string] (
-                Get-SafeProperty -InputObject $member -Name 'MemberTenantFqdn' -Default (
-                    Get-SafeProperty -InputObject $member -Name 'TenantPrimaryDomain'
-                )
-            )
-            $memberText = if (
-                -not [string]::IsNullOrWhiteSpace($memberName) -and
-                -not [string]::Equals($memberName, $memberFqdn, [System.StringComparison]::OrdinalIgnoreCase)
-            ) {
-                "$memberName | $memberFqdn"
-            }
-            else {
-                $memberFqdn
-            }
-            $line = "[$($index + 1)] $memberText"
-            Write-Log -Message $line -ConsoleLine @(New-ConsoleSegment -Text $line)
-        }
-
-        if ($members.Count -eq 0) {
-            Write-Log -Level WARN -Message 'Die Konfiguration enthält keine auswählbaren Member.'
-        }
-
-        Write-Log -Message '[H] Zurück' -ConsoleLine @(New-ConsoleSegment -Text '[H] Zurück')
         Write-Log -Symbol Wait -Message 'Member auswählen:'
         $ui = if ($null -ne $HostUi) { $HostUi } else { $Host.UI }
         $answer = if ($null -eq ($raw = $ui.ReadLine())) { '' } else { ([string] $raw).Trim() }
@@ -4661,6 +4662,23 @@ function Write-GovernanceRelationshipInventory {
             )
         )
         $selectedTenantId = [string] (Get-SafeProperty -InputObject $SelectedMember -Name 'TenantId')
+        $firstRelationship = @($items | Select-Object -First 1)
+        $relationshipMemberName = if ($firstRelationship.Count -gt 0) {
+            [string] (Get-SafeProperty -InputObject $firstRelationship[0] -Name 'MemberName')
+        }
+        else {
+            ''
+        }
+
+        if (
+            [string]::IsNullOrWhiteSpace($selectedName) -or
+            [string]::Equals($selectedName, $selectedFqdn, [System.StringComparison]::OrdinalIgnoreCase)
+        ) {
+            if (-not [string]::IsNullOrWhiteSpace($relationshipMemberName)) {
+                $selectedName = $relationshipMemberName
+            }
+        }
+
         Write-Log -Message "Member:           $selectedName"
         Write-Log -Message "Member-FQDN:      $selectedFqdn"
         Write-Log -Message "Member-Tenant-ID: $selectedTenantId"
@@ -4691,7 +4709,10 @@ function Write-GovernanceRelationshipInventory {
             [object] $Item,
 
             [Parameter(Mandatory)]
-            [string] $Number
+            [string] $Number,
+
+            [ValidateRange(0, 3)]
+            [int] $Indent = 0
         )
 
         $templateName = [string] (
@@ -4710,10 +4731,23 @@ function Write-GovernanceRelationshipInventory {
         }
 
         Write-Log -Message ''
-        Write-Log -Message "[$Number] $templateName | Version $versionText | Status: $status"
-        Write-Log -Indent 1 -Message "Beziehung-ID: $(Get-SafeProperty -InputObject $Item -Name 'RelationshipId')"
-        Write-Log -Indent 1 -Message "Template-ID:  $(Get-SafeProperty -InputObject $Item -Name 'PolicyTemplateId')"
-        Write-Log -Indent 1 -Message "Erstellt:     $createdText"
+        Write-Log -Indent $Indent -Message "[$Number] $templateName | Version $versionText | Status: $status"
+        Write-Log -Indent ($Indent + 1) -Message "Beziehung-ID: $(Get-SafeProperty -InputObject $Item -Name 'RelationshipId')"
+        Write-Log -Indent ($Indent + 1) -Message "Template-ID:  $(Get-SafeProperty -InputObject $Item -Name 'PolicyTemplateId')"
+        Write-Log -Indent ($Indent + 1) -Message "Erstellt:     $createdText"
+    }
+
+    if ($members.Count -eq 0) {
+        $orderedWithoutMemberMetadata = @(
+            $items |
+                Sort-Object -Property PolicyTemplateDisplayName, PolicyTemplateVersion, RelationshipId
+        )
+
+        for ($index = 0; $index -lt $orderedWithoutMemberMetadata.Count; $index++) {
+            & $writeItem -Item $orderedWithoutMemberMetadata[$index] -Number ([string] ($index + 1))
+        }
+
+        return
     }
 
     if ($null -ne $SelectedMember) {
@@ -4729,34 +4763,57 @@ function Write-GovernanceRelationshipInventory {
         return
     }
 
+    $groupedItems = [System.Collections.Generic.List[object]]::new()
+
+    for ($memberIndex = 0; $memberIndex -lt $members.Count; $memberIndex++) {
+        $groupedItems.Add([System.Collections.Generic.List[object]]::new())
+    }
+
+    foreach ($relationshipItem in $items) {
+        for ($memberIndex = 0; $memberIndex -lt $members.Count; $memberIndex++) {
+            $memberEntry = $members[$memberIndex]
+            $memberTenantId = [string] (Get-SafeProperty -InputObject $memberEntry -Name 'TenantId')
+            $memberFqdn = [string] (
+                Get-SafeProperty -InputObject $memberEntry -Name 'MemberTenantFqdn' -Default (
+                    Get-SafeProperty -InputObject $memberEntry -Name 'TenantPrimaryDomain'
+                )
+            )
+            $relationshipTenantId = [string] (Get-SafeProperty -InputObject $relationshipItem -Name 'GovernedTenantId')
+            $relationshipFqdn = [string] (Get-SafeProperty -InputObject $relationshipItem -Name 'MemberTenantFqdn')
+            $matchesMember = (
+                -not [string]::IsNullOrWhiteSpace($memberTenantId) -and
+                [string]::Equals(
+                    $relationshipTenantId,
+                    $memberTenantId,
+                    [System.StringComparison]::OrdinalIgnoreCase
+                )
+            ) -or (
+                -not [string]::IsNullOrWhiteSpace($memberFqdn) -and
+                [string]::Equals(
+                    $relationshipFqdn,
+                    $memberFqdn,
+                    [System.StringComparison]::OrdinalIgnoreCase
+                )
+            )
+
+            if ($matchesMember) {
+                $groupedItems[$memberIndex].Add($relationshipItem)
+                break
+            }
+        }
+    }
+
     $memberPosition = 0
 
-    foreach ($member in $members) {
-        $memberTenantId = [string] (Get-SafeProperty -InputObject $member -Name 'TenantId')
+    for ($memberIndex = 0; $memberIndex -lt $members.Count; $memberIndex++) {
+        $memberEntry = $members[$memberIndex]
         $memberFqdn = [string] (
-            Get-SafeProperty -InputObject $member -Name 'MemberTenantFqdn' -Default (
-                Get-SafeProperty -InputObject $member -Name 'TenantPrimaryDomain'
+            Get-SafeProperty -InputObject $memberEntry -Name 'MemberTenantFqdn' -Default (
+                Get-SafeProperty -InputObject $memberEntry -Name 'TenantPrimaryDomain'
             )
         )
         $memberItems = @(
-            $items |
-                Where-Object {
-                    (
-                        -not [string]::IsNullOrWhiteSpace($memberTenantId) -and
-                        [string]::Equals(
-                            [string] (Get-SafeProperty -InputObject $_ -Name 'GovernedTenantId'),
-                            $memberTenantId,
-                            [System.StringComparison]::OrdinalIgnoreCase
-                        )
-                    ) -or (
-                        -not [string]::IsNullOrWhiteSpace($memberFqdn) -and
-                        [string]::Equals(
-                            [string] (Get-SafeProperty -InputObject $_ -Name 'MemberTenantFqdn'),
-                            $memberFqdn,
-                            [System.StringComparison]::OrdinalIgnoreCase
-                        )
-                    )
-                } |
+            $groupedItems[$memberIndex] |
                 Sort-Object -Property PolicyTemplateDisplayName, PolicyTemplateVersion, RelationshipId
         )
 
@@ -4766,8 +4823,20 @@ function Write-GovernanceRelationshipInventory {
 
         $memberPosition++
         $memberName = [string] (
-            Get-SafeProperty -InputObject $member -Name 'MemberName' -Default $memberFqdn
+            Get-SafeProperty -InputObject $memberEntry -Name 'MemberName' -Default $memberFqdn
         )
+        $relationshipMemberName = [string] (
+            Get-SafeProperty -InputObject $memberItems[0] -Name 'MemberName'
+        )
+
+        if (
+            ([string]::IsNullOrWhiteSpace($memberName) -or
+                [string]::Equals($memberName, $memberFqdn, [System.StringComparison]::OrdinalIgnoreCase)) -and
+            -not [string]::IsNullOrWhiteSpace($relationshipMemberName)
+        ) {
+            $memberName = $relationshipMemberName
+        }
+
         $countLabel = switch ($RelationshipStatus) {
             'Active' { 'Aktive Beziehungen' }
             'Terminated' { 'Beendete Beziehungen' }
@@ -4778,7 +4847,7 @@ function Write-GovernanceRelationshipInventory {
         Write-Log -Indent 1 -Message "${countLabel}: $($memberItems.Count)"
 
         for ($relationshipIndex = 0; $relationshipIndex -lt $memberItems.Count; $relationshipIndex++) {
-            & $writeItem -Item $memberItems[$relationshipIndex] -Number ("$memberPosition.$($relationshipIndex + 1)")
+            & $writeItem -Item $memberItems[$relationshipIndex] -Number ("$memberPosition.$($relationshipIndex + 1)") -Indent 1
         }
     }
 }
