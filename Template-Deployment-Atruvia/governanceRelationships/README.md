@@ -10,6 +10,10 @@ Das Skript `Invoke-GovernanceHandshake.ps1` baut den Handshake zwischen einem **
 
 Die Hilfe des Skripts ist die maßgebliche Beschreibung aller Parameter: `Get-Help .\governanceRelationships\Invoke-GovernanceRelationship.ps1 -Full` (kompatibler Einstieg: `Invoke-GovernanceHandshake.ps1`).
 
+Für die Übergabe an Atruvia enthält [ATRUVIA-FILE-AUDIT.md](./ATRUVIA-FILE-AUDIT.md) die Einordnung aller Dateien,
+die Abgrenzung von Laufzeit-, Konfigurations- und Legacy-Dateien sowie die Liste der nicht in der Auslieferung
+enthaltenen Entwicklungstests.
+
 ## Interaktives Governance Relationship Toolkit
 
 Neben dem direkten End-to-End-Aufruf steht mit `Start-GovernanceToolkit.ps1` ein interaktives Operator-Menü bereit.

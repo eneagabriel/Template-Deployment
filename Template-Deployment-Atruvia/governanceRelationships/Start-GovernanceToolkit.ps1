@@ -401,53 +401,6 @@ function Invoke-GovernanceToolkitMemberScript {
     }
 }
 
-function Resolve-ToolkitDefaultConfigurationPath {
-    <#
-    .SYNOPSIS
-    Ermittelt den vorhandenen Standardpfad einer Konfigurationsdatei zum angegebenen Master001-FQDN oder leer.
-
-    .DESCRIPTION
-    Diese reine Hilfsfunktion prüft, ob unterhalb von governanceRelationships\<MasterFqdn>\governanceRelationships.json
-    bereits eine Konfigurationsdatei liegt, um sie in interaktiven Eingabeaufforderungen als Vorschlagswert anzubieten.
-    Sie arbeitet rein lokal ohne Microsoft-Graph-Aufruf und verändert keinen Zustand.
-
-    .PARAMETER MasterFqdn
-    Der primäre Domänenname des Master001-Tenants.
-
-    .PARAMETER CurrentPath
-    Bereits vom Aufrufer übergebener Pfad; hat stets Vorrang.
-
-    .OUTPUTS
-    System.String. Der übergebene Pfad, der gefundene Standardpfad oder eine leere Zeichenfolge.
-
-    .NOTES
-    Keine Seiteneffekte.
-    #>
-    param(
-        [AllowEmptyString()]
-        [string] $MasterFqdn = '',
-
-        [AllowEmptyString()]
-        [string] $CurrentPath = ''
-    )
-
-    if (-not [string]::IsNullOrWhiteSpace($CurrentPath)) {
-        return $CurrentPath.Trim()
-    }
-
-    if ([string]::IsNullOrWhiteSpace($MasterFqdn)) {
-        return ''
-    }
-
-    $candidate = Join-Path -Path $PSScriptRoot -ChildPath (Join-Path -Path $MasterFqdn.Trim() -ChildPath 'governanceRelationships.json')
-
-    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-        return $candidate
-    }
-
-    return ''
-}
-
 function Get-GovernanceToolkitOperationIdentity {
     <#
     .SYNOPSIS
