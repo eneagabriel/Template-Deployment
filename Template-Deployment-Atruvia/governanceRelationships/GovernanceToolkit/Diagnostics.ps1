@@ -60,12 +60,29 @@ $script:RelationshipReadMasterRequiredScopes = @(
     'TenantGovernance-Relationship.Read.All'
     'TenantGovernance-PolicyTemplate.Read.All'
 ) + $script:PimRequiredScopes
+$script:ComparisonReadMasterRequiredScopes = @(
+    'TenantGovernance-Relationship.Read.All'
+    'TenantGovernance-Request.ReadWrite.All'
+    'TenantGovernance-PolicyTemplate.Read.All'
+) + $script:PimRequiredScopes
+$script:MaintenanceUpdateMasterRequiredScopes = @(
+    'TenantGovernance-Relationship.Read.All'
+    'TenantGovernance-Request.ReadWrite.All'
+    'TenantGovernance-PolicyTemplate.Read.All'
+) + $script:PimRequiredScopes
+$script:MaintenanceRequestAcceptanceRequiredScopes = @(
+    'TenantGovernance-Request.ReadWrite.All'
+) + $script:PimRequiredScopes
 $script:MemberRequiredScopes = @(
     'TenantGovernance-Invitation.ReadWrite.All'
     'TenantGovernance-Request.ReadWrite.All'
 ) + $script:PimRequiredScopes
 $script:TerminationScope = 'TenantGovernance-Relationship.ReadWrite.All'
 $script:MemberOptionalScopes = @($script:TerminationScope)
+
+# Sichtbare Option [6] meldet sich im Member nur für die Beziehungsverwaltung an: Pflicht ist ausschließlich der
+# Beendigungs-Scope plus die PIM- und Benutzer-Scopes; Einladungs-, Request- und Settings-Scopes werden nicht verlangt.
+$script:RelationshipManagementMemberRequiredScopes = @($script:TerminationScope) + $script:PimRequiredScopes
 
 # Zuordnung der Konfigurationsgruppen in governanceRelationships.json zu den Template-Präfixen im Master001.
 $script:TenantGroupPrefixes = [ordered]@{
@@ -120,6 +137,72 @@ $script:GraphRequestTimeoutSeconds = 60
 $script:GuidPattern = '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
 $script:SafeIdPattern = '^[0-9A-Za-z_-]{1,64}$'
 $script:LogFilePath = $null
+
+# Zustandsmengen der sichtbaren Option [5]. Darstellung und Plan-Konsistenzprüfung lesen dieselben Mengen; die
+# Konsistenzprüfung gleicht sie vor jeder Mutation mit den im Planer gespeicherten Zählern ab.
+$script:MaintenanceActionableStates = @(
+    'Missing_NoRequest'
+    'Missing_PendingRequest'
+    'Stale_NoRequest'
+    'Stale_PendingRequest'
+    'Accepted_Unverified'
+)
+$script:MaintenanceNewRequestStates = @('Missing_NoRequest', 'Stale_NoRequest')
+$script:MaintenancePendingRequestStates = @('Missing_PendingRequest', 'Stale_PendingRequest')
+$script:MaintenanceBlockedStates = @(
+    'Blocked'
+    'DataUnavailable'
+    'ConflictingPendingRequest'
+    'DuplicatePendingRequests'
+    'DuplicateActiveRelationships'
+)
+$script:MaintenanceFailedStates = @('RequestCreationFailed', 'AcceptanceFailed', 'VerificationFailed')
+
+# OtherGroup-Beziehungen sind für Option [5] ausgeschlossen: kein Fehler, kein blockiertes Element, keine Mutation.
+$script:MaintenanceExcludedStates = @('Excluded')
+
+# Von Option [4] als abgeschlossen anerkannte Request-Endstatus, die Microsoft Graph v1.0 nicht dokumentiert. Sie gelten
+# wie accepted, rejected und expired als Historie und niemals als ausstehende Arbeit.
+$script:MaintenanceOtherCompletedRequestStatuses = @('canceled', 'cancelled', 'failed')
+
+# Verifikationsfenster für kürzlich angenommene Governance-Requests der sichtbaren Option [5] in Minuten. Microsoft Graph
+# liefert weder einen Annahmezeitpunkt noch eine Referenz auf die entstandene Beziehung. Maßgeblich ist deshalb
+# requestDateTime als frühestmöglicher Annahmezeitpunkt: Nur ein angenommener Request der Zielversion, der höchstens so
+# lange zurückliegt und keiner aktiven oder beendeten Beziehung zugeordnet werden kann, verhindert eine neue
+# Request-Erstellung (AcceptedAwaitingVerification). 60 Minuten decken einen vorherigen Lauf mit PIM-Aktivierung,
+# Member-Anmeldung, Annahme und dem Standard-Verifikationszeitlimit von 10 Minuten ab, ohne Requests früherer Tage
+# oder unabhängiger Läufe als offene Propagation zu behandeln.
+$script:MaintenanceAcceptedVerificationWindowMinutes = 60
+
+# Kategorien, Kandidatentypen und Endergebnisse der sichtbaren Option [6]. Planer, Ausführung, Darstellung und
+# Konsistenzprüfung lesen dieselben Mengen; jedes Kandidaten-Item erhält genau ein Endergebnis aus CleanupItemOutcomes.
+$script:CleanupCategories = @('Candidate', 'Excluded', 'Blocked', 'NotApplicable', 'Failed')
+$script:CleanupCandidateTypes = @('Orphan', 'Empty')
+$script:CleanupItemOutcomes = @(
+    'TerminatedVerified'
+    'TerminationAcceptedUnverified'
+    'TerminationOutcomeUnknown'
+    'TerminationFailed'
+    'SkippedByOperator'
+    'SkippedStateChanged'
+    'Blocked'
+    'WhatIf'
+    'NotAttempted'
+    'ConfirmationRequired'
+)
+
+# Ausschlussgründe, die für die Bereinigung fachlich relevant sind und deshalb in der Member-Auswahl von Option [6]
+# erscheinen. Missing, Stale und Onboarding gehören zu den Optionen [5] beziehungsweise [1]; default- und
+# addOnTenant-Beziehungen bewertet Option [4] nicht als verwaltete Beziehungen, daher erzeugt der Plan für sie keine Items.
+$script:CleanupRelevantExcludeReasonCodes = @(
+    'OtherGroup'
+    'TerminationRequestedByGoverningTenant'
+    'NotSelected'
+)
+
+# Zielstatus einer verifizierten Beendigung. Nur genau dieser Status gilt als Erfolg; ein fehlender Datensatz, HTTP 404
+# oder jeder andere nicht aktive Status wird nie als verifizierte Beendigung gewertet.
+$script:CleanupTerminatedState = 'terminated'
 
 # Aktive Governance-Sitzung und zur Laufzeit aus Master001-Abfragen ermittelte Rollen-IDs für GDAP-Delegationen.
 $script:ActiveSession = $null
@@ -551,6 +634,36 @@ function New-GovernanceDiagnosticRecord {
     $templateId = if ($null -ne $data -and $data.Contains('GovernanceTemplateId')) { [string] $data['GovernanceTemplateId'] } else { '' }
     $templateVersion = if ($null -ne $data -and $data.Contains('GovernanceTemplateVersion')) { [string] $data['GovernanceTemplateVersion'] } else { '' }
     $tokenMetadata = if ($null -ne $data -and $data.Contains('GovernanceTokenMetadata')) { $data['GovernanceTokenMetadata'] } else { $null }
+    $v1HttpStatusCode = if ($null -ne $data -and $data.Contains('GovernanceV1HttpStatusCode')) {
+        [int] $data['GovernanceV1HttpStatusCode']
+    }
+    else {
+        0
+    }
+    $v1GraphErrorCode = if ($null -ne $data -and $data.Contains('GovernanceV1GraphErrorCode')) {
+        Protect-SensitiveText -Value ([string] $data['GovernanceV1GraphErrorCode'])
+    }
+    else {
+        ''
+    }
+    $v1GraphMessage = if ($null -ne $data -and $data.Contains('GovernanceV1GraphMessage')) {
+        Protect-SensitiveText -Value ([string] $data['GovernanceV1GraphMessage'])
+    }
+    else {
+        ''
+    }
+    $v1RequestId = if ($null -ne $data -and $data.Contains('GovernanceV1RequestId')) {
+        Protect-SensitiveText -Value ([string] $data['GovernanceV1RequestId'])
+    }
+    else {
+        ''
+    }
+    $v1ClientRequestId = if ($null -ne $data -and $data.Contains('GovernanceV1ClientRequestId')) {
+        Protect-SensitiveText -Value ([string] $data['GovernanceV1ClientRequestId'])
+    }
+    else {
+        ''
+    }
 
     return [pscustomobject]@{
         ErrorRecord   = $ErrorRecord
@@ -573,6 +686,11 @@ function New-GovernanceDiagnosticRecord {
         MemberTenantId = $memberTenantId
         TemplateId     = $templateId
         TemplateVersion = $templateVersion
+        V1HttpStatusCode = $v1HttpStatusCode
+        V1GraphErrorCode = $v1GraphErrorCode
+        V1GraphMessage = $v1GraphMessage
+        V1RequestId = $v1RequestId
+        V1ClientRequestId = $v1ClientRequestId
         TokenMetadata  = $tokenMetadata
         ExceptionText = $exceptionText
     }

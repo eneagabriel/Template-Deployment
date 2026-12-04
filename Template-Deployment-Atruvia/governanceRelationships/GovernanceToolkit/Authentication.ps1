@@ -1084,7 +1084,8 @@ function Test-GovernanceAccess {
     Diese Prüffunktion verwendet für RequestAcceptance ausschließlich GET
     /v1.0/directory/tenantGovernance/governanceRequests, für RelationshipManagement ausschließlich GET
     /v1.0/directory/tenantGovernance/governanceRelationships, für InvitationManagement den Einladungsendpunkt und für
-    RelationshipRead den Beziehungsendpunkt im Master sowie für TemplateManagement den Policy-Template-Endpunkt.
+    RelationshipRead und ComparisonRead den Beziehungsendpunkt im Master sowie für TemplateManagement den
+    Policy-Template-Endpunkt.
     GeneralGovernanceRead verwendet weiterhin den lesenden Settings-Endpunkt in Master001. Der Member-Filter verwendet
     immer governedTenantId. Request-Annahme verlangt
     TenantGovernance-Request.ReadWrite.All und die primäre Tenant Governance Administrator-Rolle (Global Administrator
@@ -1096,7 +1097,7 @@ function Test-GovernanceAccess {
     Die aktuell aktive Master- oder Member-Sitzung.
 
     .PARAMETER Capability
-    Der konkrete Governance-Fachschritt: RequestAcceptance, RelationshipManagement, RelationshipRead,
+    Der konkrete Governance-Fachschritt: RequestAcceptance, RelationshipManagement, RelationshipRead, ComparisonRead,
     InvitationManagement, TemplateManagement oder GeneralGovernanceRead.
 
     .OUTPUTS
@@ -1110,7 +1111,7 @@ function Test-GovernanceAccess {
         [Parameter(Mandatory)]
         [object] $Session,
 
-        [ValidateSet('RequestAcceptance', 'RelationshipManagement', 'RelationshipRead', 'InvitationManagement', 'TemplateManagement', 'GeneralGovernanceRead')]
+        [ValidateSet('RequestAcceptance', 'MaintenanceRequestAcceptance', 'RelationshipManagement', 'RelationshipRead', 'ComparisonRead', 'MaintenanceUpdate', 'InvitationManagement', 'TemplateManagement', 'GeneralGovernanceRead')]
         [string] $Capability = 'GeneralGovernanceRead'
     )
 
@@ -1128,6 +1129,16 @@ function Test-GovernanceAccess {
         'RequestAcceptance' {
             if ($Session.Kind -ne 'Member') {
                 throw 'RequestAcceptance kann nur in einer aktiven Member-Sitzung geprüft werden.'
+            }
+
+            $uri = '{0}?$filter={1}' -f $script:RequestsEndpoint, $filteredQuery
+            $requiredScope = 'TenantGovernance-Request.ReadWrite.All'
+            $supportedRoles = @($script:PrimaryGovernanceRoleName, $script:FallbackGovernanceRoleName)
+            $forbiddenMessage = $script:RequestAcceptanceForbiddenMessage
+        }
+        'MaintenanceRequestAcceptance' {
+            if ($Session.Kind -ne 'Member') {
+                throw 'MaintenanceRequestAcceptance kann nur in einer aktiven Member-Sitzung geprüft werden.'
             }
 
             $uri = '{0}?$filter={1}' -f $script:RequestsEndpoint, $filteredQuery
@@ -1171,6 +1182,33 @@ function Test-GovernanceAccess {
             $supportedRoles = @($script:PrimaryGovernanceRoleName, $script:FallbackGovernanceRoleName)
             $forbiddenMessage = (
                 'Governance-Beziehungsinventar verweigert: TenantGovernance-Relationship.Read.All sowie ' +
+                "Tenant Governance Administrator (Fallback '$($script:FallbackGovernanceRoleName)') sind erforderlich."
+            )
+        }
+        'ComparisonRead' {
+            if ($Session.Kind -ne 'Master') {
+                throw 'ComparisonRead kann nur in der aktiven Master-Sitzung geprüft werden.'
+            }
+
+            $uri = $script:RelationshipsEndpoint
+            $requiredScope = 'TenantGovernance-Relationship.Read.All'
+            $supportedRoles = @($script:PrimaryGovernanceRoleName, $script:FallbackGovernanceRoleName)
+            $forbiddenMessage = (
+                'Governance-Beziehungsabgleich verweigert: TenantGovernance-Relationship.Read.All sowie ' +
+                "Tenant Governance Administrator (Fallback '$($script:FallbackGovernanceRoleName)') sind erforderlich."
+            )
+        }
+        'MaintenanceUpdate' {
+            if ($Session.Kind -ne 'Master') {
+                throw 'MaintenanceUpdate kann nur in der aktiven Master-Sitzung geprüft werden.'
+            }
+
+            $uri = $script:RelationshipsEndpoint
+            $requiredScope = 'TenantGovernance-Relationship.Read.All'
+            $supportedRoles = @($script:PrimaryGovernanceRoleName, $script:FallbackGovernanceRoleName)
+            $forbiddenMessage = (
+                'Governance-Beziehungsaktualisierung verweigert: TenantGovernance-Relationship.Read.All, ' +
+                'TenantGovernance-Request.ReadWrite.All, TenantGovernance-PolicyTemplate.Read.All sowie ' +
                 "Tenant Governance Administrator (Fallback '$($script:FallbackGovernanceRoleName)') sind erforderlich."
             )
         }
@@ -1981,7 +2019,7 @@ function Invoke-MasterGovernanceOperation {
         [Parameter(Mandatory)]
         [scriptblock] $Operation,
 
-        [ValidateSet('GeneralGovernanceRead', 'TemplateManagement', 'RelationshipRead')]
+        [ValidateSet('GeneralGovernanceRead', 'TemplateManagement', 'RelationshipRead', 'ComparisonRead', 'MaintenanceUpdate')]
         [string] $AccessCapability = 'GeneralGovernanceRead',
 
         [ValidateRange(1, 1440)]
@@ -2057,6 +2095,8 @@ function Invoke-MasterGovernanceOperation {
     $requiredMasterScopes = switch ($AccessCapability) {
         'TemplateManagement' { $script:TemplateMasterRequiredScopes }
         'RelationshipRead' { $script:RelationshipReadMasterRequiredScopes }
+        'ComparisonRead' { $script:ComparisonReadMasterRequiredScopes }
+        'MaintenanceUpdate' { $script:MaintenanceUpdateMasterRequiredScopes }
         default { $script:MasterRequiredScopes }
     }
 
@@ -2130,7 +2170,11 @@ function Invoke-MemberGovernanceOperation {
 
     .PARAMETER AccessCapability
     Explizite fachliche Zugriffskategorie für die primäre Member-Rolle. Request-Annahme und Beziehungsbeendigung dürfen
-    keine gemeinsame Einladungs- oder Beziehungsprobe erben.
+    keine gemeinsame Einladungs- oder Beziehungsprobe erben. RelationshipManagement (sichtbare Option [6]) verlangt
+    ausschließlich TenantGovernance-Relationship.ReadWrite.All plus PIM-/Benutzer-Scopes, führt keine Settings-,
+    Einladungs- oder Request-Probe aus und aktiviert bei der Anmeldung keine Rolle: Die Beendigungsrolle (Tenant
+    Governance Relationship Administrator, ersatzweise Global Administrator) wird erst nach der ersten gültigen
+    Einzelbestätigung über Resolve-TerminationPrerequisite und Complete-TerminationRole bereitgestellt.
 
     .PARAMETER RoleActivationDurationMinutes
     Optionale PIM-Aktivierungsdauer (1 bis 1440 Minuten); wird nur bei expliziter Angabe weitergegeben.
@@ -2170,7 +2214,7 @@ function Invoke-MemberGovernanceOperation {
         [Parameter(Mandatory)]
         [scriptblock] $Operation,
 
-        [ValidateSet('RequestAcceptance', 'InvitationManagement', 'GeneralGovernanceRead', 'TokenValidationOnly')]
+        [ValidateSet('RequestAcceptance', 'MaintenanceRequestAcceptance', 'RelationshipManagement', 'InvitationManagement', 'GeneralGovernanceRead', 'TokenValidationOnly')]
         [string] $AccessCapability = 'GeneralGovernanceRead',
 
         [ValidateRange(1, 1440)]
@@ -2203,13 +2247,24 @@ function Invoke-MemberGovernanceOperation {
     }
 
     # Member-Sitzung anlegen, im Member-Kontext anmelden, Rolle bereitstellen und Fachblock ausführen.
+    $memberRequiredScopes = switch ($AccessCapability) {
+        'MaintenanceRequestAcceptance' { $script:MaintenanceRequestAcceptanceRequiredScopes }
+        'RelationshipManagement' { $script:RelationshipManagementMemberRequiredScopes }
+        default { $script:MemberRequiredScopes }
+    }
+    $memberOptionalScopes = if ($AccessCapability -in @('MaintenanceRequestAcceptance', 'RelationshipManagement')) {
+        @()
+    }
+    else {
+        $script:MemberOptionalScopes
+    }
     $sessionParameters = @{
         Kind              = 'Member'
         Engine            = $Engine
         TenantFqdn        = $GovernedTenantFqdn
         TenantId          = $memberTenantId
-        RequiredScopes    = $script:MemberRequiredScopes
-        OptionalScopes    = $script:MemberOptionalScopes
+        RequiredScopes    = $memberRequiredScopes
+        OptionalScopes    = $memberOptionalScopes
         ForbiddenTenantId = $MasterSession.TenantId
     }
     $memberSession = New-GovernanceSession @sessionParameters
@@ -2228,11 +2283,26 @@ function Invoke-MemberGovernanceOperation {
         $roleParameters.DurationMinutes = $RoleActivationDurationMinutes
     }
 
-    Write-Phase -Title "MEMBER $($script:ConsoleDot) $GovernedTenantFqdn" -Kind Member
+    $phaseTitle = if ($AccessCapability -eq 'RelationshipManagement') {
+        "MEMBER-AUTHENTIFIZIERUNG $($script:ConsoleDot) $GovernedTenantFqdn"
+    }
+    else {
+        "MEMBER $($script:ConsoleDot) $GovernedTenantFqdn"
+    }
+    Write-Phase -Title $phaseTitle -Kind Member
 
     return (
         Use-GovernanceSession -Session $memberSession -ScriptBlock {
             $null = Connect-GovernanceTenant -Session $memberSession
+
+            # Option [6] stellt bei der Anmeldung bewusst keine Rolle bereit; die Beendigungsrolle folgt erst nach der
+            # ersten gültigen Einzelbestätigung. Hier werden nur Kontoart (lokal oder delegiert) und Restlaufzeit geprüft.
+            if ($AccessCapability -eq 'RelationshipManagement') {
+                $null = Initialize-RelationshipManagementSession -Session $memberSession
+                & $Operation $memberSession
+                return
+            }
+
             $null = Initialize-GovernanceRole @roleParameters
 
             if ($memberSession.RoleSkippedByWhatIf) {

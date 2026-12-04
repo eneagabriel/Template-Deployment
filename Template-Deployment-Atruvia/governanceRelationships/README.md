@@ -14,7 +14,7 @@ Die Hilfe des Skripts ist die maßgebliche Beschreibung aller Parameter: `Get-He
 
 Neben dem direkten End-to-End-Aufruf steht mit `Start-GovernanceToolkit.ps1` ein interaktives Operator-Menü bereit.
 Das sichtbare Menü zeigt bereits die Zielarchitektur mit sieben Operationen; ausführbar sind derzeit die vollständig
-validierten Operationen `[1]`, `[2]` und `[3]`. Die übrigen Einträge bleiben sichtbar, aber wirkungslos, bis ihr eigener
+validierten Operationen `[1]` bis `[6]`. Der übrige Eintrag `[7]` bleibt sichtbar, aber wirkungslos, bis sein eigener
 Funktionsumfang implementiert und geprüft wurde. Gemeinsame Module liegen weiterhin unter `GovernanceToolkit\`.
 
 ```powershell
@@ -47,12 +47,12 @@ Verarbeitung, nacheinander und pro Member isoliert.
 | ONBOARDING | `[1]` Invoke-GovernanceTenantOnboarding – noch nicht verwaltete Member-Tenants über den 3-Wege-Handshake onboarden | Verfügbar |
 | ERMITTLUNG | `[2]` Get-GovernanceTemplate – verwaltete Governance Policy Templates und Zuweisungen anzeigen | Verfügbar |
 | ERMITTLUNG | `[3]` Get-GovernanceRelationship – Governance-Beziehungen für alle oder einen bestimmten Member anzeigen; Filter: aktiv, beendet oder alle | Verfügbar |
-| BEZIEHUNGSPFLEGE | `[4]` Compare-GovernanceRelationship – bestehende Beziehungen mit den aktuellen Templates vergleichen | In Vorbereitung |
-| BEZIEHUNGSPFLEGE | `[5]` Update-GovernanceRelationship – fehlende oder veraltete Beziehungen aktualisieren | In Vorbereitung |
-| BEREINIGUNG | `[6]` Remove-GovernanceRelationshipCandidate – verwaiste oder leere Beziehungen nach Bestätigung beenden | In Vorbereitung |
+| BEZIEHUNGSPFLEGE | `[4]` Compare-GovernanceRelationship – bestehende Beziehungen mit den aktuellen Templates vergleichen | Verfügbar |
+| BEZIEHUNGSPFLEGE | `[5]` Update-GovernanceRelationship – fehlende oder veraltete Beziehungen aktualisieren | Verfügbar |
+| BEREINIGUNG | `[6]` Remove-GovernanceRelationshipCandidate – verwaiste oder leere Beziehungen nach Bestätigung beenden | Verfügbar |
 | BEREINIGUNG | `[7]` Remove-GovernanceRelationship – eine oder alle aktiven Beziehungen eines Members nach Bestätigung beenden | In Vorbereitung |
 
-Die Auswahl eines verbleibenden geplanten Eintrags zeigt nur den Informationsdialog `FUNKTION IN VORBEREITUNG`; sie startet kein
+Die Auswahl eines verbleibenden geplanten Eintrags (derzeit nur `[7]`) zeigt nur den Informationsdialog `FUNKTION IN VORBEREITUNG`; sie startet kein
 Fachskript, authentifiziert keinen Member, sendet keine Graph-Anfrage, erzeugt kein Fachobjekt und ruft keinen
 Completion-Block auf. Nach `[H]` erscheint der standardisierte `HAUPTMENÜ`-Trenner.
 
@@ -69,13 +69,16 @@ verfügbar. Sie sind ausdrücklich **nicht** mit den neuen sichtbaren Menüposit
 | `6` | `New-GovernanceRelationshipRequest.ps1` |
 | `7` | `Approve-GovernanceRelationshipRequest.ps1` |
 | `8` | `Find-GovernanceRelationshipCandidate.ps1` |
-| `9` | `Remove-GovernanceRelationshipCandidate.ps1` |
+| `9` | `Remove-GovernanceRelationshipCandidate.ps1 -LegacyCandidateTermination` (historischer Pfad mit unverändertem Ergebnisvertrag) |
 | `10` | `Invoke-GovernanceRelationship.ps1` für einen Member |
 | `11` | `Invoke-GovernanceRelationship.ps1` für alle Member |
 
-Das interaktive Menü und der direkte Legacy-Dispatcher sind technisch getrennt. Die sichtbaren geplanten Nummern
-`[3]` bis `[7]` werden deshalb niemals lediglich wegen übereinstimmender Ziffern an diese alten Handler geroutet.
+Das interaktive Menü und der direkte Legacy-Dispatcher sind technisch getrennt. Die sichtbaren Nummern
+`[1]` bis `[7]` werden deshalb niemals lediglich wegen übereinstimmender Ziffern an diese alten Handler geroutet.
 Sie werden einzeln aktiviert, sobald Audit, Implementierung, Offline-Tests und Live-Validierung abgeschlossen sind.
+Insbesondere startet die sichtbare Option `[6]` nie die historische Request-Erstellung `-Action 6`; die historische
+Direktaktion `-Action 9` übergibt dagegen ausdrücklich `-LegacyCandidateTermination` und behält Ablauf und Ergebnis
+(`Member`, `Status`, `Terminated`, `Failed`, `Skipped`, `Declined`, `Message`) unverändert.
 
 > Im weiteren Verlauf dieses Dokuments beschreiben Erwähnungen historischer Operationen `[3]` bis `[11]` die direkten
 > Legacy-`-Action`-Werte, sofern sie nicht ausdrücklich als „sichtbare geplante Menüoperation“ bezeichnet sind.
@@ -171,6 +174,520 @@ und nur die Policy-Template-Leseberechtigung, wenn Template-Anzeigenamen aufgel�
 Settings-, Invitations- oder Requests-Leseprobe. Die interaktive Operation wiederverwendet ausschließlich die
 existierende Master-Sitzung, führt keine Member-Anmeldung und ändert weder Beziehungen noch Konfiguration.
 
+### Read-only Beziehungswartung über Option [4]
+
+Die sichtbare Option `[4]` vergleicht den Sollstand der verwalteten Templates mit Beziehungen und Requests ausschließlich
+in Master001. Im Untermenü kann entweder der gesamte konfigurierte Member-Bestand bewertet oder genau ein bereits
+onboardeter Member gewählt werden. Die Einzelauswahl bietet nur Member mit mindestens einer aktiven Beziehung an. Weder
+die Auswahl noch die Auswertung meldet einen Member an oder verändert Beziehungen, Requests, Einladungen oder Konfiguration.
+
+Die Master-Beziehungssammlung wird einmal gelesen und sowohl für die Onboarding-Eignung als auch für die folgende
+Klassifikation wiederverwendet. Verwaltete Templates aller benötigten Präfixe werden gemeinsam in genau einem paginierten
+Inventar geladen; Requests werden höchstens einmal je ausgewähltem Member gelesen. Der Vergleich setzt keine separaten
+Assignment-, Beziehungs- oder Request-Detailabfragen ab.
+
+Die Memberebene unterscheidet `Maintenance`, `InitialOnboardingRequired`, `PendingOnboarding` und `Failed`. Innerhalb
+eines Maintenance-Members bleiben Beziehungszustand und Requestzustand orthogonal:
+
+- Beziehung: `Current`, `Missing`, `Stale`, `Empty`, `DataUnavailable`, `Orphan` oder `OtherGroup`
+- Request: `None`, `Pending`, `DuplicatePending` oder `Unknown`
+
+Aktive Beziehungsduplikate und gleichzeitig ausstehende Requestduplikate bleiben mit sämtlichen IDs sichtbar. Eine gelieferte
+leere Zuweisungsliste wird als `Empty` bewertet; eine fehlende oder ungültige Sammlung bleibt `DataUnavailable` und wird
+nicht als leeres Template ausgegeben. Das zusätzliche Ergebnisobjekt behält die ursprünglichen Template-, Beziehungs- und
+Requestobjekte bei der Bewertung. Bestehende legacy Felder `Reconciliation`, `Mode` und `Error` bleiben erhalten.
+
+Der strukturierte Zusatzvertrag enthält unter anderem:
+
+```text
+AssessmentState, AssessmentReason, MaintenanceEligible, Counts, Assessments,
+Diagnostics, StartedAt, CompletedAt, Duration
+```
+
+Je Template-Bewertung werden unter anderem Template- und Beziehungs-IDs, Request-IDs, ausgewählte Version, Duplikatkennzeichen,
+Assignment-Verfügbarkeit, Rohobjekte, `RelationshipState`, `RequestState`, `ActionRequired`, Begründung und Diagnostik
+zurückgegeben. Die Member-Identität bleibt dabei in `MemberName`, `MemberTenantFqdn` und `MemberTenantId` getrennt.
+Der Anzeigename wird ausschließlich aus der geladenen Konfiguration ermittelt; die Tenant-ID ist der bevorzugte,
+der FQDN der fallunabhängige Fallback-Schlüssel. Fehlt der konfigurierte Anzeigename, bleibt `MemberName` leer und die
+Konsole zeigt den FQDN genau einmal. Sie verwendet Graph-Anzeigenamen, Tenant-IDs oder Arraypositionen niemals, um einen
+freundlichen Namen zu erfinden. Identitätsindizes werden einmal pro Vergleichslauf aufgebaut.
+
+Die sichtbare Konsole gibt keine Rohobjekte aus, sondern zeigt Gesamtzahlen, Memberübersicht,
+Handlungsbedarf, Onboarding, ausstehendes Onboarding und Fehler getrennt an. Einzelauswahl und Completion verwenden den
+freundlichen Namen, wenn er vorhanden und vom FQDN verschieden ist.
+
+Der fokussierte Direktaufruf ohne `-AssessmentContract` bewahrt den bisherigen `-Action 5`-Vergleich und dessen
+`Reconciliation`-Darstellung. Der sichtbare Menühandler aktiviert den neuen Vertrag opt-in:
+
+```powershell
+$assessment = .\governanceRelationships\Compare-GovernanceRelationship.ps1 `
+    -GoverningTenantFqdn '6hys28.onmicrosoft.com' `
+    -ConfigurationPath '.\governanceRelationships\6hys28.onmicrosoft.com' `
+    -AssessmentContract
+```
+
+Der direkte Assessment-Aufruf fordert ausschließlich `TenantGovernance-Relationship.Read.All`,
+`TenantGovernance-Request.ReadWrite.All` und `TenantGovernance-PolicyTemplate.Read.All` sowie die PIM-Grundscopes an. Er
+prüft weder `/tenantGovernance/settings` noch Einladungen. Eine Einladung kann deshalb nur über die vorhandene Option
+`[1]` vollständig als Onboarding-Status validiert werden; Option `[4]` kennzeichnet `PendingOnboarding` anhand des im
+Master sichtbaren, noch gültigen Initial-Requests. Die interaktive Toolkit-Startsitzung behält ihre gemeinsame Scope-Union,
+weil sie vor der Menüauswahl für alle verfügbaren Operationen angemeldet wird.
+
+### Fokussierte Beziehungsaktualisierung über Option [5]
+
+Option `[5]` verarbeitet ausschließlich bereits onboardete Maintenance-Member mit `Missing`- oder `Stale`-Beziehungen.
+Sie verwendet ein frisches Assessment aus Option `[4]`, klassifiziert daraus aber einen eigenständigen, schreibgeschützten
+Update-Plan. Onboarding, ausstehende Initial-Requests, Einladungen, `Orphan`/`Empty`-Bereinigung, `OtherGroup` und
+Terminierung werden nicht übernommen. Sie bleiben Onboarding- oder Bereinigungsarbeit; `OtherGroup` wird als
+ausgeschlossen (`Excluded`) ausgewiesen und weder verändert noch als blockiert gezählt.
+
+Direktes WhatIf für alle konfigurierten Member:
+
+```powershell
+$update = .\governanceRelationships\Update-GovernanceRelationship.ps1 `
+    -GoverningTenantFqdn '6hys28.onmicrosoft.com' `
+    -ConfigurationPath '.\governanceRelationships\6hys28.onmicrosoft.com' `
+    -WhatIf
+```
+
+`-GovernedTenantFqdn` grenzt den direkten Lauf auf genau einen konfigurierten Member ein. Ohne `-WhatIf` wird der Plan
+vor dem ersten POST mit `[F] Fortfahren` oder `[A] Abbrechen` bestätigt. `-Confirm:$false` ist die explizite
+Automatisierungsfreigabe für Plan- und Request-Bestätigungen. `-WhatIf` erzeugt den Plan und die `PendingApproval`-Ergebnisse,
+meldet aber keinen Member an und sendet keinen Graph-Schreibzugriff.
+
+Ein Pending Request ist nur dann wiederverwendbar, wenn Request-ID, Master-Tenant-ID, Member-Tenant-ID, Template-ID,
+Status `pending`, gültige künftige Ablaufzeit und Snapshot-Version eindeutig zur Desired-Version passen. Mehrere gültige
+Requests, eine widersprüchliche Version oder aktuell nicht verfügbare Identitätsdaten blockieren das Item. Bereits
+angenommene Requests sind Historie und blockieren keine neue Request-Erstellung; nur ein angenommener Request der
+Zielversion innerhalb des Verifikationsfensters, dem noch keine Beziehung zugeordnet werden kann, wird zuerst gegen die
+aktive Beziehung verifiziert, sodass kein doppelter POST entsteht.
+`Current` mit noch offenem passendem Request wird ebenfalls blockiert, niemals automatisch angenommen.
+
+Für `Missing` wird genau ein Request angelegt oder wiederverwendet. Für `Stale` bleibt zusätzlich die eindeutige
+Baseline-Beziehungs-ID Teil des Plans. Nach Annahme wird die Beziehung im Master gebündelt verifiziert:
+
+- dieselbe Stale-Beziehungs-ID besitzt die gewünschte Version; oder
+- die alte Stale-ID ist nicht mehr aktiv und genau eine neue aktive Beziehung besitzt die gewünschte Version.
+
+Mehrere finale aktive Beziehungen für dasselbe Template sind `DuplicateActiveRelationships`, nie ein Erfolg.
+
+Die Annahme verwendet ausschließlich die Request-IDs des freigegebenen Plans. Unabhängige Requests desselben Members werden
+nicht angezeigt oder angenommen. `[A] Ja, alle` und `[K] Nein, keine` gelten nur innerhalb des aktuellen Member-Batches
+und werden vor dem nächsten Member zurückgesetzt. `[S]` stoppt dagegen die gesamte verbleibende Annahme des Update-Laufs;
+bereits angenommene Items werden weiterhin verifiziert. Fehler, Ablehnungen und Blockierungen eines Items verhindern nicht
+die sichere Verarbeitung unabhängiger weiterer Items.
+
+Der strukturierte Membervertrag enthält unter anderem:
+
+```text
+UpdateRunId, MemberName, MemberTenantFqdn, MemberTenantId, AssessmentState,
+MaintenanceEligible, Status, UpdatesRequired, PendingRequestsFound,
+RequestsCreated, RequestsAccepted, RequestsSkipped, RequestsStillPending,
+RelationshipsVerified, AcceptedUnverified, BlockedItems, ExcludedItems,
+IgnoredOtherGroup, PlanConsistent, Error, Diagnostics, AuthenticationIdentity,
+StartedAt, CompletedAt, Duration, Items
+```
+
+Jedes Item hält Baseline, Request-ID/API-Version/Snapshot-Version, Creation-, Acceptance- und Verification-Status sowie
+finale Beziehungsobjekte, IDs und Versionen getrennt. Ergebnisstatus sind unter anderem `Current`, `Updated`, `PendingApproval`,
+`PartiallyUpdated`, `Skipped`, `Blocked` und `Failed`. Ein reiner `Orphan`/`Empty`-Bestand allein wird als No-change
+behandelt; die eigentliche Bereinigung bleibt Option `[6]`. Ausgeschlossene `OtherGroup`-Elemente zählen ebenfalls als
+No-change und verhindern den Status `Current` nicht.
+
+#### Nachvollziehbarer Plan und nachvollziehbares Ergebnis
+
+Vor `[F] Fortfahren` zählt der Plan jedes betroffene Member- und Template-Element einzeln auf. Jede Memberzeile zeigt die
+von Option `[4]` aufgelöste, konfigurierte Identität (`Name | FQDN`, ohne Namen nur einmal den FQDN). Darunter erscheinen
+`Missing`, `Stale`, `Pending` und `Blockiert` des Members sowie jedes ausführbare, blockierte, nur zu bereinigende oder nur
+zu onboardende Element mit Zustand, Version (`1 → 2` beziehungsweise `Keine aktive Beziehung → 2`), Aktion,
+wiederverwendetem Request und Ausgangsbeziehung. Ein blockiertes Element zeigt den strukturierten `Grund`, jede
+`Diagnose` und den nächsten Schritt; ein Grund wird nie vermutet. Aktuelle Elemente erscheinen nur als Zähler.
+
+Jedes Plan-Item trägt zusätzlich zu den bestehenden Feldern:
+
+```text
+UpdateItemId, MemberName, MemberTenantFqdn, MemberTenantId, TemplateId,
+TemplateDisplayName, DesiredVersion, InitialRelationshipState, InitialRequestState,
+InitialRelationshipIds, InitialRelationshipVersions, Action, PlanState, PlanCategory,
+Blocked, BlockReason, RequestId, RequestApiVersion, RequestSnapshotVersion,
+TransitionType, Diagnostics, Template, Relationships, Requests, RequestState,
+PendingRequests, ConflictingPendingRequests, AcceptedRequestHistory,
+RejectedRequestHistory, ExpiredRequestHistory, OtherCompletedRequestHistory,
+UnknownStatusRequests, AcceptedRequestIds, AcceptedRequestCount,
+AcceptedRequestVersions, AcceptedRequestCreatedDateTimes,
+AcceptedRequestCompletionDateTimes, AcceptedRequestCorrelationStates,
+AcceptedRequestLifecycleStates, RequestLifecycleState, LifecycleCorrelation,
+CorrelatedRelationshipIds, RequestHistoryNotes
+```
+
+`PlanState` friert den Zustand zum Planungszeitpunkt ein; `State` beschreibt weiterhin den aktuellen Lebenszyklus.
+`PlanCategory` ordnet jedes Element genau einer Kategorie zu: `Request neu erforderlich`, `Request vorhanden und
+wiederverwendbar`, `Keine Änderung erforderlich`, `Ausgeschlossen`, `Blockiert`, `Nur Bereinigung`, `Nur Onboarding`
+oder `Fehlgeschlagen`. `Blocked` und `BlockReason` beschreiben nach Abschluss den finalen Zustand.
+`InitialRequestState` bleibt der unveränderte Requestzustand aus Option `[4]`; `RequestState` ist der statusbewusste
+Zustand von Option `[5]`, der ausschließlich aus aktuell ausstehenden Requests entsteht.
+
+Alle Gesamt- und Memberzähler des Plans stammen aus derselben `Items`-Sammlung, die auch die Ausführung verarbeitet.
+`Blockierte Member` sind Member, bei denen mindestens ein Element blockiert ist und kein Element sicher ausgeführt werden
+kann. `Blockierte Elemente` zählt jedes blockierte Template-Element aller Member. Ein Member mit einem ausführbaren und
+einem blockierten Element ist daher kein blockierter Member, erhöht aber `Blockierte Elemente`. Plan, Ergebnis und
+Abschlussblock verwenden ausschließlich diese beiden Bezeichnungen. Im Ergebnis zählt `Blockierte Member` die Member mit
+finalem Status `Blocked`.
+
+Vor `[F]` prüft das Toolkit die Plan-Konsistenz: Summen der Member-Items gegen Gesamtzähler, im Planer gespeicherte
+`UpdatesRequired`, `PendingRequestsFound`, `BlockedItems` und `ExcludedItems` gegen die Item-Zustände, Member-Identität
+jedes Items gegen seinen Memberplan sowie Template-ID, Desired-Version, Tenant-ID und eindeutige `UpdateItemId` jedes
+ausführbaren Elements. Zusätzlich gelten die Request-Invarianten: Ein neuer Request ist nur ohne gültige,
+widersprüchliche oder unklare Pending Requests und ohne offene Verifikation eines angenommenen Requests zulässig, eine
+Wiederverwendung nur mit genau einem gültigen Pending Request und eine reine Verifikation nur bei
+`AcceptedAwaitingVerification`. Ist der Plan inkonsistent, wird `[F]` nicht angeboten, kein Member angemeldet und keine
+Graph-Schreibanforderung gesendet. Jeder Member endet mit `Status = Failed`, `PlanConsistent = $false` und sicheren
+`PlanConsistency`-Diagnosen mit IDs und Eigenschaftsnamen.
+
+Das Ergebnis zeigt unter `BEZIEHUNGSÜBERGANG` je ausgeführtem Element Member, Template, Zielversion, Ausgangsbeziehung,
+Endbeziehung und Übergang sowie unter `BLOCKIERTE ELEMENTE` je blockiertem Element Member, Template, Zustand, Grund,
+Diagnose und nächsten Schritt. `TransitionType` wird ausschließlich aus der bereits erfassten Baseline- und Endevidenz
+abgeleitet und ändert keine Verifikationsregel:
+
+| TransitionType | Bedingung | Anzeige |
+| --- | --- | --- |
+| `InPlaceUpdated` | genau eine Baseline- und eine End-ID, beide gleich; Baseline-Version ungleich, Endversion gleich der Zielversion | Im vorhandenen Beziehungsobjekt aktualisiert |
+| `CreatedNewRelationship` | keine Baseline-ID, genau eine End-ID mit Zielversion | Neue Beziehung erstellt |
+| `ReplacedRelationship` | eine Baseline- und eine abweichende End-ID mit Zielversion; die alte ID ist nicht mehr aktiv | Beziehung ersetzt |
+| `Unchanged` | Baseline- und End-ID sowie Version identisch | Keine Änderung festgestellt |
+| `DuplicateFinalRelationships` | mehr als eine aktive Endbeziehung für das Template | Mehrere aktive Endbeziehungen festgestellt |
+| `Unverified` | Endevidenz fehlt oder ist nicht eindeutig | Übergang nicht verifiziert |
+
+Nicht ausgeführte Elemente behalten einen leeren `TransitionType`. In-place-Verhalten wird nie angenommen.
+
+#### Request-Identität, ausstehende Arbeit und angenommene Historie
+
+Option `[5]` trennt die **Identität** eines Requests strikt von seiner **Lebenszyklus-Zuordnung** zu einer Beziehung.
+Gelesen werden ausschließlich die in Microsoft Graph v1.0 dokumentierten Eigenschaften. Jeder normalisierte Request trägt
+`RequestId`, `GoverningTenantId`, `GovernedTenantId`, `PolicyTemplateId`, `PolicyTemplateVersion`, `RequestType`,
+`RequestStatus`, `CreatedDateTime` (`requestDateTime`), `AcceptedDateTime`, `ExpirationDateTime`,
+`ResultingRelationshipId` und `OriginalObject`; jede Beziehung `RelationshipId`, `GoverningTenantId`, `GovernedTenantId`,
+`PolicyTemplateId`, `PolicyTemplateVersion`, `RelationshipStatus`, `CreatedDateTime` (`creationDateTime`) und
+`OriginalObject`. Graph dokumentiert für Requests weder einen Request-Typ noch einen Annahmezeitpunkt noch eine Referenz
+auf die entstandene Beziehung; `RequestType` und `ResultingRelationshipId` bleiben deshalb leer und `AcceptedDateTime`
+bleibt `$null`. Anzeigenamen, Rollen, Rollenkombinationen, Anwendungen, Berechtigungen, Beschreibungen,
+Array-Positionen, Konsolentext und Zeitstempel allein begründen niemals eine Identität.
+
+Je Update-Lauf wird der Master-Beziehungsbestand aller Status genau einmal gelesen (oder aus dem Menühandler übernommen)
+und gemeinsam mit den bereits gelesenen Requests einmal indiziert: `RequestById`, `RelationshipById`,
+`RequestsByMemberTemplateVersionStatus` (Master-Tenant-ID, Member-Tenant-ID, Template-ID, Version, Status) und
+`RelationshipsByMemberTemplateVersionStatus` (Master-Tenant-ID, Member-Tenant-ID, Template-ID, Version, Status).
+GUIDs, IDs und Status werden kanonisch kleingeschrieben; zusammengesetzte Schlüssel entstehen nur aus gültigen
+Tenant-GUIDs und vorhandenen Template-IDs. Requests mit fehlender oder fremder Tenant-Identität bleiben über den
+Lesekontext ihres Members erreichbar und werden dort als `Unknown` beziehungsweise Konflikt bewertet.
+
+Je Member und Template werden die Requests explizit aufgeteilt:
+
+| Menge | Inhalt |
+| --- | --- |
+| `PendingRequests` | Status `pending`, Ablaufzeit vorhanden und in der Zukunft, Master-, Member-Tenant-ID, Template-ID und Zielversion passen |
+| `ConflictingPendingRequests` | aktuell ausstehende Requests mit abweichender Zielversion oder fremder Tenant-ID |
+| `AcceptedRequestHistory` | Status `accepted` mit passender Tenant- und Template-Identität (jede Version) |
+| `RejectedRequestHistory` | Status `rejected` |
+| `ExpiredRequestHistory` | Status `expired` oder Pending Request mit abgelaufener Ablaufzeit |
+| `OtherCompletedRequestHistory` | von Option `[4]` anerkannte, nicht dokumentierte Endstatus `canceled`, `cancelled`, `failed` |
+| `UnknownStatusRequests` | fehlender oder unbekannter Status sowie Pending Requests ohne Request-ID, Tenant-ID oder Ablaufzeit |
+
+Nur diese Pending-Mengen bestimmen `RequestState`: kein gültiger Pending Request ergibt `None`, genau einer `Pending`
+(Wiederverwendung), mehrere `DuplicatePending`, ein abweichender `ConflictingPending` und ein unklarer `Unknown`.
+Angenommene, abgelehnte und abgelaufene Requests zählen nie als `Pending`, `ExistingPending`, `DuplicatePending`,
+`ConflictingPending`, `RequestsStillPending` oder `BlockedItems`. Ein historischer angenommener Request verhindert deshalb
+keine neue Request-Erstellung für ein `Missing`-Template: Er belegt nur, dass früher eine Beziehung angefordert wurde,
+deren Ergebnis inzwischen wieder beendet sein kann. Ein echter Pending-Konflikt meldet:
+„Ein aktuell ausstehender Governance-Request stimmt bei Tenant, Template oder Zielversion nicht mit dem geplanten Update
+überein.“
+
+Angenommene Requests werden nur zur Nachvollziehbarkeit Beziehungen zugeordnet:
+
+- Liefert ein Request eine `ResultingRelationshipId`, ist diese direkte Referenz maßgeblich (`DirectReference`); die
+  Beziehung muss Master-, Member-Tenant-ID, Template-ID und Version des Requests tragen. Eine beendete Zielbeziehung
+  macht den Request zu reiner Historie (`HistoricalAcceptedTerminated`).
+- Ohne direkte Referenz werden alle stabilen Dimensionen verwendet (Master-Tenant-ID, Member-Tenant-ID, Template-ID,
+  Version, Status `accepted`). Zusätzlich darf die Beziehung nicht vor dem Request erstellt worden sein; mangels
+  Annahmezeitpunkt dient `requestDateTime` als frühestmöglicher Annahmezeitpunkt. Der Zeitstempel ist nur eine
+  Zusatzbedingung. Genau eine Beziehung für genau einen Request ergibt `CorrelatedByStableDimensions`.
+- Kommen mehrere Requests oder Beziehungen in Frage, lautet die Zuordnung `CorrelationAmbiguous`. Es wird nie behauptet,
+  dass ein bestimmter Request eine bestimmte Beziehung erzeugt hat; die Historie wird nur protokolliert.
+
+Ein kürzlich angenommener Request kann noch auf seine Beziehung warten. Das dokumentierte Verifikationsfenster beträgt
+`$script:MaintenanceAcceptedVerificationWindowMinutes = 60` Minuten. Nur ein angenommener Request der Zielversion, dessen
+`requestDateTime` höchstens 60 Minuten zurückliegt, dem keine aktive oder beendete Beziehung zugeordnet werden kann und der
+keine direkte Referenz besitzt, wird `AcceptedAwaitingVerification`: Option `[5]` legt dann keinen neuen Request an und
+nimmt auch keinen weiteren Pending Request an, sondern verifiziert die Zielbeziehung gebündelt im Master. 60 Minuten decken
+einen vorherigen Lauf mit PIM-Aktivierung, Member-Anmeldung, Annahme und dem Standard-Verifikationszeitlimit von 10
+Minuten ab. Requests früherer Tage oder unabhängiger Läufe bleiben Historie und erhalten keine Propagationswartezeit.
+
+`RequestLifecycleState` ist je Item `None`, `HistoricalAccepted` oder `AcceptedAwaitingVerification`; je Request stehen
+`HistoricalAcceptedActive`, `HistoricalAcceptedTerminated`, `HistoricalAccepted` oder `AcceptedAwaitingVerification` in
+`AcceptedRequestLifecycleStates`. `LifecycleCorrelation` fasst die Zuordnungen aller angenommenen Requests des Items
+zusammen und nennt die erste vorkommende in der Rangfolge `CorrelationAmbiguous`, `DirectReferenceMismatch`,
+`DirectReferenceUnresolved`, `NotCorrelated`, `CorrelatedByStableDimensions`, `DirectReference`; ohne angenommene
+Requests lautet sie `None`. Eine direkte Referenz, deren Beziehung im Bestand nicht sichtbar ist
+(`DirectReferenceUnresolved`), bleibt Historie mit Diagnose und startet kein Verifikationsfenster.
+
+Der Plan zeigt zusätzlich je betroffenem Template den Abschnitt `REQUEST-HISTORIE` mit der Anzahl angenommener
+historischer und aktuell ausstehender Requests, höchstens fünf angenommenen Request-IDs und Hinweisen. Einzelne
+historische Requests erscheinen nur mit `-Diagnostic` als Detailzeilen; Tokens, Header und Geheimnisse werden nie
+ausgegeben. Der live beobachtete Zustand eines Members mit zwei angenommenen und später beendeten `Bnk-Tier0-01`-Requests
+der Zielversion 4 ohne aktive Beziehung und ohne gültigen Pending Request wird damit korrekt geplant:
+
+```text
+Bnk-Tier0-01
+  Zustand:          Missing
+  Version:          Keine aktive Beziehung → 4
+  Requestzustand:   None
+  Aktion:           Request neu erforderlich
+
+  REQUEST-HISTORIE
+  Angenommene historische Requests: 2
+  Aktuell ausstehende Requests:     0
+```
+
+`OtherGroup` bleibt unverändert und wird mit `PlanCategory = Ausgeschlossen` und der Aktion
+`Keine Änderung durch Option [5]` ausgewiesen. Ausgeschlossene Elemente zählen als `ExcludedItems` und
+`IgnoredOtherGroup`, nie als blockiertes Element und nie als Grund für einen blockierten Member. `Orphan` bleibt
+`Nur Bereinigung über Option [6]`, erzeugt keinen Request und wird durch Option `[5]` nicht verändert.
+
+Der fokussierte Master-Aufruf verwendet ausschließlich die Scopes
+`TenantGovernance-Relationship.Read.All`, `TenantGovernance-Request.ReadWrite.All` und
+`TenantGovernance-PolicyTemplate.Read.All` sowie die nötigen PIM-Scopes. Ein betroffener Member benötigt nur
+`TenantGovernance-Request.ReadWrite.All` und die vorhandene Governance-Rolle; Invitation- und Relationship-Schreibscopes
+werden nicht angefordert. `/directory/tenantGovernance/settings` wird nicht geprüft. Die bestehende interaktive
+Toolkit-Anmeldung behält dagegen vorläufig ihre gemeinsame Scope-Union.
+
+Option `[5]` ändert weder die historischen direkten Werte `-Action 5`, `-Action 6`, `-Action 7`, `-Action 10` oder
+`-Action 11` noch deren bestehende Ausgabe- und Bestätigungssemantik.
+
+### Fokussierte Bereinigung über Option [6]
+
+Option `[6]` (`Remove-GovernanceRelationshipCandidate.ps1`) beendet ausschließlich nachweislich sichere verwaiste
+(`Orphan`) oder leere (`Empty`) Governance-Beziehungen: jede Beziehung einzeln, unmittelbar vorher per exakter ID erneut
+geprüft und erst nach der getippten Bestätigung ihrer ersten 8 ID-Zeichen. Option `[6]` onboardet keinen Member, legt
+keine Requests an, nimmt keine an, aktualisiert keine `Missing`- oder `Stale`-Beziehung, ändert
+`governanceRelationships.json` nicht, entfernt keinen Member aus der Konfiguration und beendet nie beliebige oder alle
+Beziehungen eines Members. Kandidaten werden nie über Namen, Rollen, Anwendungen, Zeitstempel oder Textähnlichkeit
+bestimmt, sondern ausschließlich über Beziehungs- und Template-IDs.
+
+Ablauf eines Laufs:
+
+1. **Assessment.** Im Master entsteht genau ein frisches Assessment aus Option `[4]`
+   (`Invoke-GovernanceMaintenanceAssessment`) mit einem vollständigen Template-, Beziehungs- und Request-Inventar. Ein
+   Lesefehler beim Template- oder Beziehungsinventar beendet den Lauf vor jeder Planfreigabe und jeder Mutation.
+2. **BEREINIGUNGSPLAN.** Der rein lesende Plan (`New-GovernanceRelationshipCleanupPlan`) ordnet jede bewertete Beziehung
+   genau einer Kategorie zu (`Candidate`, `Excluded`, `Blocked`, `NotApplicable` oder `Failed`) und zeigt jeden Kandidaten
+   mit Beziehungs-ID, Template-ID, Version, Status, `createdType`, Erstellungszeit, Begründung und Entfernungsumfang,
+   jedes blockierte Element mit konkretem `Grund`, `Code` und nächstem Schritt sowie jedes ausgeschlossene Element mit
+   `Keine Änderung durch Option [6]`. Eine interne Konsistenzprüfung vergleicht Member-Zähler, Items und die tatsächlich
+   angezeigten Elemente; bei einer Abweichung entfallen `[F]`, jede Member-Anmeldung und jeder PATCH.
+3. **Planfreigabe.** `[F] Mit Einzelbestätigungen fortfahren` erlaubt ausschließlich Member-Anmeldung, Revalidierung und
+   Einzelbestätigung; `[F]` beendet keine Beziehung. `[A] Abbrechen` beendet den Lauf ohne Anmeldung und ohne Änderung.
+4. **MEMBER-AUTHENTIFIZIERUNG.** Nur Member mit offenen Kandidaten werden angemeldet, strikt nacheinander und je Member
+   genau einmal. Ein Anmeldefehler betrifft nur diesen Member; die übrigen Member laufen weiter.
+5. **KANDIDAT PRÜFEN**, **AUSWIRKUNGEN**, **BEENDIGUNG BESTÄTIGEN**, **BEZIEHUNG BEENDEN**, **BEENDIGUNG PRÜFEN** je Kandidat.
+6. **BEREINIGUNGSERGEBNIS** mit Member- und Kandidatenzählern und gruppierten Ergebniszeilen.
+
+Direkter Aufruf, nur Plan (keine Member-Anmeldung, kein PATCH):
+
+```powershell
+$cleanup = .\governanceRelationships\Remove-GovernanceRelationshipCandidate.ps1 `
+    -GoverningTenantFqdn '6hys28.onmicrosoft.com' `
+    -ConfigurationPath '.\governanceRelationships\6hys28.onmicrosoft.com' `
+    -GovernedTenantFqdn 'm365b494960.onmicrosoft.com' `
+    -WhatIf
+```
+
+Ohne `-GovernedTenantFqdn` bewertet das Skript alle konfigurierten Member. `-RelationshipId` grenzt optional auf bereits
+ermittelte Kandidaten ein; nicht ausgewählte Kandidaten erscheinen als `Excluded` mit `NotSelected`, und eine andere
+Beziehung wird dadurch nie beendbar. Im Toolkit fragt Option `[6]` zuerst den `BEREINIGUNGSUMFANG` ab:
+`[1] Alle Member mit Bereinigungskandidaten`, `[2] Einen bestimmten Member auswählen` oder `[H] Zurück zum Hauptmenü`.
+Bei `[2]` erzeugt das Toolkit das Assessment einmal, listet nur Member mit Kandidat, blockiertem Element oder
+bereinigungsrelevantem Ausschluss (`[n] Name | FQDN | Orphan: x | Empty: y`) und übergibt dasselbe Assessment an das
+fokussierte Skript; freie FQDN-Eingaben gibt es nicht.
+
+#### Orphan, Empty und Ausschlüsse
+
+| Typ | Bedingung |
+| --- | --- |
+| `Orphan` | Die `policyId` des Snapshots fehlt im **vollständig** gelesenen Template-Inventar des Masters (alle Gruppen und auch nicht verwaltete Namen). Die direkte Abfrage `GET governancePolicyTemplates/{id}` muss unmittelbar vor der Rückfrage HTTP 404 liefern. |
+| `Empty` | Das aktuelle verwaltete Template liefert Rollen- **und** Anwendungszuweisungen nachweislich, strukturell gültig und leer. Vor der Rückfrage wird es per exakter ID erneut gelesen. |
+
+Ein sicherer Kandidat ist zusätzlich aktiv, besitzt `createdType = approvedByAdmin`, genau eine gültige Beziehungs-ID
+(mindestens 8 Zeichen), gültige Governing- und Governed-Tenant-IDs (Master001 und der konfigurierte, eindeutig
+aufgelöste Member), eine gültige Template-ID und einen lesbaren `policySnapshot` mit Version und beiden
+Zuweisungssammlungen. Doppelte aktive Beziehungen derselben Template-ID, ein ausstehender, doppelter oder unbekannter
+Request derselben Template-ID sowie `governedTenantCanTerminate = false` oder ein fehlerhafter Wert blockieren.
+Liefert Graph `governedTenantCanTerminate` nicht, bleibt der Kandidat zulässig; Plan, Auswirkung und Diagnose weisen den
+fehlenden Wert aus, und Microsoft Graph entscheidet beim PATCH über das tatsächliche Beendigungsrecht.
+
+**Vollständiges Template-Inventar.** Das Assessment liefert additiv `TemplateInventoryAvailable`,
+`TemplateInventoryComplete`, `TemplateInventoryIssue`, `TemplatesRead`, `TemplatesWithValidIdentity`,
+`TemplatesWithInvalidIdentity`, `TemplateInventoryCapturedAt` und `TemplateInventoryIds`. Besitzt auch nur ein gelesenes
+Template keine gültige ID, könnte es die gesuchte Policy sein: Jedes `Orphan` und `Empty` wird dann mit
+`TemplateInventoryIncomplete` blockiert.
+
+**Verfügbarkeit der Zuweisungen.** Nicht gelieferte, fehlerhafte oder teilweise gelieferte Zuweisungssammlungen sind nie
+„null Zuweisungen“ (`Get-GovernanceEmptyTemplateEvidence`). Dieselbe Schutzregel gilt jetzt auch im historischen Pfad
+`Get-TerminationCandidate`: Ein Template mit nicht gelieferten Rollen oder Anwendungen wird dort nicht mehr als `Empty`
+angeboten.
+
+**Ausschlüsse.** `OtherGroup` (bekanntes Template einer anderen Gruppe) bleibt immer `Excluded` mit
+`Keine Änderung durch Option [6]`. Das Template `default` und `addOnTenant`-Beziehungen werden nie Kandidat. `Current`
+und eine beendete Beziehung sind `NotApplicable`; `Missing` und `Stale` sind `Excluded` mit der Empfehlung
+`Option [5] Update-GovernanceRelationship verwenden.`; noch nicht onboardete Member sind `Excluded` mit der Empfehlung
+Option `[1]`; `terminationRequestedByGoverningTenant` ist `Excluded`, jeder unbekannte Status `Blocked`.
+
+**Feste Rangfolge.** 1. Assessment- oder Inventarfehler, 2. ungültige oder nicht verfügbare Kandidatendaten,
+3. nicht aktive Beziehung, 4. `default` oder `addOnTenant`, 5. Tenant- oder Konfigurationsabweichung, 6. `OtherGroup`,
+7. doppelte aktive Beziehungen, 8. unsicherer Requestzustand, 9. `createdType`- oder Beendigungsrichtlinie,
+10. `Orphan`, 11. `Empty`, 12. kein Kandidat. Eine Beziehung ist dadurch nie zugleich `OtherGroup` und `Orphan`,
+`DataUnavailable` und `Empty`, doppelt und beendbar, `Current` und `Empty` oder beendet und aktiv.
+
+#### Anmeldung, Rolle und Scopes im Member
+
+Der Member wird mit der eigenen Zugriffskategorie `RelationshipManagement` angemeldet: Pflicht-Scope ist ausschließlich
+`TenantGovernance-Relationship.ReadWrite.All` plus die PIM- und Benutzer-Scopes. Es gibt keine Einladungs-, Request- oder
+Settings-Prüfung (`/directory/tenantGovernance/settings` wird nicht gelesen) und bei der Anmeldung keine
+Rollenaktivierung. Die Rolle zum Beenden ist **Tenant Governance Relationship Administrator**, ersatzweise **Global
+Administrator** mit WARNING; **Tenant Governance Administrator allein genügt nicht**. Ein Master-Konto per Delegation
+(GDAP) wird am Claim `idp` oder an der HTTP-400-Ablehnung von `/me` erkannt und nur über `wids` geprüft; ein
+Member-Konto mit Benutzerobjekt wird vor der ersten Rückfrage nur lesend in PIM geprüft. Aktiviert und neu angemeldet
+wird erst nach der **ersten gültigen Einzelbestätigung**; lehnt der Operator alle Kandidaten ab, wird nichts aktiviert.
+Nach einer PIM-Aktivierung mit Status `Provisioned` übernimmt genau eine weitere Anmeldung die Rolle ins Token (bei
+verzögerter `wids`-Propagation höchstens drei Tokenversuche ohne zweite Aktivierung). Rollen-IDs stammen ausschließlich
+aus den Abfragen der Master-Sitzung. Jeder Member wird mit seinem eigenen Konto angemeldet; ein Konto wird nie auf einen
+anderen Tenant übertragen.
+
+#### Revalidierung per exakter ID
+
+Unmittelbar vor jeder Rückfrage (`KANDIDAT PRÜFEN`) liest der Master die Beziehung mit
+`GET governanceRelationships/{id}` und vergleicht Beziehungs-ID, Status `active`, Governing- und Governed-Tenant,
+Member-Zugehörigkeit, Template-ID, Version, `createdType` und `governedTenantCanTerminate` mit dem Plan. Eine einmal je
+Member frisch gelesene Beziehungsliste weist neue Duplikate nach. Für `Orphan` muss die direkte Template-Abfrage
+HTTP 404 liefern, für `Empty` muss das frisch gelesene Template weiterhin nachweislich leer sein. Jede fachliche Änderung
+(bereits beendet, anderer Typ, andere Template-ID oder Version, neues Duplikat, Template wieder vorhanden oder gefüllt)
+ergibt `SkippedStateChanged`; ein nicht nachweisbarer Zustand (Lesefehler, Berechtigung, Format) ergibt `Blocked`. Ein
+alter Plan wird nie gepatcht: Unmittelbar vor dem PATCH folgt eine letzte Prüfung derselben ID.
+
+#### Auswirkung und Einzelbestätigung
+
+`AUSWIRKUNGEN` zeigt aus dem gespeicherten Snapshot jede Rollenzuweisung mit Rollen-ID, Gruppenname und Gruppen-ID, jede
+Anwendung mit App-ID und Service-Principal-Objekt-ID, jede Berechtigung mit `resourceAppId`, Berechtigungs-ID und Typ,
+die weiterhin über andere aktive Beziehungen gewährten und die entfallenden Rollen sowie einen Hinweis bei der letzten
+aktiven Beziehung außer `default`. Für `Orphan` heißt das Template `Nicht mehr vorhandenes Template`; die exakte
+Template-ID bleibt erhalten, ein gelöschter Name wird nie erfunden. Danach folgt `VERWAISTE BEZIEHUNG` beziehungsweise
+`LEERE BEZIEHUNG`. Ein nicht lesbarer Snapshot blockiert den Kandidaten und wird nie als „keine Zuweisungen“ beschrieben.
+
+`BEENDIGUNG BESTÄTIGEN` verlangt die ersten 8 Zeichen der angezeigten Beziehungs-ID (Groß-/Kleinschreibung egal,
+Leerraum wird entfernt), etwa `c93dc7e9` für `c93dc7e9-3086-4468-8c25-64016d410377`. Eine falsche Eingabe wird
+wiederholt; `[A] Kandidat ablehnen` lehnt genau diesen Kandidaten ab, `[S] Gesamten Bereinigungslauf anhalten` hält den
+Lauf an, `[?] Hilfe` erklärt die Eingaben. Enter, `J`, die vollständige ID oder Sammelantworten beenden nichts; eine nicht
+lesbare Eingabe hält den Lauf an. Gespeichert wird nur das bestätigte Präfix (`ConfirmationValue`).
+
+#### Beenden und strenge Verifikation
+
+`BEZIEHUNG BEENDEN` sendet im Member genau einen `PATCH /v1.0/directory/tenantGovernance/governanceRelationships/{id}` mit
+`{ "status": "terminated" }` und einer neuen `client-request-id`; es gibt weder einen automatischen zweiten PATCH noch
+einen Rückfall auf beta. HTTP 4xx ist `TerminationFailed`. Eine mehrdeutige Antwort (HTTP 5xx, keine Antwort, Abbruch)
+wird nie wiederholt, sondern zuerst streng verifiziert. Ein geöffneter Schutzschalter bedeutet „nicht gesendet“.
+Transport- und Sitzungsstörungen (HTTP 0, 401, Schutzschalter) beenden die weitere Verarbeitung dieses Members.
+
+`BEENDIGUNG PRÜFEN` liest dieselbe ID im Master mit begrenztem Backoff bis `-TimeoutMinutes`. **Verifiziert ist nur
+`status = terminated` derselben Beziehungs-ID mit demselben Governing- und Governed-Tenant und derselben Template-ID.**
+HTTP 404, eine fehlende Beziehung, `terminationRequestedByGoverningTenant`, `unknownFutureValue` und jeder andere nicht
+aktive Status sind keine verifizierte Beendigung. Ein angenommener, aber nicht verifizierter PATCH bleibt
+`TerminationAcceptedUnverified`; eine mehrdeutige Antwort ohne eindeutige Verifikation bleibt `TerminationOutcomeUnknown`.
+Der Schutz vor Selbstaussperrung bleibt aktiv: Beziehungen, die eine delegierte Sitzungsrolle tragen, kommen zuletzt,
+und eine Beziehung, nach deren Beendigung keine verbleibende aktive Beziehung die Rolle mehr gewährt, wird mit
+`TerminationWouldRemoveActiveDelegatedRole` blockiert.
+
+#### WhatIf, `-Confirm:$false` und Automation
+
+| Lage | Verhalten |
+| --- | --- |
+| Interaktive Sitzung | Plan, `[F]`/`[A]`, danach je Kandidat Revalidierung und getippte Bestätigung. |
+| `-WhatIf` | Nur Master-Lesezugriffe und Plan; keine Member-Anmeldung, kein PATCH; Kandidaten erhalten `WhatIf`. |
+| `-Confirm:$false` | Keine Rückfrage, keine Member-Anmeldung, kein PATCH; Kandidaten erhalten `ConfirmationRequired`. `-Confirm:$false` ist nie eine Freigabe. |
+| Nicht interaktive Sitzung | Wie `-Confirm:$false`; es wird nichts abgefragt. |
+
+Die Bestätigung verwendet bewusst kein `ShouldProcess`. Unbeaufsichtigte Läufe beenden ohne eigenen, ausdrücklich
+freigegebenen Bestätigungsmechanismus nichts; Automation liest ausschließlich die strukturierten Objekte, nie den
+Konsolentext.
+
+#### Teilfortschritt und erneuter Lauf
+
+Ein abgelehnter Kandidat (`SkippedByOperator`), eine geänderte Lage (`SkippedStateChanged`), ein fehlgeschlagener PATCH
+(`TerminationFailed`) oder eine Verifikationszeitüberschreitung (`TerminationAcceptedUnverified`) betreffen nur diesen
+Kandidaten. `[S]` erhält alle abgeschlossenen Ergebnisse, markiert die übrigen Kandidaten als `NotAttempted` mit
+`StoppedByOperator` und meldet keinen weiteren Member an. Ein erneuter Lauf ist gefahrlos, weil Microsoft Graph
+maßgeblich bleibt und kein lokaler Zustand entsteht: Eine verifiziert beendete Beziehung ist nicht mehr aktiv und kein
+Kandidat, abgelehnte oder fehlgeschlagene aktive Kandidaten erscheinen erneut, geänderte Elemente werden neu bewertet,
+und jede noch aktive Beziehung wird vor einer erneuten Rückfrage per exakter ID geprüft. `CleanupRunId`,
+`CleanupItemId`, `RelationshipId`, `MemberTenantId` und `AssessmentCapturedAt` korrelieren die Läufe.
+
+#### Ergebnisvertrag
+
+Je ausgewähltem Member:
+
+```text
+CleanupRunId, AssessmentCapturedAt, InitiatingAccount, MemberName, MemberTenantFqdn,
+MemberTenantId, Status, TemplateInventoryComplete, PlanConsistent, CandidatesFound,
+CandidatesConfirmed, CandidatesDeclined, CandidatesTerminated, CandidatesVerified,
+CandidatesFailed, CandidatesBlocked, CandidatesSkippedStateChanged,
+CandidatesAcceptedUnverified, CandidatesOutcomeUnknown, CandidatesWhatIf,
+CandidatesNotAttempted, CandidatesConfirmationRequired, ExcludedItems, BlockedItems,
+NotApplicableItems, DataUnavailableItems, StartedAt, CompletedAt, Duration,
+AuthenticationIdentity, Error, Diagnostics, Items
+```
+
+`Status` ist `Clean`, `Terminated`, `PartiallyTerminated`, `Declined`, `Blocked`, `Failed`, `WhatIf`,
+`ConfirmationRequired` oder `Stopped`. `Terminated` und `PartiallyTerminated` beruhen ausschließlich auf verifizierten
+Beendigungen; ein Member, dessen PATCH-Ergebnisse nur unverifiziert, unbekannt oder fehlgeschlagen sind, ist `Failed`
+(ein direkter Aufruf endet dann mit Exitcode 1). Die historischen Felder `Member`, `Terminated` (nur verifizierte Beendigungen),
+`Failed`, `Skipped`, `Declined`, `Message` und `LegacyStatus` bleiben additiv erhalten. Jedes Item enthält unter anderem
+`CleanupItemId`, Member- und Tenant-Identität, `RelationshipId`, `CandidateType`, `PolicyTemplateId`,
+`PolicyTemplateVersion`, `TemplateDisplayName`, `CreatedType`, `GovernedTenantCanTerminate`,
+`InitialRelationshipStatus`, `InitialRelationshipSnapshot`, `Impact`, `EligibilityReason`, `EligibilityDiagnostics`,
+`BlockReasonCode`, `ExcludeReasonCode`, `ConfirmationDecision`, `ConfirmationValue`, `ConfirmationAttempts`,
+`ConfirmedAt`, `RevalidatedAt`, `RevalidationStatus`, `TerminationRequestStatus`, `PatchSubmittedAt`,
+`PatchClientRequestId`, `PatchRequestId`, `VerificationStatus`, `VerificationAttempts`, `FinalRelationshipStatus`,
+`FinalObservedAt`, `Relationship`, `Template` und `FinalRelationship`. Jeder Kandidat besitzt genau ein `Outcome`:
+`TerminatedVerified`, `TerminationAcceptedUnverified`, `TerminationOutcomeUnknown`, `TerminationFailed`,
+`SkippedByOperator`, `SkippedStateChanged`, `Blocked`, `WhatIf`, `NotAttempted` oder `ConfirmationRequired`. Tokens,
+Autorisierungsheader und Antwortkörper werden nie übernommen.
+
+`BEREINIGUNGSERGEBNIS` zählt Member (`Verarbeitete Member`, `Member bereinigt`, `Teilweise bereinigt`,
+`Ohne Kandidaten`, `Abgelehnt`, `Blockiert`, `Fehlgeschlagen`) und Kandidaten (`Kandidaten gefunden`, `Orphan`, `Empty`,
+`Bestätigt`, `Abgelehnt`, `Beendet`, `Verifiziert`, `Status geändert`, `Unverifiziert`, `Fehlgeschlagen`,
+`Nicht versucht`, `Ausgeschlossen`) und zeigt die nicht leeren Abschnitte `BEENDETE BEZIEHUNGEN`,
+`ABGELEHNTE KANDIDATEN`, `STATUS GEÄNDERT`, `BLOCKIERTE KANDIDATEN`, `UNVERIFIZIERTE BEENDIGUNGEN`,
+`FEHLGESCHLAGENE KANDIDATEN` und `NICHT VERSUCHTE KANDIDATEN` mit Member, Typ, Beziehungs-ID, Template-ID, Ergebnis und
+Grund. Der Abschlussblock des Toolkits nennt `Vorgang: Bereinigungskandidaten beenden`, `Member-Umfang`,
+`Verarbeitete Member`, `Bereinigte Member`, `Teilweise bereinigt`, `Beendete Beziehungen`, `Abgelehnte Kandidaten`,
+`Blockierte Elemente`, `Status geändert`, `Unverifizierte Beendigungen`, `Fehlgeschlagene Kandidaten` und
+`Nicht versucht`; die Labels der historischen Request-Erstellung werden nicht verwendet.
+
+#### Automic-Zerlegung, Leistung und Abgrenzung
+
+Unabhängig aufrufbare Kernel sind das Assessment (`Get-GovernanceRelationshipCleanupAssessment`), der Plan
+(`New-GovernanceRelationshipCleanupPlan`), die Revalidierung (`Test-GovernanceRelationshipCleanupCandidate`), die
+Ausführung (`Invoke-GovernanceRelationshipCleanupTermination`) und die strenge Verifikation
+(`Confirm-GovernanceRelationshipTermination`). Ein Lauf liest genau ein Assessment (ein Template-, ein Beziehungs- und
+ein Request-Inventar), je Member mit Kandidaten eine gefilterte frische Beziehungsliste und je Kandidat nur exakte
+ID-Lesezugriffe; Templates und Beziehungen werden nie je Kandidat vollständig neu gelesen. Member werden nacheinander
+angemeldet. Wie Option `[5]` erzwingt Option `[6]` kein Member-Limit je Lauf (`Assert-MemberLimit` gilt nur für den
+End-to-End-Lauf): Tokens bleiben ausschließlich im Arbeitsspeicher, und jede Mutation setzt geprüfte Restlaufzeiten
+beider Sitzungen voraus.
+
+`Find-GovernanceRelationshipCandidate.ps1` bleibt der rein lesende historische Einstieg (Direktaktion `-Action 8`).
+Die historische Direktaktion `-Action 9` ruft `Remove-GovernanceRelationshipCandidate.ps1 -LegacyCandidateTermination`
+auf und behält deren bisherigen Ablauf. Die bewusste Beendigung einer oder aller aktiven Beziehungen eines Members ist
+nicht Teil von Option `[6]`, sondern der geplanten Option `[7]` vorbehalten.
+
 ### Fokussiertes Initial-Onboarding über Option [1]
 
 Option `[1]` ist ausschließlich für Member ohne aktive Governance-Beziehung zuständig. Vor der Auswahl führt das
@@ -258,7 +775,9 @@ Tokenversuchen bleibt das bestehende `Failed` mit Rollen- und sicherer Token-Dia
 
 Option `[1]` verarbeitet absichtlich keine `Stale`-Aktualisierung, keinen Wartungs-PendingRequest-Backlog eines bereits
 onboardeten Members, keine `OtherGroup`-, `Orphan`- oder `Empty`-Bereinigung und keine Terminierung. Diese Aufgaben
-bleiben vorerst bei den historischen direkten Aktionen `[5]`, `[6]`, `[7]`, `[8]` und `[9]`.
+werden für `Stale` und passende `Missing`-Items über die sichtbare Option `[5]` bearbeitet; verwaiste oder leere
+Beziehungen beendet ausschließlich die sichtbare Option `[6]`, und die bewusste Beendigung beliebiger Beziehungen eines
+Members bleibt der geplanten Option `[7]` vorbehalten.
 
 `Invoke-GovernanceRelationship.ps1` bleibt weiterhin direkt aufrufbar. Die historischen direkten Aktionen `[10]` und `[11]` behalten
 in diesem Refactor vorübergehend ihre bisherige, uneingeschränkte End-to-End-Semantik und werden nicht still auf den
@@ -274,20 +793,24 @@ Pagination lokal angewendet. Direkte Aufrufe verwenden dafür `-RelationshipStat
 vollständigen Graph-Objekte zurück; die interaktive Menüansicht unterdrückt deren zusätzliche Rohdarstellung.
 
 Die historischen Bereinigungsaktionen sind bewusst getrennt: Direktaktion `[8] Find-GovernanceRelationshipCandidate` liest nur und findet
-Kandidaten; Direktaktion `[9] Remove-GovernanceRelationshipCandidate` beendet ausschließlich Beziehungen, die aus dem aktuellen
+Kandidaten; Direktaktion `[9] Remove-GovernanceRelationshipCandidate` (intern mit `-LegacyCandidateTermination`) beendet
+ausschließlich Beziehungen, die aus dem aktuellen
 Abgleich als `Orphan` oder `Empty` klassifiziert wurden. Jeder Kandidat wird einzeln bestätigt und anschließend
 verifiziert. Eine leere Kandidatenmenge ist ein erfolgreiches Ergebnis ohne Zustandsänderung; ein beliebiges aktives,
 aktuelles, veraltetes (`Stale`) oder fremdgruppiges (`OtherGroup`) Beziehungsobjekt ist über diese Operation nicht
-beendbar.
+beendbar. Die sichtbare Option `[6]` verwendet dasselbe Skript ohne diesen Schalter mit den strengeren Regeln aus
+[Fokussierte Bereinigung über Option [6]](#fokussierte-bereinigung-über-option-6).
 
 Für Operationen, die einen oder alle Member unterstützen, nennt die Auswahl nun ausdrücklich:
 `Mit [Enter] werden alle konfigurierten Member verarbeitet:`. Ein eingegebener FQDN wird weiterhin vor Beginn gegen
 die Konfiguration geprüft; die bestehende sequenzielle Verarbeitung bleibt erhalten.
 
 Die historischen direkten Aktionen `[5]`, `[6]` und `[7]` geben vor `AUSGABE ABGESCHLOSSEN` getrennte Gesamt- und Memberübersichten aus.
-Option `[5]` aggregiert Current, Missing, Stale, PendingRequest, Orphan, Empty und OtherGroup sowie Handlungshinweise
-für `[6]`, `[7]` und `[9]`. Option `[6]` trennt bestehende PendingRequests von neu angelegten oder fehlgeschlagenen
-Requests. Option `[7]` trennt gefundene, angenommene, übersprungene, fehlgeschlagene, verifizierte und weiterhin
+Die historische direkte Aktion `[5]` aggregiert Current, Missing, Stale, PendingRequest, Orphan, Empty und OtherGroup
+sowie Handlungshinweise (historische Direktaktionen `-Action 6` und `-Action 7`; für Orphan und Empty die sichtbare
+Option `[6]`). Die historische direkte Aktion `[6]` trennt bestehende
+PendingRequests von neu angelegten oder fehlgeschlagenen Requests. Die historische direkte Aktion `[7]` trennt gefundene,
+angenommene, übersprungene, fehlgeschlagene, verifizierte und weiterhin
 ausstehende Requests. Die Zähler stammen ausschließlich aus den strukturierten Ergebnissen und dem im selben Lauf
 verifizierten Graph-Zustand; keine der Optionen startet die nächste automatisch.
 
@@ -470,7 +993,11 @@ Pro Master eine Datei `governanceRelationships\<master>\governanceRelationships.
     "governanceTenantPrimaryDomain": "<master>.onmicrosoft.com",
     "governanceTenantId": "",
     "tenantGroupBank": [
-        { "tenantPrimaryDomain": "<member-a>.onmicrosoft.com", "tenantId": "" }
+        {
+            "tenantPrimaryDomain": "<member-a>.onmicrosoft.com",
+            "tenantId": "",
+            "memberName": "<Member-Anzeigename>"
+        }
     ],
     "tenantGroupInhouse": [],
     "tenantGroupResource": []
@@ -482,6 +1009,7 @@ Pro Master eine Datei `governanceRelationships\<master>\governanceRelationships.
 | `governanceTenantPrimaryDomain` | Der Master. Muss zu `-GoverningTenantFqdn` passen, sonst endet der Lauf vor jeder Anmeldung. |
 | `tenantGroupBank`, `tenantGroupInhouse`, `tenantGroupResource` | Die drei Gruppen mit ihren Membern. Alle drei Schlüssel müssen vorhanden sein, Listen dürfen leer sein. |
 | `tenantPrimaryDomain` | Domain des Members, ohne Beachtung der Groß-/Kleinschreibung. |
+| `memberName` | Optionaler konfigurierter Anzeigename. Fehlt er, zeigt Option `[4]` den FQDN genau einmal und erfindet keinen Namen. |
 | `tenantId`, `governanceTenantId`, `iamStage` | Werden nicht benötigt. IDs ermittelt das Skript zur Laufzeit. |
 
 Die Gruppe bestimmt das Template-Präfix:
@@ -536,7 +1064,7 @@ Nur gemeldet, nie bearbeitet:
 Die Beziehung zum Template `default` und Beziehungen mit `createdType = addOnTenant` zählen nie. Ein leeres Template ohne Beziehung bekommt weder einen Request noch eine Frage.
 
 5. **Requests anlegen (Master).** Ein `POST governanceRequests` je Missing oder Stale Template, nacheinander. Der Schlüssel für das Template ist in v1.0 `tenantGovernancePolicyTemplate@odata.bind`. **Live lehnte v1.0 ihn ab** (`Invalid bind property name`); der einmalige Rückfall auf beta mit `governancePolicyTemplate@odata.bind` funktionierte. Die Logdatei nennt den Rückfall als WARN, mit der Antwort von v1.0; die Konsole zeigt einmal je Lauf die kurze Zeile `Request über beta angelegt` (die Einzelheiten dort nur mit `-Diagnostic`). Lehnt Graph ab, weil für das Template schon eine aktive Beziehung besteht, zählt das Template als Current.
-6. **Annehmen (Member).** Das Skript wartet, bis neue und bereits bestehende relevante PendingRequests im Member sichtbar sind, ordnet sie über Request-ID und `policyId` zu, zeigt den Snapshot in einem Rahmen und sendet `PATCH status = accepted`. Die eindeutige Tastenfolge lautet `[J] Ja`, `[A] Ja, alle`, `[N] Nein`, `[K] Nein, keine`, `[S] Anhalten`, `[?] Hilfe`. A und K gelten nur für den aktuellen Request-Stapel; S stoppt die weitere Verarbeitung. Option `[6]` legt bestehende Requests nie neu an; Option `[7]` und der End-to-End-Ablauf können sie annehmen.
+6. **Annehmen (Member).** Das Skript wartet, bis neue und bereits bestehende relevante PendingRequests im Member sichtbar sind, ordnet sie über Request-ID und `policyId` zu, zeigt den Snapshot in einem Rahmen und sendet `PATCH status = accepted`. Die eindeutige Tastenfolge lautet `[J] Ja`, `[A] Ja, alle`, `[N] Nein`, `[K] Nein, keine`, `[S] Anhalten`, `[?] Hilfe`. A und K gelten nur für den aktuellen Request-Stapel; S stoppt die weitere Verarbeitung. Die historische Direktaktion `-Action 6` legt bestehende Requests nie neu an; die historische Direktaktion `-Action 7` und der End-to-End-Ablauf können sie annehmen.
 7. **Prüfen (Master).** Das Skript liest die Beziehungen mit Backoff, bis zu jedem angenommenen Request eine aktive Beziehung mit erwarteter `policyId` und Version besteht. Erst dann zählt sie als Created (war Missing) oder Renewed (war Stale).
 8. **Beenden (Member), zuletzt.** Nur nach expliziter Eingabe der ersten 8 Zeichen der Beziehungs-ID: je bestätigter Beziehung `PATCH status = terminated`, danach prüft der Master mit Backoff, dass sie nicht mehr aktiv ist ([Beenden verwaister und leerer Beziehungen](#beenden-verwaister-und-leerer-beziehungen)).
 
@@ -658,6 +1186,8 @@ Rolle über Delegation im Token, Restlaufzeit 58 Minuten (begrenzt durch: Token)
 
 ## Beenden verwaister und leerer Beziehungen
 
+Dieser Abschnitt beschreibt die Phase BEENDEN des End-to-End-Laufs und der historischen Direktaktion `-Action 9`. Die sichtbare Option `[6]` verwendet strengere Regeln (vollständig nachgewiesenes Template-Inventar, Revalidierung per exakter ID, Verifikation ausschließlich über `status = terminated`); siehe [Fokussierte Bereinigung über Option [6]](#fokussierte-bereinigung-über-option-6).
+
 Ein Lauf macht alles: **suchen, Requests anlegen, annehmen, prüfen, zuletzt nachfragen und beenden.** Das Skript beendet nie ohne eine passende getippte Bestätigung des Operators. Die Funktion setzt `-ConfigurationPath` voraus, weil nur dann die Templates des Masters bekannt sind. Das Beenden löscht, was bei der Erstellung der Beziehung bereitgestellt wurde, und ist nicht umkehrbar.
 
 **Voraussetzung.** Beenden braucht in jedem Member die Rolle **Tenant Governance Relationship Administrator**, ersatzweise **Global Administrator**; **Tenant Governance Administrator genügt nicht**; Lennart: keine Alternative. Dazu der Scope `TenantGovernance-Relationship.ReadWrite.All` im Member:
@@ -671,7 +1201,7 @@ Ein Lauf macht alles: **suchen, Requests anlegen, annehmen, prüfen, zuletzt nac
 | Klasse | Bedingung |
 | --- | --- |
 | Orphan | Die `policyId` passt zu **keinem** Template des Masters (in keiner Gruppe). |
-| Empty | Das verwaltete Template der Beziehung hat weder Rollenzuweisungen noch Anwendungen. |
+| Empty | Das verwaltete Template der Beziehung hat weder Rollenzuweisungen noch Anwendungen; beide Sammlungen müssen nachweislich geliefert und gültig sein. Nicht gelieferte oder fehlerhafte Zuweisungsdaten zählen nie als leer. |
 
 Nie angeboten werden OtherGroup (Template einer anderen Gruppe), das Template `default`, `addOnTenant`, Beziehungen anderer `createdType` oder Status und Beziehungen ohne lesbare `policyId`. Die Prüfung läuft auch, wenn die Gruppe keine verwalteten Templates hat. Hat der Master keine Template-Liste geliefert (Lesefehler, oder kein einziges Template, auch nicht `default`), wird **nichts** angeboten: Eine leere Liste nach einem Fehler darf nie jede Beziehung zu einer verwaisten machen. Bei einem Lesefehler endet der Lauf ohnehin vor dem ersten Member.
 
@@ -721,7 +1251,7 @@ Die Bestätigung ist getippt: Nur die **ersten 8 Zeichen der Beziehungs-ID** gel
 1. Voraussetzung: `TenantGovernance-Relationship.ReadWrite.All` im Member-Token, die Rolle zum Beenden und mindestens 5 Minuten Restlaufzeit in beiden Sitzungen. Bei Delegation muss `wids` Tenant Governance Relationship Administrator oder Global Administrator enthalten; bei einem Member-Konto muss PIM eine der beiden Rollen aktiv oder berechtigt zeigen. Fehlt etwas, wird nichts gefragt. Der Member bleibt Ready, es erscheint eine WARNING, und die Kandidaten zählen als `TerminationSkipped`. Muss die Rolle eines Member-Kontos erst aktiviert werden, geschieht das nach der ersten richtig getippten Bestätigung (siehe [Rolle zum Beenden](#beenden-verwaister-und-leerer-beziehungen)).
 2. Erneute Prüfung nach dem Ja: Vor dem PATCH liest der Master die Templates der Tenant-Gruppe und die Beziehungen des Members **erneut** und ordnet die Beziehung neu ein. Ist sie nicht mehr derselbe Fall (etwa hat ein leeres Template inzwischen Rollen, das Template einer verwaisten Beziehung ist wieder da oder die `policyId` hat sich geändert), wird sie **nicht** beendet und zählt als `TerminationSkipped`; der Member bleibt Ready. Liefert das erneute Lesen einen Fehler oder kein einziges Template, wird ebenfalls nichts beendet. Nach einem Nein wird nichts erneut gelesen.
 3. `PATCH /directory/tenantGovernance/governanceRelationships/{id}` (v1.0) mit `{ "status": "terminated" }` über `Invoke-Graph`, im Member. **Kein Rückfall auf beta.** Lehnt Graph ab, stehen HTTP-Status, `error.code` und `error.message` im Log; die Beendigung schlägt fehl und weitere Kandidaten werden versucht (außer nach einem Fehler ohne HTTP-Antwort, etwa einem offenen Schutzschalter).
-4. Der Master liest die Beziehungen mit Backoff (Zeitlimit `-TimeoutMinutes`), bis die Beziehung nicht mehr `active` ist.
+4. Der Master liest die Beziehungen mit Backoff (Zeitlimit `-TimeoutMinutes`), bis die Beziehung nicht mehr `active` ist. Diese historische Prüfung gilt nur für den End-to-End-Lauf und `-Action 9`; die sichtbare Option `[6]` wertet ausschließlich `status = terminated` derselben Beziehungs-ID als verifiziert.
 5. Schutz vor Selbstaussperrung: Vor jedem PATCH wird geprüft, ob verbleibende aktive Beziehungen (einschließlich der in diesem Lauf erneuerten) jede Delegationsrolle der Sitzung weiter gewähren. Träger der Sitzungsrolle werden zuletzt beendet; würde eine Rolle vollständig entfallen, wird die Beziehung übersprungen.
 
 Das Log nennt jede Entscheidung und jeden Aufruf mit Beziehungs-ID, `policyId` und Template (bei Orphan `(keines)`), nie Tokens. Auch wenn für alle bestätigten Beziehungen zugleich nichts beendet wird (Voraussetzung fehlt, Phase 2 mit Problemen, Master nicht lesbar), steht je Beziehung eine WARNING mit diesen Angaben im Log; der Grund steht in der Meldung davor.
@@ -858,7 +1388,7 @@ Eine WARN-Zeile erscheint als Zeile mit ▲, nicht mehr im Warnstrom von PowerSh
 | --- | --- | --- |
 | Invited | Einladung im Master bestätigt. Nur ohne `-ConfigurationPath`; Phase 2 lief nicht. | Lauf mit `-ConfigurationPath`. |
 | Ready | Mit `-ConfigurationPath`: alle verwalteten Templates sind hergestellt oder aktuell. Ohne: eine aktive Beziehung besteht, Anmeldung und Rolle sind bestätigt. | Keiner. |
-| Pending | Mindestens ein gültiger Governance Request bleibt offen; kein technischer Verarbeitungsfehler liegt vor. | Mit Option `[7]` oder erneut mit dem End-to-End-Lauf bestätigen. |
+| Pending | Mindestens ein gültiger Governance Request bleibt offen; kein technischer Verarbeitungsfehler liegt vor. | Mit der historischen Direktaktion `-Action 7` oder erneut mit dem End-to-End-Lauf bestätigen. |
 | Planned | Nur mit `-WhatIf`: hier würde das Skript schreiben. | Lauf ohne `-WhatIf`. |
 | Failed | Fehler bei genau diesem Member. Meldung in der Konsole und in `Message`. | Ursache beheben, Member erneut starten. |
 
@@ -888,7 +1418,9 @@ Alle Berechtigungen sind delegiert. Es gibt keine App-Registrierung und kein Sec
 | --- | --- |
 | Master (interaktives Toolkit und übrige fokussierte Skripte) | `TenantGovernance-Setting.Read.All`, `TenantGovernance-Invitation.Read.All`, `TenantGovernance-Relationship.Read.All`, `TenantGovernance-Request.ReadWrite.All`, `TenantGovernance-PolicyTemplate.Read.All`, `RoleEligibilitySchedule.Read.Directory`, `RoleAssignmentSchedule.ReadWrite.Directory`, `User.Read` |
 | Master (direktes `Get-GovernanceTemplate.ps1`) | `TenantGovernance-PolicyTemplate.Read.All`, `RoleEligibilitySchedule.Read.Directory`, `RoleAssignmentSchedule.ReadWrite.Directory`, `User.Read` |
+| Master (direktes `Remove-GovernanceRelationshipCandidate.ps1`, Option `[6]`) | `TenantGovernance-Relationship.Read.All`, `TenantGovernance-Request.ReadWrite.All`, `TenantGovernance-PolicyTemplate.Read.All`, `RoleEligibilitySchedule.Read.Directory`, `RoleAssignmentSchedule.ReadWrite.Directory`, `User.Read` (Leseumfang von Option `[4]`) |
 | Member | `TenantGovernance-Invitation.ReadWrite.All`, `TenantGovernance-Request.ReadWrite.All`, `RoleEligibilitySchedule.Read.Directory`, `RoleAssignmentSchedule.ReadWrite.Directory`, `User.Read` |
+| Member (sichtbare Option `[6]`, Beziehungsverwaltung) | `TenantGovernance-Relationship.ReadWrite.All`, `RoleEligibilitySchedule.Read.Directory`, `RoleAssignmentSchedule.ReadWrite.Directory`, `User.Read`; keine Einladungs-, Request- oder Settings-Scopes und keine Settings-Prüfung. |
 | Member, **optional** | `TenantGovernance-Relationship.ReadWrite.All`: nur zum Beenden einer Beziehung. Fehlt der Scope im Token, schlägt die Anmeldung nicht fehl, und alles außer dem Beenden läuft. Liegen Kandidaten vor, erscheint vor jeder Frage eine WARNING (Tenant, Konto, Scope, Kandidaten); nichts wird gefragt oder beendet, die Kandidaten zählen als `TerminationSkipped`, der Member bleibt Ready. Weil das Skript mit `.default` anmeldet, gehört der Scope in dieselbe Einwilligung wie die übrigen Scopes des Members. |
 
 `RoleAssignmentSchedule.ReadWrite.Directory` beschreibt Entra als Lesen, Aktualisieren und Löschen aktiver Rollenzuweisungen. Das Skript nutzt es nur für die Prüfung der aktiven Rolle, für `selfActivate` und, nur mit `-RenewExpiringRole`, für `selfDeactivate`. Die PIM-Richtlinie einer Rolle liest das Skript nie; dafür gibt es keinen Scope.
@@ -901,11 +1433,12 @@ Alle Berechtigungen sind delegiert. Es gibt keine App-Registrierung und kein Sec
 | `POST /roleManagement/directory/roleAssignmentScheduleRequests` (selfActivate, selfDeactivate nur bei der Erneuerung mit `-RenewExpiringRole`) | v1.0 | Master, Member |
 | `GET /directory/tenantGovernance/settings` | v1.0 | Master |
 | `GET .../governanceRelationships`, `GET .../governancePolicyTemplates` | v1.0 | Master |
+| `GET .../governanceRelationships/{id}`, `GET .../governancePolicyTemplates/{id}` (Option `[6]`: Revalidierung, Orphan-Nachweis per HTTP 404, Empty-Nachlesen, strenge Verifikation) | v1.0 | Master |
 | `GET`, `POST .../governanceInvitations` | v1.0 | Master (GET), Member (GET, POST) |
 | `GET .../governanceRequests` | v1.0 | Master, Member |
 | `POST .../governanceRequests` | v1.0, Rückfall beta | Master |
 | `PATCH .../governanceRequests/{id}` (accepted) | v1.0 | Member |
-| `PATCH .../governanceRelationships/{id}` (`{ "status": "terminated" }`, nur nach einem ausdrücklichen Ja) | v1.0, **kein** Rückfall auf beta | Member |
+| `PATCH .../governanceRelationships/{id}` (`{ "status": "terminated" }`, nur nach einem ausdrücklichen Ja; Option `[6]` zusätzlich mit `client-request-id`) | v1.0, **kein** Rückfall auf beta | Member |
 
 Beta kommt nur beim Anlegen eines Requests vor und war in allen Läufen nötig: v1.0 antwortete jedes Mal mit `400 Invalid bind property name tenantGovernancePolicyTemplate`, der Rückfall auf beta war jedes Mal erfolgreich. Die Verwendung von beta in Produktivumgebungen unterstützt Microsoft nicht. Das Beenden einer Beziehung nutzt ausschließlich v1.0.
 
@@ -948,7 +1481,7 @@ Wiederholt werden HTTP 429, `Group <id> does not exist`, HTTP 404 beim Lesen von
 ## Grenzen
 
 - **Beenden gibt es nur nach einem ausdrücklichen Ja** und nur für Orphan und Empty mit `createdType = approvedByAdmin` ([Beenden verwaister und leerer Beziehungen](#beenden-verwaister-und-leerer-beziehungen)). Eine veraltete Beziehung (Stale) wird nie beendet, sondern nur über einen neuen Request erneuert; OtherGroup, `default` und `addOnTenant` werden nie beendet. Eine Beziehung kann nicht gelöscht werden: Der Master kann das Beenden nur anfordern, der Member beendet direkt (Skript: `PATCH status = terminated` im Member). Das Beenden löscht, was bei der Erstellung der Beziehung bereitgestellt wurde, und ist nicht umkehrbar. Es läuft nur nach fehlerfreiem Anlegen, Annehmen und Prüfen der Requests, mit `TenantGovernance-Relationship.ReadWrite.All` im Member und der Rolle Tenant Governance Relationship Administrator (ersatzweise Global Administrator; Tenant Governance Administrator genügt nicht).
-- Ein vorhandener offener Request (PendingRequest) wird weder ersetzt noch neu angelegt. Option `[6]` meldet ihn als Pending; Option `[7]` und der End-to-End-Ablauf können ihn bestätigen. Ablehnung oder Anhalten bleibt ein gültiger Status Pending, kein technischer Fehler.
+- Ein vorhandener offener Request (PendingRequest) wird weder ersetzt noch neu angelegt. Die historische Direktaktion `-Action 6` meldet ihn als Pending; die historische Direktaktion `-Action 7` und der End-to-End-Ablauf können ihn bestätigen. Ablehnung oder Anhalten bleibt ein gültiger Status Pending, kein technischer Fehler.
 - Das Anlegen der Requests bricht beim ersten Fehler ab. Bereits angelegte Requests werden noch angenommen und geprüft.
 - Eine Beziehung kann sich auf mehrere Templates mit derselben Rolle stützen. Wird die Rolle aus einem Template entfernt, bleibt der Zugriff bestehen, solange eine andere Beziehung ihn trägt.
 - Jede Anmeldung ist interaktiv. Ist der Administrator eines Members eine andere Person, muss sie die Anmeldung durchführen.
@@ -971,6 +1504,7 @@ Wiederholt werden HTTP 429, `Group <id> does not exist`, HTTP 404 beim Lesen von
 
 **Nicht getestet:**
 
+- **Sichtbare Option `[6]` live.** Offline getestet sind die Empty-Schutzregel (nicht gelieferte oder fehlerhafte Rollen- und Anwendungsdaten), die Klassifizierungsrangfolge, der Inventarnachweis, der Plan mit dem nachgebildeten Member001 (genau ein Orphan `c93dc7e9`, `OtherGroup` `e9527583` ausgeschlossen), die Konsistenzprüfung, die Revalidierung per exakter ID, die strenge Verifikation (`terminated`, HTTP 404, `terminationRequestedByGoverningTenant`, `unknownFutureValue`, Identitätsabweichung, Lesefehler), die PATCH-Klassifizierung, genau ein PATCH mit `client-request-id`, die verzögerte Rollenbereitstellung, Trägerreihenfolge und Selbstaussperrung, `[F]`/`[A]`/`[S]`, `-WhatIf`, `-Confirm:$false` und nicht interaktive Läufe ohne Member-Anmeldung, die Ergebnisverträge sowie 1, 10 und 800 Member. Live offen sind die Beendigung von `c93dc7e9`, Statuscode und Propagationszeit der Verifikation sowie ob Snapshots live stets beide Zuweisungssammlungen und `governedTenantCanTerminate` liefern.
 - Stale (Erneuerung einer bestehenden Beziehung nach einer Template-Änderung) im Skript.
 - Mehrere Templates und mehrere Member in einem Lauf.
 - Die Gruppen Inhouse (`Atr`) und Resource (`Rss`).

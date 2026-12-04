@@ -1583,7 +1583,7 @@ function Initialize-DelegatedRole {
         [ValidateSet('Token', 'Refusal')]
         [string] $Detected,
 
-        [ValidateSet('RequestAcceptance', 'InvitationManagement', 'GeneralGovernanceRead', 'TokenValidationOnly')]
+        [ValidateSet('RequestAcceptance', 'MaintenanceRequestAcceptance', 'InvitationManagement', 'GeneralGovernanceRead', 'TokenValidationOnly')]
         [string] $AccessCapability = 'GeneralGovernanceRead'
     )
 
@@ -1634,7 +1634,7 @@ function Initialize-DelegatedRole {
 
     # Token-Restlaufzeit und tatsächlichen Lesezugriff auf die Tenant-Governance-API prüfen.
     $lifetime = Assert-SessionLifetime -Session $Session
-    $access = if ($AccessCapability -in @('TokenValidationOnly', 'RequestAcceptance')) {
+    $access = if ($AccessCapability -in @('TokenValidationOnly', 'RequestAcceptance', 'MaintenanceRequestAcceptance')) {
         [pscustomobject]@{
             Success = $true
             StatusCode = 0
@@ -1772,6 +1772,108 @@ function Initialize-DelegatedTerminationRole {
     return [pscustomobject]@{ Ready = $true; MissingRole = '' }
 }
 
+function Initialize-RelationshipManagementSession {
+    <#
+    .SYNOPSIS
+    Bereitet eine Member-Sitzung der sichtbaren Option [6] ohne jede Rollenaktivierung für die spätere Beendigung vor.
+
+    .DESCRIPTION
+    Diese Vorbereitungsfunktion wird ausschließlich von Invoke-MemberGovernanceOperation mit AccessCapability
+    RelationshipManagement direkt nach Connect-GovernanceTenant aufgerufen. Sie ersetzt für die Bereinigung die reguläre
+    Rollenvorbereitung (Initialize-GovernanceRole), weil Option [6] weder Tenant Governance Administrator noch eine
+    Einladungs-, Request- oder Settings-Probe benötigt und die Beendigungsrolle erst nach der ersten gültigen
+    Einzelbestätigung bereitgestellt werden darf. Sie erkennt ein per Delegation (GDAP) angemeldetes Master001-Konto
+    am Claim idp oder an der HTTP-400-Ablehnung von /me ohne Benutzerobjekt und markiert die Sitzung dann als
+    delegiert, damit Resolve-TerminationPrerequisite ausschließlich den Claim wids prüft. Lokale Member-Konten bleiben
+    für die spätere, rein lesende PIM-Prüfung unverändert. Zuletzt prüft sie die Mindestrestlaufzeit des Tokens. Die
+    Funktion aktiviert keine PIM-Rolle, fordert kein neues Token an und sendet keine Schreibanforderung.
+
+    .PARAMETER Session
+    Die angemeldete, über Use-GovernanceSession aktive Member-Sitzung.
+
+    .OUTPUTS
+    PSCustomObject mit AccountMode (Delegation oder Local), Detected (Token, Refusal oder Principal) und
+    RemainingMinutes.
+
+    .NOTES
+    Eine primäre Member-Rolle (RoleName, RoleDefinitionId) wird bewusst nicht gesetzt. Complete-TerminationRole erkennt
+    daran die reine Beziehungsverwaltungs-Sitzung und übernimmt nach einer PIM-Aktivierung die Beendigungsrolle als
+    einzige Pflichtrolle ins neue Token.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $Session
+    )
+
+    Assert-ActiveSession -Session $Session
+    Assert-SessionKind -Kind Member -Operation 'Initialize-RelationshipManagementSession'
+
+    if ($null -eq $Session.Claims) {
+        throw (
+            "Die Sitzung für den Tenant '$($Session.TenantFqdn)' ist nicht angemeldet; vor der Vorbereitung der " +
+            'Beziehungsverwaltung muss Connect-GovernanceTenant laufen.'
+        )
+    }
+
+    $fqdn = [string] $Session.TenantFqdn
+    $accountMode = 'Local'
+    $detected = 'Principal'
+
+    # Delegierte Master001-Konten zuerst am Token erkennen; erst danach /me lesen, um HTTP 400 ohne Benutzerobjekt zu vermeiden.
+    if (Test-MasterAccount -Claims $Session.Claims -MasterTenantId ([string] $Session.ForbiddenTenantId)) {
+        $accountMode = 'Delegation'
+        $detected = 'Token'
+    }
+    else {
+        try {
+            $null = Get-SignedInPrincipalId
+        }
+        catch {
+            if (-not (Test-NoUserObjectFailure -ErrorRecord $_)) {
+                $failure = Get-PimFailureMessage -ErrorRecord $_
+
+                if ($null -ne $_.Exception.Data) {
+                    $_.Exception.Data['GovernanceFriendlyMessage'] = (
+                        "Das angemeldete Konto konnte in '$fqdn' für die Beziehungsverwaltung nicht gelesen werden: $failure"
+                    )
+                }
+
+                Register-GovernanceOperationError -ErrorRecord $_ -Tenant $fqdn
+                throw
+            }
+
+            $accountMode = 'Delegation'
+            $detected = 'Refusal'
+        }
+    }
+
+    if ($accountMode -eq 'Delegation') {
+        $Session.RoleDelegated = $true
+        $Session.RoleActivated = $false
+        $Session.RoleAssignmentType = 'Delegation'
+        $Session.ForbiddenRetryRemaining = 0
+        Write-Log -Detail -Message (
+            "Das Konto '$($Session.Account)' meldet sich in '$fqdn' per Delegation an ($detected). Die Rolle zum " +
+            'Beenden wird ausschließlich im Claim wids geprüft; PIM wird dafür nicht abgefragt und nichts aktiviert.'
+        )
+    }
+    else {
+        Write-Log -Detail -Message (
+            "Das Konto '$($Session.Account)' besitzt in '$fqdn' ein eigenes Benutzerobjekt. Die Rolle zum Beenden wird " +
+            'vor der ersten Rückfrage nur lesend in PIM geprüft und frühestens nach der ersten gültigen Bestätigung aktiviert.'
+        )
+    }
+
+    $lifetime = Assert-SessionLifetime -Session $Session
+    Save-GovernanceAuthenticationContext -Session $Session
+
+    return [pscustomobject]@{
+        AccountMode      = $accountMode
+        Detected         = $detected
+        RemainingMinutes = [int] $lifetime.RemainingMinutes
+    }
+}
+
 function Get-RoleUsedText {
     <#
     .SYNOPSIS
@@ -1880,7 +1982,8 @@ function Initialize-GovernanceRole {
     Rollenauswahl für das Annehmen von Governance Requests getrennt von Beziehungsterminierung. Bei RequestAcceptance
     prüft Initialize-GovernanceRole nach PIM ausschließlich Tenant, Konto, Pflichtscope und wids; die anschließende
     request-spezifische Member-Abfrage und der echte PATCH liefern die autoritative Operationsprüfung.
-    TemplateManagement und RelationshipRead verschieben die Endpoint-Prüfung in den direkt folgenden einmaligen
+    TemplateManagement, RelationshipRead und ComparisonRead verschieben die Endpoint-Prüfung in den direkt folgenden
+    einmaligen
     Inventarabruf, damit eine getrennte Leseprobe keine zweite vollständige Sammlung erzeugt.
 
     .PARAMETER RenewExpiringRole
@@ -1914,7 +2017,7 @@ function Initialize-GovernanceRole {
 
         [scriptblock] $DurationProvider,
 
-        [ValidateSet('RequestAcceptance', 'RelationshipRead', 'InvitationManagement', 'GeneralGovernanceRead', 'TemplateManagement', 'TokenValidationOnly')]
+        [ValidateSet('RequestAcceptance', 'MaintenanceRequestAcceptance', 'RelationshipRead', 'ComparisonRead', 'MaintenanceUpdate', 'InvitationManagement', 'GeneralGovernanceRead', 'TemplateManagement', 'TokenValidationOnly')]
         [string] $AccessCapability = 'GeneralGovernanceRead',
 
         [switch] $RenewExpiringRole,
@@ -2061,7 +2164,7 @@ function Initialize-GovernanceRole {
     # Vorab-Leseprobe auf die Tenant-Governance-API ausführen (außer vor einer Erneuerung).
     $heldTokenHasRole = $Session.Claims.Wids -contains $role.RoleDefinitionId
 
-    if (-not $renew -and $AccessCapability -notin @('TokenValidationOnly', 'RequestAcceptance', 'TemplateManagement', 'RelationshipRead')) {
+    if (-not $renew -and $AccessCapability -notin @('TokenValidationOnly', 'RequestAcceptance', 'MaintenanceRequestAcceptance', 'TemplateManagement', 'RelationshipRead', 'ComparisonRead', 'MaintenanceUpdate')) {
         $before = Test-GovernanceAccess -Session $Session -Capability $AccessCapability
         $beforeLabel = if ($role.Decision -eq 'Activate') { ' vor der Aktivierung' } else { '' }
 
@@ -2269,7 +2372,7 @@ function Initialize-GovernanceRole {
         $refreshed = $true
     }
 
-    if (($activated -or $refreshed) -and $AccessCapability -notin @('TokenValidationOnly', 'RequestAcceptance', 'TemplateManagement', 'RelationshipRead')) {
+    if (($activated -or $refreshed) -and $AccessCapability -notin @('TokenValidationOnly', 'RequestAcceptance', 'MaintenanceRequestAcceptance', 'TemplateManagement', 'RelationshipRead', 'ComparisonRead', 'MaintenanceUpdate')) {
         $after = Test-GovernanceAccess -Session $Session -Capability $AccessCapability
 
         if (-not $after.Success) {
@@ -2290,9 +2393,9 @@ function Initialize-GovernanceRole {
         Write-Log -Detail -Message "Governance-Lesezugriff in '$fqdn' mit der Rolle im Token: HTTP 200."
     }
 
-    # Für TemplateManagement und RelationshipRead liefert der direkt folgende Inventarabruf die fachliche
+    # Für TemplateManagement, RelationshipRead und ComparisonRead liefert der direkt folgende Inventarabruf die fachliche
     # Zugriffprüfung. Einen einmaligen 403-Retry nach einer frischen PIM-Aktivierung deshalb bis dahin erhalten.
-    if ($AccessCapability -notin @('TemplateManagement', 'RelationshipRead')) {
+    if ($AccessCapability -notin @('TemplateManagement', 'RelationshipRead', 'ComparisonRead', 'MaintenanceUpdate')) {
         $Session.ForbiddenRetryRemaining = 0
     }
     $Session.RoleActivated = $activated

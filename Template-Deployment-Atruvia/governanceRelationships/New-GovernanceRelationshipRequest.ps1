@@ -5,7 +5,8 @@
     Legt in Master001 Governance Requests für alle fehlenden (Missing) oder veralteten (Stale) Templates an.
 
 .DESCRIPTION
-    Dieses zustandsändernde Reconciliation-Skript (Menüpunkt [6] im Governance Relationship Toolkit) initialisiert die
+    Dieses zustandsändernde Reconciliation-Skript (historische Direktaktion 6 im Governance Relationship Toolkit; nicht
+    die sichtbare Option [6]) initialisiert die
     AzureApiEngine, authentifiziert automatisch an Master001, berechnet den Soll-Ist-Abgleich für einen oder alle
     konfigurierten Member-Tenants und erzeugt für jedes fehlende oder veraltete Template einen Governance Request über
     Invoke-RequestCreation -> New-GovernanceRequest (Microsoft Graph v1.0 mit einmaligem Rückfall auf beta). Unter
