@@ -1266,9 +1266,6 @@ function Complete-TerminationRole {
     .PARAMETER Pending
     Das aufgeschobene Vorbereitungsobjekt aus Resolve-TerminationPrerequisite.
 
-    .PARAMETER DurationMinutes
-    Optionale PIM-Aktivierungsdauer (1 bis 1440 Minuten); ohne Angabe legt der Tenant die Dauer fest.
-
     .PARAMETER Justification
     Begründungstext für die PIM-Aktivierung.
 
@@ -1297,9 +1294,6 @@ function Complete-TerminationRole {
         [Parameter(Mandatory)]
         [object] $Pending,
 
-        [ValidateRange(1, 1440)]
-        [int] $DurationMinutes,
-
         [ValidateNotNullOrEmpty()]
         [string] $Justification = $script:DefaultActivationJustification,
 
@@ -1325,11 +1319,9 @@ function Complete-TerminationRole {
 
     # PIM-Aktivierung oder -Erneuerung im Member ausführen, sofern nicht lediglich eine Zweitanmeldung (SignIn) aussteht.
     if ($action -ne 'SignIn') {
-        $operatorMinutes = if ($PSBoundParameters.ContainsKey('DurationMinutes')) { $DurationMinutes } else { $null }
-
         try {
-            $duration = Resolve-ActivationDuration -RoleEntry $plan.Entry -TenantFqdn $fqdn -OperatorMinutes $operatorMinutes
-            $durationText = if ($null -ne $duration.Minutes) { "für $($duration.Minutes) Minuten" } else { 'ohne eigene Dauer (der Tenant legt sie fest)' }
+            $duration = Resolve-ActivationDuration -RoleEntry $plan.Entry -TenantFqdn $fqdn
+            $durationText = "für $($duration.DisplayText)"
 
             if ($action -eq 'Renew') {
                 $renewalParameters = @{
@@ -1340,10 +1332,6 @@ function Complete-TerminationRole {
                     TicketNumber   = $TicketNumber
                     TicketSystem   = $TicketSystem
                     TimeoutSeconds = $ActivationTimeoutSeconds
-                }
-
-                if ($null -ne $duration.Minutes) {
-                    $renewalParameters.DurationMinutes = $duration.Minutes
                 }
 
                 $renewedAssignments = @(Invoke-GovernanceRoleRenewal @renewalParameters)
@@ -1367,10 +1355,6 @@ function Complete-TerminationRole {
                     Justification = $Justification
                     TicketNumber  = $TicketNumber
                     TicketSystem  = $TicketSystem
-                }
-
-                if ($null -ne $duration.Minutes) {
-                    $enableParameters.DurationMinutes = $duration.Minutes
                 }
 
                 $activation = Enable-GovernancePimRole @enableParameters
@@ -2256,8 +2240,8 @@ function Invoke-TerminationPhase {
     Bricht das Beenden ab, falls vorangegangene Request-/Annahme-/Prüfschritte Fehler meldeten.
 
     .PARAMETER RoleActivationDurationMinutes
-    Optionale PIM-Aktivierungsdauer (1 bis 1440 Minuten) für die Beendigungsrolle.
-
+    Veralteter Kompatibilitätsparameter. Bei expliziter Übergabe wird ausschließlich 120 Minuten akzeptiert;
+    die PIM-Aktivierung verwendet immer den zentralen Atruvia-Standard von genau zwei Stunden.
     .PARAMETER RoleActivationJustification
     Begründungstext für eine PIM-Aktivierung der Beendigungsrolle.
 
@@ -2301,7 +2285,7 @@ function Invoke-TerminationPhase {
 
         [switch] $HasPriorProblem,
 
-        [ValidateRange(1, 1440)]
+        [ValidateRange(120, 120)]
         [int] $RoleActivationDurationMinutes,
 
         [ValidateNotNullOrEmpty()]
@@ -2533,10 +2517,6 @@ function Invoke-TerminationPhase {
         TicketNumber             = $RoleActivationTicketNumber
         TicketSystem             = $RoleActivationTicketSystem
         ActivationTimeoutSeconds = [Math]::Min(120, $TimeoutSeconds)
-    }
-
-    if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {
-        $completionParameters.DurationMinutes = $RoleActivationDurationMinutes
     }
 
     $roleInUse = @(Get-DelegatedRoleInUse -Session $MemberSession)
@@ -5886,8 +5866,8 @@ function Invoke-GovernanceRelationshipCleanupMember {
     Zeitlimit für Rollenaktivierung und Verifikation.
 
     .PARAMETER RoleActivationDurationMinutes
-    Optionale PIM-Aktivierungsdauer der Beendigungsrolle.
-
+    Veralteter Kompatibilitätsparameter. Bei expliziter Übergabe wird ausschließlich 120 Minuten akzeptiert;
+    die PIM-Aktivierung verwendet immer den zentralen Atruvia-Standard von genau zwei Stunden.
     .PARAMETER RoleActivationJustification
     PIM-Begründung.
 
@@ -5922,7 +5902,7 @@ function Invoke-GovernanceRelationshipCleanupMember {
         [Parameter(Mandatory)]
         [int] $TimeoutSeconds,
 
-        [ValidateRange(1, 1440)]
+        [ValidateRange(120, 120)]
         [int] $RoleActivationDurationMinutes,
 
         [ValidateNotNullOrEmpty()]
@@ -6077,10 +6057,6 @@ function Invoke-GovernanceRelationshipCleanupMember {
         TicketNumber             = $RoleActivationTicketNumber
         TicketSystem             = $RoleActivationTicketSystem
         ActivationTimeoutSeconds = [Math]::Min(120, $TimeoutSeconds)
-    }
-
-    if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {
-        $completionParameters.DurationMinutes = $RoleActivationDurationMinutes
     }
 
     $stopRun = $false
@@ -6325,8 +6301,8 @@ function Invoke-GovernanceRelationshipCleanup {
     Zeitlimit für Rollenaktivierung und Verifikation.
 
     .PARAMETER RoleActivationDurationMinutes
-    Optionale PIM-Aktivierungsdauer der Beendigungsrolle.
-
+    Veralteter Kompatibilitätsparameter. Bei expliziter Übergabe wird ausschließlich 120 Minuten akzeptiert;
+    die PIM-Aktivierung verwendet immer den zentralen Atruvia-Standard von genau zwei Stunden.
     .PARAMETER RoleActivationJustification
     PIM-Begründung.
 
@@ -6379,7 +6355,7 @@ function Invoke-GovernanceRelationshipCleanup {
         [Parameter(Mandatory)]
         [int] $TimeoutSeconds,
 
-        [ValidateRange(1, 1440)]
+        [ValidateRange(120, 120)]
         [int] $RoleActivationDurationMinutes,
 
         [ValidateNotNullOrEmpty()]
@@ -6519,10 +6495,6 @@ function Invoke-GovernanceRelationshipCleanup {
         RoleActivationTicketNumber  = $RoleActivationTicketNumber
         RoleActivationTicketSystem  = $RoleActivationTicketSystem
         RenewExpiringRole           = [bool] $RenewExpiringRole
-    }
-
-    if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {
-        $processingParameters.RoleActivationDurationMinutes = $RoleActivationDurationMinutes
     }
 
     try {

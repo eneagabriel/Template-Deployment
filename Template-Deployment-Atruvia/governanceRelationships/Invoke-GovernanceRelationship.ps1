@@ -60,9 +60,8 @@
     Pfad zum bereitgestellten Modulordner der AzureApiEngine (Standard: Unterordner AzureApiEngine neben dem Skript).
 
 .PARAMETER RoleActivationDurationMinutes
-    Optional (Bereich 1 bis 1440), kein Standardwert. Ohne Angabe sendet selfActivate keine eigene Dauer; verlangt der
-    Tenant eine Dauer, meldet das Skript "Das Tenant verlangt eine Aktivierungsdauer; -RoleActivationDurationMinutes
-    angeben". Das Skript liest die PIM-Richtlinie nie.
+    Veralteter Kompatibilitätsparameter. Bei expliziter Übergabe wird ausschließlich 120 Minuten akzeptiert;
+    die PIM-Aktivierung verwendet immer den zentralen Atruvia-Standard von genau zwei Stunden.
 
 .PARAMETER RoleActivationJustification
     Begründungstext für eine eventuell erforderliche PIM-Selbstaktivierung.
@@ -115,7 +114,7 @@ param(
     [string] $EngineModulePath = (Join-Path -Path $PSScriptRoot -ChildPath 'AzureApiEngine'),
 
     [Parameter()]
-    [ValidateRange(1, 1440)]
+    [ValidateRange(120, 120)]
     [int] $RoleActivationDurationMinutes,
 
     [Parameter()]
@@ -218,10 +217,6 @@ $batchParameters = @{
     RoleActivationTicketSystem  = $RoleActivationTicketSystem
     RenewExpiringRole           = [bool] $RenewExpiringRole
     TimeoutMinutes              = $TimeoutMinutes
-}
-
-if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {
-    $batchParameters.RoleActivationDurationMinutes = $RoleActivationDurationMinutes
 }
 
 # Beim Aufruf aus Start-GovernanceToolkit.ps1 wird die bereits authentifizierte Master001-Sitzung wiederverwendet.

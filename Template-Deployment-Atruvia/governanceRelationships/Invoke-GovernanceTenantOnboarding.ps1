@@ -26,11 +26,12 @@
     Pfad zum bereitgestellten AzureApiEngine-Modulordner.
 
 .PARAMETER RoleActivationDurationHours
-    Optionale PIM-Dauer in ganzen Stunden für die neue fokussierte Schnittstelle; wird ausschließlich bei Bedarf in
-    Minuten überführt.
+    Veralteter Kompatibilitätsparameter. Bei expliziter Übergabe wird ausschließlich 2 Stunden akzeptiert;
+    die PIM-Aktivierung verwendet immer den zentralen Atruvia-Standard von genau zwei Stunden.
 
 .PARAMETER RoleActivationDurationMinutes
-    Bestehende interne Parameterform in Minuten für Launcher-Kompatibilität.
+    Veralteter Kompatibilitätsparameter. Bei expliziter Übergabe wird ausschließlich 120 Minuten akzeptiert;
+    die PIM-Aktivierung verwendet immer den zentralen Atruvia-Standard von genau zwei Stunden.
 
 .PARAMETER RenewExpiringRole
     Erlaubt die bestehende Erneuerung bald ablaufender PIM-Zuweisungen.
@@ -86,10 +87,10 @@ param(
     [ValidateNotNullOrEmpty()]
     [string] $EngineModulePath = (Join-Path -Path $PSScriptRoot -ChildPath 'AzureApiEngine'),
 
-    [ValidateRange(1, 8)]
+    [ValidateRange(2, 2)]
     [int] $RoleActivationDurationHours,
 
-    [ValidateRange(1, 1440)]
+    [ValidateRange(120, 120)]
     [int] $RoleActivationDurationMinutes,
 
     [switch] $RenewExpiringRole,
@@ -149,19 +150,6 @@ $null = Read-GovernanceConfiguration -ConfigurationPath $ConfigurationPath -Gove
 $targetMembers = @(
     Get-GovernedTenantList -GovernedTenantFqdn $GovernedTenantFqdn -ConfigurationPath $ConfigurationPath -GoverningTenantFqdn $GoverningTenantFqdn
 )
-$resolvedDurationMinutes = $null
-
-if ($PSBoundParameters.ContainsKey('RoleActivationDurationHours')) {
-    $resolvedDurationMinutes = $RoleActivationDurationHours * 60
-}
-
-if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {
-    if ($null -ne $resolvedDurationMinutes -and $resolvedDurationMinutes -ne $RoleActivationDurationMinutes) {
-        throw 'RoleActivationDurationHours und RoleActivationDurationMinutes widersprechen sich.'
-    }
-
-    $resolvedDurationMinutes = $RoleActivationDurationMinutes
-}
 
 if ($PSBoundParameters.ContainsKey('RoleActivationTimeoutSeconds')) {
     if ($RoleActivationTimeoutSeconds -lt 1 -or $RoleActivationTimeoutSeconds -gt 14400) {
@@ -224,16 +212,8 @@ $operationParameters = @{
             TimeoutSeconds              = [int] $effectiveTimeoutSeconds
         }
 
-        if ($null -ne $resolvedDurationMinutes) {
-            $batchParameters.RoleActivationDurationMinutes = [int] $resolvedDurationMinutes
-        }
-
         @(Invoke-GovernanceTenantOnboardingBatch @batchParameters)
     }
-}
-
-if ($null -ne $resolvedDurationMinutes) {
-    $operationParameters.RoleActivationDurationMinutes = [int] $resolvedDurationMinutes
 }
 
 $onboardingResults = @(Invoke-MasterGovernanceOperation @operationParameters)

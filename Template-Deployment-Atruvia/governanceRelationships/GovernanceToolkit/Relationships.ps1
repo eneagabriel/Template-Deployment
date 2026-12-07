@@ -2635,10 +2635,36 @@ function Get-GovernanceOnboardingMemberState {
     $templates = @($TemplateByPrefix[$prefix])
 
     if ($templates.Count -eq 0) {
-        throw (
+        $templateFailure = (
             "Für die Tenant-Gruppe $($assignment.Group) (Präfix $prefix) wurden keine verwalteten Templates gefunden; " +
             'das Initial-Onboarding kann nicht zuverlässig geplant werden.'
         )
+        $failedCandidateParameters = @{
+            MemberName       = $MemberTenantFqdn
+            MemberTenantFqdn = $MemberTenantFqdn
+            MemberTenantId   = $memberTenantId
+            Status           = 'ResolutionFailed'
+            Reason           = 'Die Templates der Tenant-Gruppe des ausgewählten Members fehlen.'
+            Error            = $templateFailure
+            Diagnostics      = @(
+                "governedTenantId=$memberTenantId"
+                "Tenant-Gruppe=$($assignment.Group)"
+                "Präfix=$prefix"
+                'Erwartete Templates=0'
+            )
+        }
+        $failedCandidate = New-GovernanceOnboardingCandidate @failedCandidateParameters
+
+        return [pscustomobject]@{
+            Candidate       = $failedCandidate
+            Templates       = @()
+            Invitations     = @()
+            ValidInvitation = $null
+            PendingRequests = @()
+            Relationships   = $memberRelationships
+            Group           = [string] $assignment.Group
+            Prefix          = $prefix
+        }
     }
 
     $allInvitations = @(Get-GovernanceInvitation -GoverningTenantId $MasterSession.TenantId -GovernedTenantId $memberTenantId)
@@ -3331,8 +3357,8 @@ function Invoke-GovernanceTenantOnboardingBatch {
     Ausgewählte konfigurierte Member-FQDNs; leer bedeutet alle konfigurierten Member.
 
     .PARAMETER RoleActivationDurationMinutes
-    Optionale, bereits auf Minuten normalisierte PIM-Dauer.
-
+    Veralteter Kompatibilitätsparameter. Bei expliziter Übergabe wird ausschließlich 120 Minuten akzeptiert;
+    die PIM-Aktivierung verwendet immer den zentralen Atruvia-Standard von genau zwei Stunden.
     .PARAMETER RoleActivationJustification
     PIM-Begründung für Master-/Member-Aktivierungen.
 
@@ -3371,7 +3397,7 @@ function Invoke-GovernanceTenantOnboardingBatch {
 
         [string[]] $GovernedTenantFqdn = @(),
 
-        [ValidateRange(1, 1440)]
+        [ValidateRange(120, 120)]
         [int] $RoleActivationDurationMinutes,
 
         [ValidateNotNullOrEmpty()]
@@ -3569,10 +3595,6 @@ function Invoke-GovernanceTenantOnboardingBatch {
                         Problems               = @($initialRequest.Problems) + @($acceptance.Acceptance.Problems)
                     }
                 }
-            }
-
-            if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {
-                $memberOperationParameters.RoleActivationDurationMinutes = $RoleActivationDurationMinutes
             }
 
             $outcome = Invoke-MemberGovernanceOperation @memberOperationParameters
@@ -9207,8 +9229,8 @@ function Invoke-GovernanceMaintenanceUpdate {
     Nur durch explizites Confirm:$false gesetzte Automatisierungsfreigabe.
 
     .PARAMETER RoleActivationDurationMinutes
-    Optionale PIM-Aktivierungsdauer für betroffene Member.
-
+    Veralteter Kompatibilitätsparameter. Bei expliziter Übergabe wird ausschließlich 120 Minuten akzeptiert;
+    die PIM-Aktivierung verwendet immer den zentralen Atruvia-Standard von genau zwei Stunden.
     .PARAMETER RoleActivationJustification
     PIM-Begründung.
 
@@ -9255,7 +9277,7 @@ function Invoke-GovernanceMaintenanceUpdate {
 
         [switch] $SkipPlanConfirmation,
 
-        [ValidateRange(1, 1440)]
+        [ValidateRange(120, 120)]
         [int] $RoleActivationDurationMinutes,
 
         [ValidateNotNullOrEmpty()]
@@ -9614,10 +9636,6 @@ function Invoke-GovernanceMaintenanceUpdate {
                 }
                 Invoke-GovernanceMaintenanceRequestAcceptance @acceptanceParameters
             }
-        }
-
-        if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {
-            $memberOperationParameters.RoleActivationDurationMinutes = $RoleActivationDurationMinutes
         }
 
         try {
@@ -10447,8 +10465,8 @@ function Invoke-MemberPhase2 {
     Zeitlimit in Sekunden für Propagations- und Aktivierungswartezeiten.
 
     .PARAMETER RoleActivationDurationMinutes
-    Optionale PIM-Aktivierungsdauer (1 bis 1440 Minuten) für eine spätere Beendigungsrolle.
-
+    Veralteter Kompatibilitätsparameter. Bei expliziter Übergabe wird ausschließlich 120 Minuten akzeptiert;
+    die PIM-Aktivierung verwendet immer den zentralen Atruvia-Standard von genau zwei Stunden.
     .PARAMETER RoleActivationJustification
     Begründungstext für eine PIM-Aktivierung in der Beendigungsphase.
 
@@ -10482,7 +10500,7 @@ function Invoke-MemberPhase2 {
         [Parameter(Mandatory)]
         [int] $TimeoutSeconds,
 
-        [ValidateRange(1, 1440)]
+        [ValidateRange(120, 120)]
         [int] $RoleActivationDurationMinutes,
 
         [ValidateNotNullOrEmpty()]
@@ -10609,10 +10627,6 @@ function Invoke-MemberPhase2 {
                 RoleActivationTicketSystem  = $RoleActivationTicketSystem
                 RenewExpiringRole           = $RenewExpiringRole
                 TimeoutSeconds              = $TimeoutSeconds
-            }
-
-            if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {
-                $whatIfTerminationParameters.RoleActivationDurationMinutes = $RoleActivationDurationMinutes
             }
 
             $null = Invoke-TerminationPhase @whatIfTerminationParameters
@@ -10810,10 +10824,6 @@ function Invoke-MemberPhase2 {
             RoleActivationTicketSystem  = $RoleActivationTicketSystem
             RenewExpiringRole           = $RenewExpiringRole
             TimeoutSeconds              = $TimeoutSeconds
-        }
-
-        if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {
-            $terminationPhaseParameters.RoleActivationDurationMinutes = $RoleActivationDurationMinutes
         }
 
         $terminationOutcome = Invoke-TerminationPhase @terminationPhaseParameters
@@ -11204,8 +11214,8 @@ function Invoke-MemberPhase1 {
     Der Member-Plan mit Modus und ermittelten Templates.
 
     .PARAMETER RoleActivationDurationMinutes
-    Optionale PIM-Aktivierungsdauer (1 bis 1440 Minuten); wird nur bei expliziter Angabe weitergereicht.
-
+    Veralteter Kompatibilitätsparameter. Bei expliziter Übergabe wird ausschließlich 120 Minuten akzeptiert;
+    die PIM-Aktivierung verwendet immer den zentralen Atruvia-Standard von genau zwei Stunden.
     .PARAMETER RoleActivationJustification
     Begründungstext für PIM-Aktivierungen.
 
@@ -11238,7 +11248,7 @@ function Invoke-MemberPhase1 {
         [Parameter(Mandatory)]
         [object] $Plan,
 
-        [ValidateRange(1, 1440)]
+        [ValidateRange(120, 120)]
         [int] $RoleActivationDurationMinutes,
 
         [ValidateNotNullOrEmpty()]
@@ -11271,10 +11281,6 @@ function Invoke-MemberPhase1 {
         TicketSystem             = $RoleActivationTicketSystem
         RenewExpiringRole        = [bool] $RenewExpiringRole
         ActivationTimeoutSeconds = [Math]::Min(120, $TimeoutSeconds)
-    }
-
-    if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {
-        $roleParameters.DurationMinutes = $RoleActivationDurationMinutes
     }
 
     $null = Initialize-GovernanceRole @roleParameters
@@ -11382,10 +11388,6 @@ function Invoke-MemberPhase1 {
         RenewExpiringRole           = $RenewExpiringRole
     }
 
-    if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {
-        $phase2Parameters.RoleActivationDurationMinutes = $RoleActivationDurationMinutes
-    }
-
     $phase2 = Invoke-MemberPhase2 @phase2Parameters
 
     if ($null -ne $phase2) {
@@ -11418,8 +11420,8 @@ function Invoke-MemberWorkflow {
     Die laufende AzureApiEngine-Instanz.
 
     .PARAMETER RoleActivationDurationMinutes
-    Optionale PIM-Aktivierungsdauer (1 bis 1440 Minuten).
-
+    Veralteter Kompatibilitätsparameter. Bei expliziter Übergabe wird ausschließlich 120 Minuten akzeptiert;
+    die PIM-Aktivierung verwendet immer den zentralen Atruvia-Standard von genau zwei Stunden.
     .PARAMETER RoleActivationJustification
     Begründungstext für PIM-Aktivierungen.
 
@@ -11451,7 +11453,7 @@ function Invoke-MemberWorkflow {
         [Parameter(Mandatory)]
         [object] $Engine,
 
-        [ValidateRange(1, 1440)]
+        [ValidateRange(120, 120)]
         [int] $RoleActivationDurationMinutes,
 
         [ValidateNotNullOrEmpty()]
@@ -11504,10 +11506,6 @@ function Invoke-MemberWorkflow {
             RoleActivationTicketSystem  = $RoleActivationTicketSystem
             RenewExpiringRole           = [bool] $RenewExpiringRole
             TimeoutSeconds              = $TimeoutSeconds
-        }
-
-        if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {
-            $phaseParameters.RoleActivationDurationMinutes = $RoleActivationDurationMinutes
         }
 
         $outcome = Use-GovernanceSession -Session $memberSession -ScriptBlock {
@@ -11592,8 +11590,8 @@ function Initialize-MasterPhase {
     Objekte mit Fqdn und aufgelöster TenantId aller angeforderten Member.
 
     .PARAMETER RoleActivationDurationMinutes
-    Optionale PIM-Aktivierungsdauer (1 bis 1440 Minuten).
-
+    Veralteter Kompatibilitätsparameter. Bei expliziter Übergabe wird ausschließlich 120 Minuten akzeptiert;
+    die PIM-Aktivierung verwendet immer den zentralen Atruvia-Standard von genau zwei Stunden.
     .PARAMETER RoleActivationJustification
     Begründungstext für eine PIM-Aktivierung in Master001.
 
@@ -11632,7 +11630,7 @@ function Initialize-MasterPhase {
         [Parameter(Mandatory)]
         [object[]] $Member,
 
-        [ValidateRange(1, 1440)]
+        [ValidateRange(120, 120)]
         [int] $RoleActivationDurationMinutes,
 
         [ValidateNotNullOrEmpty()]
@@ -11673,10 +11671,6 @@ function Initialize-MasterPhase {
         TicketSystem             = $RoleActivationTicketSystem
         RenewExpiringRole        = [bool] $RenewExpiringRole
         ActivationTimeoutSeconds = [Math]::Min(120, $TimeoutSeconds)
-    }
-
-    if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {
-        $roleParameters.DurationMinutes = $RoleActivationDurationMinutes
     }
 
     # Master001 anmelden, Rolle vorbereiten, Member-Pläne erstellen und bei Bedarf Einladungsempfang prüfen.
@@ -11748,8 +11742,8 @@ function Invoke-HandshakeBatch {
     Optionaler Pfad zu governanceRelationships.json für Phase 2 (Template-Ermittlung, Requests, Annahme und Beenden).
 
     .PARAMETER RoleActivationDurationMinutes
-    Optionale PIM-Aktivierungsdauer (1 bis 1440 Minuten); wird nur bei expliziter Angabe weitergegeben.
-
+    Veralteter Kompatibilitätsparameter. Bei expliziter Übergabe wird ausschließlich 120 Minuten akzeptiert;
+    die PIM-Aktivierung verwendet immer den zentralen Atruvia-Standard von genau zwei Stunden.
     .PARAMETER RoleActivationJustification
     Begründungstext für PIM-Rollenaktivierungen.
 
@@ -11788,7 +11782,7 @@ function Invoke-HandshakeBatch {
 
         [string] $ConfigurationPath = '',
 
-        [ValidateRange(1, 1440)]
+        [ValidateRange(120, 120)]
         [int] $RoleActivationDurationMinutes,
 
         [ValidateNotNullOrEmpty()]
@@ -11905,10 +11899,6 @@ function Invoke-HandshakeBatch {
         RoleActivationTicketSystem  = $RoleActivationTicketSystem
         RenewExpiringRole           = [bool] $RenewExpiringRole
         TimeoutSeconds              = $timeoutSeconds
-    }
-
-    if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {
-        $roleOptions.RoleActivationDurationMinutes = $RoleActivationDurationMinutes
     }
 
     # Engine starten, Master001-Phase, Template-Ermittlung und Member-Schleife ausführen und Engine im finally stoppen.

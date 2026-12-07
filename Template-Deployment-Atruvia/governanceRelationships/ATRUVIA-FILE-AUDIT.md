@@ -24,7 +24,8 @@ At the time of this audit:
 - 62 files form the extracted AzureApiEngine runtime; `AzureApiEngine.zip` is its 7.48 MB packaging duplicate.
 - The complete working folder is approximately 32.75 MB.
 - `GovernanceToolkit.Tests.ps1` and `Invoke-GovernanceHandshake.Tests.ps1` have been removed from the Atruvia
-  delivery. They are development-only Pester suites and remain available in earlier Git history.
+  delivery. They are development-only Pester suites and remain available in earlier Git history; they are now
+  maintained outside the delivery folder in `tests/governanceRelationships/` at the repository root.
 - No access token, refresh token, client secret or connection string is present in the audited text and configuration
   files.
 

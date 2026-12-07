@@ -102,6 +102,10 @@ $script:KnownRoleNames = @($script:PrimaryGovernanceRoleName, $script:FallbackGo
 $script:TerminationCreatedType = 'approvedByAdmin'
 $script:DefaultActivationJustification = 'Automatisierter Governance-Handshake (Invoke-GovernanceHandshake.ps1)'
 
+# Atruvia konfiguriert alle vom Toolkit verwendeten berechtigten PIM-Rollen mit exakt zwei Stunden Aktivierungsdauer.
+# Sämtliche Aktivierungs- und Erneuerungspfade verwenden ausschließlich diese fachliche Quelle.
+$script:GovernanceRoleActivationDurationMinutes = 120
+
 # Sicherheitsgrenzen für Token-Restlaufzeiten, PIM-Mindestalter und Erkennungsmuster für Graph-Fehlermeldungen.
 $script:MinimumRemainingMinutes = 15
 $script:PimMinimumActivationAgeMinutes = 5
