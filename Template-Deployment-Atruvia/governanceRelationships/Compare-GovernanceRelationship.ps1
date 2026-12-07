@@ -5,7 +5,7 @@
     Vergleicht rein lesend die verwalteten Policy Templates in Master001 mit aktiven Beziehungen und offenen Requests.
 
 .DESCRIPTION
-    Dieses Discovery-Skript (Menüpunkt [5] im Governance Relationship Toolkit) initialisiert die AzureApiEngine,
+    Dieses Discovery-Skript (sichtbare Option [4] im Governance Relationship Toolkit) initialisiert die AzureApiEngine,
     authentifiziert automatisch an Master001, liest die Konfigurationsdatei governanceRelationships.json sowie über
     Microsoft Graph v1.0 die Templates, aktiven Beziehungen und offenen Requests und berechnet den Soll-Ist-Abgleich
     (Current, Stale, Missing, PendingRequest, EmptyTemplate, Orphan, Empty und OtherGroup) je Member-Tenant. Es führt
@@ -19,6 +19,19 @@
 
 .PARAMETER ConfigurationPath
     Pfad zur Konfigurationsdatei governanceRelationships.json des Masters.
+
+.PARAMETER AssessmentContract
+    Aktiviert den finalen sichtbaren Vergleichsvertrag mit AssessmentState, orthogonalen Beziehungs-/Requestzuständen,
+    Batch-Caching und sicherer Assignment-Datenbewertung. Historische direkte Aufrufe ohne Schalter behalten ihr bisheriges
+    Reconciliation-Schema und ihre Rendering-Semantik.
+
+.PARAMETER PrefetchedRelationship
+    Interner, bereits im aktiven Master-Kontext gelesener Beziehungsbestand des sichtbaren Menühandlers. Dadurch wird die
+    Beziehungssammlung nicht für Eligibility und Klassifikation erneut gelesen. Direkte Aufrufe lassen den Wert leer.
+
+.PARAMETER PrefetchedMember
+    Interne, bereits aus der Konfiguration gelesene und auf kanonische Tenant-IDs aufgelöste Member-Metadaten des
+    sichtbaren Menühandlers. Direkte Aufrufe lassen den Wert leer.
 
 .PARAMETER EngineModulePath
     Pfad zum bereitgestellten Modulordner der AzureApiEngine (Standard: Unterordner AzureApiEngine neben dem Skript).
@@ -48,11 +61,13 @@
     Zeigt zusätzliche Diagnose-Detailzeilen gedämpft auf der Konsole an.
 
 .OUTPUTS
-    PSCustomObject je Member mit Member, MemberTenantId, Mode, Group, Prefix, TemplatesLoaded, Templates, Reconciliation und Error.
-    Vor der Pipeline-Ausgabe wird im direkten Aufruf eine aggregierte Member- und Klassifikationsübersicht angezeigt.
+    PSCustomObject je Member mit dem bestehenden legacy Vergleichsschema. Mit -AssessmentContract werden zusätzlich
+    AssessmentState, MaintenanceEligible, Counts, Assessments, Diagnostics, StartedAt, CompletedAt und Duration ausgegeben.
+    Vor der Pipeline-Ausgabe wird im direkten Aufruf die dem gewählten Vertrag entsprechende Übersicht angezeigt.
 
 .NOTES
-    Rein lesende Discovery-Operation in Master001; verwendet exakt Get-ReconciliationPlan und Write-ReconciliationReport.
+    Rein lesende Master001-Operation ohne Member-Anmeldung. Direkte Aufrufe verwenden die enge Vergleichsberechtigung;
+    ohne -AssessmentContract bleibt der historische direkte -Action-5-Vertrag erhalten.
 #>
 
 [CmdletBinding()]
@@ -65,6 +80,17 @@ param(
 
     [Parameter()]
     [string] $ConfigurationPath = '',
+
+    [Parameter()]
+    [switch] $AssessmentContract,
+
+    [Parameter()]
+    [AllowEmptyCollection()]
+    [object[]] $PrefetchedRelationship = @(),
+
+    [Parameter()]
+    [AllowEmptyCollection()]
+    [object[]] $PrefetchedMember = @(),
 
     [Parameter()]
     [ValidateNotNullOrEmpty()]
@@ -131,8 +157,16 @@ if (-not (Test-Path -LiteralPath $ConfigurationPath -PathType Leaf)) {
     throw "Die Konfigurationsdatei existiert nicht: $ConfigurationPath"
 }
 
-# Konfigurationszugehörigkeit vor dem Engine-Start prüfen; diese rein lesende Operation unterstützt auch große Membermengen.
-$targetMembers = @(Get-GovernedTenantList -GovernedTenantFqdn $GovernedTenantFqdn -ConfigurationPath $ConfigurationPath -GoverningTenantFqdn $GoverningTenantFqdn)
+# Historische Direktaufrufe behalten die bestehende Vorprüfung. Der Assessment-Vertrag liest und validiert Konfiguration,
+# Member-Metadaten und Auswahl einmalig innerhalb seines Batch-Helpers.
+$targetMembers = if ($AssessmentContract) {
+    @($GovernedTenantFqdn | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() })
+}
+else {
+    @(Get-GovernedTenantList -GovernedTenantFqdn $GovernedTenantFqdn -ConfigurationPath $ConfigurationPath -GoverningTenantFqdn $GoverningTenantFqdn)
+}
+$prefetchedRelationshipWasSupplied = $PSBoundParameters.ContainsKey('PrefetchedRelationship')
+$prefetchedMemberWasSupplied = $PSBoundParameters.ContainsKey('PrefetchedMember')
 
 $operationParameters = @{
     GoverningTenantFqdn         = $GoverningTenantFqdn
@@ -143,12 +177,28 @@ $operationParameters = @{
     RoleActivationTicketSystem  = $RoleActivationTicketSystem
     RenewExpiringRole           = [bool] $RenewExpiringRole
     TimeoutMinutes              = $TimeoutMinutes
+    AccessCapability            = 'ComparisonRead'
     Operation                   = {
         param($masterSession)
 
-        @(
-            Invoke-GovernanceRelationshipComparison -MasterSession $masterSession -GoverningTenantFqdn $GoverningTenantFqdn -ConfigurationPath $ConfigurationPath -GovernedTenantFqdn $targetMembers -SkipMemberLimit
-        )
+        $comparisonParameters = @{
+            MasterSession       = $masterSession
+            GoverningTenantFqdn = $GoverningTenantFqdn
+            ConfigurationPath   = $ConfigurationPath
+            GovernedTenantFqdn  = $targetMembers
+            SkipMemberLimit     = $true
+            AssessmentContract  = [bool] $AssessmentContract
+        }
+
+        if ($prefetchedRelationshipWasSupplied) {
+            $comparisonParameters.PrefetchedRelationship = $PrefetchedRelationship
+        }
+
+        if ($prefetchedMemberWasSupplied) {
+            $comparisonParameters.PrefetchedMember = $PrefetchedMember
+        }
+
+        @(Invoke-GovernanceRelationshipComparison @comparisonParameters)
     }
 }
 
@@ -160,7 +210,12 @@ $comparisonResults = @(Invoke-MasterGovernanceOperation @operationParameters)
 
 # Im interaktiven Toolkit fasst der Launcher mehrere Member zusammen; Direktaufrufe erhalten dieselbe Übersicht hier.
 if ($null -eq (Get-GovernanceToolkitSessionContext -GoverningTenantFqdn $GoverningTenantFqdn)) {
-    Write-GovernanceComparisonSummary -Result $comparisonResults
+    if ($AssessmentContract) {
+        Write-GovernanceMaintenanceAssessmentSummary -Result $comparisonResults
+    }
+    else {
+        Write-GovernanceComparisonSummary -Result $comparisonResults
+    }
 }
 
 $comparisonResults

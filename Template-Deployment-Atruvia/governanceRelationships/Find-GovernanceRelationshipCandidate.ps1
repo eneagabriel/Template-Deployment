@@ -5,7 +5,8 @@
     Ermittelt in Master001 rein lesend alle verwaisten (Orphan) und leeren (Empty) Governance-Beziehungen.
 
 .DESCRIPTION
-    Dieses Discovery-Skript (Menüpunkt [8] im Governance Relationship Toolkit) initialisiert die AzureApiEngine,
+    Dieses Discovery-Skript (historische Direktaktion 8 im Governance Relationship Toolkit; nicht die sichtbare
+    Option [6]) initialisiert die AzureApiEngine,
     authentifiziert automatisch an Master001, liest Policy Templates und aktive Beziehungen für einen oder alle
     konfigurierten Member-Tenants und identifiziert über Get-ReconciliationPlan und Get-TerminationCandidate sämtliche
     Beziehungen vom Typ Orphan (kein zugehöriges Template in Master001) und Empty (verwaltetes Template ohne Rollen und

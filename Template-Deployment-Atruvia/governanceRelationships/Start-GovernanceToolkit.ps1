@@ -30,7 +30,8 @@
     -GovernedTenantFqdn verwendet werden.
 
 .PARAMETER RelationshipId
-    Optionale Beziehungs-ID(s) für Menüpunkt [9].
+    Optionale Beziehungs-ID(s) für die historische Direktaktion 9 sowie als rein eingrenzender Filter der sichtbaren
+    Option [6]; eine angegebene ID macht nie eine nicht qualifizierte Beziehung beendbar.
 
 .PARAMETER RelationshipStatus
     Optionaler Statusfilter für die historischen direkten -Action-Werte 3 und 4: Active, Terminated oder All.
@@ -69,8 +70,9 @@
     System.Object. Gibt die unveränderten Fachobjekte der jeweils ausgeführten Operation zurück.
 
 .NOTES
-    Das sichtbare Menü enthält [1] bis [7]; nur [1] und [2] sind verfügbar. Geplante Einträge 3 bis 7 führen keine
-    Fachoperation aus. Direkte -Action-Werte 3 bis 11 bleiben unverändert für Übergangskompatibilität erreichbar.
+    Das sichtbare Menü enthält [1] bis [7]; [1] bis [6] sind verfügbar, der geplante Eintrag [7] führt keine
+    Fachoperation aus. Direkte -Action-Werte 3 bis 11 bleiben unverändert für Übergangskompatibilität erreichbar und
+    entsprechen nicht den sichtbaren Menünummern (etwa -Action 6 Request-Erstellung, sichtbare Option [6] Bereinigung).
 #>
 
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
@@ -208,7 +210,8 @@ function Get-GovernanceFailedMemberResult {
     verwendet. Toolkit-Operationen liefern unterschiedliche Geschäftsobjekte: Templates, Beziehungen und
     Beendigungskandidaten besitzen nicht zwingend eine Status-Eigenschaft, während End-to-End-, Request-,
     Beendigungs- und Onboarding-Abläufe Member-Ergebnisse mit Member oder MemberTenantFqdn sowie Status zurückgeben.
-    Die Funktion prüft deshalb beide möglichen Memberfelder und Status ausdrücklich, bevor Failed gelesen wird.
+    Der neue Vergleichsvertrag verwendet zusätzlich AssessmentState. Die Funktion prüft deshalb beide möglichen
+    Memberfelder sowie Status oder AssessmentState ausdrücklich, bevor Failed gelesen wird.
     Operationserläuterungen und ErrorRecords bleiben getrennt im Diagnosespeicher; die Funktion verändert weder
     Ausgabeobjekte noch Tenant-Zustand und ruft Microsoft Graph nicht auf.
 
@@ -216,12 +219,12 @@ function Get-GovernanceFailedMemberResult {
     Beliebige, eventuell null oder leere Ausgabe eines fokussierten Operator-Skripts.
 
     .OUTPUTS
-    System.Object. Nur Eingabeobjekte mit Member und Status = Failed; rohe Geschäftsobjekte werden nicht verändert
-    oder mit künstlichen Status-Eigenschaften ergänzt.
+    System.Object. Nur Eingabeobjekte mit Member und Status = Failed beziehungsweise AssessmentState = Failed; rohe
+    Geschäftsobjekte werden nicht verändert oder mit künstlichen Status-Eigenschaften ergänzt.
 
     .NOTES
-    Member oder MemberTenantFqdn und Status bilden den bestehenden gemeinsamen Marker der strukturierten
-    Member-Ergebnisschemata.
+    Member oder MemberTenantFqdn und Status beziehungsweise AssessmentState bilden die gemeinsamen Marker der
+    strukturierten Member-Ergebnisschemata.
     #>
     param(
         [AllowNull()]
@@ -241,12 +244,20 @@ function Get-GovernanceFailedMemberResult {
         }
 
         $statusProperty = $outputItem.PSObject.Properties['Status']
+        $assessmentStateProperty = $outputItem.PSObject.Properties['AssessmentState']
 
-        if ($null -eq $memberProperty -or $null -eq $statusProperty) {
+        if (
+            $null -eq $memberProperty -or
+            ($null -eq $statusProperty -and $null -eq $assessmentStateProperty)
+        ) {
             continue
         }
 
-        if ([string] $statusProperty.Value -eq 'Failed') {
+        $failedByStatus = $null -ne $statusProperty -and [string] $statusProperty.Value -eq 'Failed'
+        $failedByAssessment = $null -ne $assessmentStateProperty -and
+            [string] $assessmentStateProperty.Value -eq 'Failed'
+
+        if ($failedByStatus -or $failedByAssessment) {
             $outputItem
         }
     }
@@ -1304,6 +1315,9 @@ function Invoke-GovernanceToolkitSelection {
         '9' {
             $cleanRelIds = @($TargetRelationshipId | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() })
 
+            # Historische Direktaktion 9 behält ihren Kandidatenpfad; die sichtbare Option [6] nutzt einen eigenen Handler.
+            $callParams['LegacyCandidateTermination'] = $true
+
             if ($cleanRelIds.Count -gt 0) {
                 $callParams['RelationshipId'] = $cleanRelIds
             }
@@ -1632,6 +1646,862 @@ function Invoke-GovernanceRelationshipInventoryMenuOperation {
     }
 }
 
+function Invoke-GovernanceComparisonMenuOperation {
+    <#
+    .SYNOPSIS
+    Führt sichtbare Menüoption [4] als gebündelten read-only Wartungsvergleich für onboardete Member aus.
+
+    .DESCRIPTION
+    Diese finale Handlerfunktion fragt zuerst den Vergleichsumfang, löst Konfigurations-Member einmal auf und liest bei
+    Einzel-Member-Auswahl die Master-Beziehungsmenge einmal als Eligibility-Index. Der fokussierte
+    Compare-GovernanceRelationship.ps1-Aufruf erhält die vorab gelesenen Beziehungen und Member-Metadaten, sodass
+    Eligibility und Klassifikation denselben Datenstand verwenden. Konfigurierter Anzeigename, FQDN und Tenant-ID
+    bleiben getrennt; die Abschlusszeile verwendet den Anzeigenamen nur, wenn er wirklich vom FQDN abweicht.
+    Optionsweise werden alle konfigurierten Member bewertet, damit InitialOnboardingRequired und PendingOnboarding
+    separat erscheinen. Kein Member wird angemeldet, kein Governance-Objekt verändert und keine Graph-Schreibanforderung
+    gesendet.
+
+    .PARAMETER Selection
+    Sichtbare Menüauswahl; nur 4 ist zulässig.
+
+    .PARAMETER MasterFqdn
+    Bereits authentifizierter Master001-FQDN.
+
+    .PARAMETER MemberFqdn
+    Optional vorgegebene Member-FQDNs für kompatible interne Aufrufe.
+
+    .PARAMETER ConfigPath
+    Bereits normalisierter Konfigurationspfad.
+
+    .PARAMETER TemplatePrefix
+    Nicht verwendete gemeinsame Handleroption.
+
+    .PARAMETER TargetRelationshipId
+    Nicht verwendete gemeinsame Handleroption.
+
+    .PARAMETER RelationshipStatus
+    Nicht verwendete gemeinsame Handleroption.
+
+    .PARAMETER CommonOptions
+    Gemeinsame Engine-, PIM-, Timeout-, Log- und Diagnoseparameter.
+
+    .PARAMETER HostUi
+    Optionale Host-UI-Instanz für Offline-Pester-Tests.
+
+    .OUTPUTS
+    PSCustomObject mit Completion-Metadaten, Overview und erweiterten Vergleichsergebnissen.
+
+    .NOTES
+    Historische direkte -Action 5 bleibt auf Invoke-GovernanceToolkitSelection und verwendet den legacy Vertrag.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [string] $Selection,
+
+        [string] $MasterFqdn = '',
+
+        [string[]] $MemberFqdn = @(),
+
+        [string] $ConfigPath = '',
+
+        [string] $TemplatePrefix = '',
+
+        [string[]] $TargetRelationshipId = @(),
+
+        [ValidateSet('', 'Active', 'Terminated', 'All')]
+        [string] $RelationshipStatus = '',
+
+        [Parameter(Mandatory)]
+        [hashtable] $CommonOptions,
+
+        [AllowNull()]
+        [object] $HostUi = $null
+    )
+
+    if ($Selection.Trim() -ne '4') {
+        throw "Der Vergleichshandler verarbeitet nur die sichtbare Menüoption [4], nicht '$Selection'."
+    }
+
+    $sessionContext = Get-GovernanceToolkitSessionContext -GoverningTenantFqdn $MasterFqdn
+
+    if ($null -eq $sessionContext) {
+        throw "Die sichtbare Menüoperation [4] benötigt den bereits authentifizierten Master-Kontext für '$MasterFqdn'."
+    }
+
+    $resolvedConfiguration = if (-not [string]::IsNullOrWhiteSpace($ConfigPath)) {
+        $ConfigPath
+    }
+    else {
+        [string] $sessionContext.ConfigurationPath
+    }
+    $configuredMembers = @(
+        Get-SafeArray -InputObject $sessionContext -Name 'ConfiguredMemberMetadata'
+    )
+
+    if ($configuredMembers.Count -eq 0) {
+        $memberMetadataParameters = @{
+            ConfigurationPath   = $resolvedConfiguration
+            GoverningTenantFqdn = $MasterFqdn
+        }
+        $configuredMembers = @(Get-GovernanceConfiguredMemberMetadata @memberMetadataParameters)
+    }
+
+    $configuredMembers = @(
+        foreach ($configuredMemberGroup in $configuredMembers) {
+            foreach ($configuredMemberEntry in @($configuredMemberGroup)) {
+                if ($null -ne $configuredMemberEntry) {
+                    $configuredMemberEntry
+                }
+            }
+        }
+    )
+    $resolvedMembers = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($configuredMemberEntry in $configuredMembers) {
+        $configuredMemberValues = @($configuredMemberEntry)
+        $memberSource = if ($configuredMemberValues.Count -eq 1) {
+            $configuredMemberValues[0]
+        }
+        else {
+            $null
+        }
+        $memberFqdnValues = @(Get-SafeProperty -InputObject $memberSource -Name 'MemberTenantFqdn')
+        $memberTenantIdValues = @(Get-SafeProperty -InputObject $memberSource -Name 'TenantId')
+        [string[]] $memberFqdnCandidates = @($memberFqdnValues)
+        [string[]] $memberTenantIdCandidates = @($memberTenantIdValues)
+        [string] $memberFqdn = if ($memberFqdnCandidates.Count -eq 1) { $memberFqdnCandidates[0] } else { '' }
+        [string] $memberTenantId = if ($memberTenantIdCandidates.Count -eq 1) { $memberTenantIdCandidates[0] } else { '' }
+
+        $memberCopy = if ($null -ne $memberSource) {
+            $memberSource.PSObject.Copy()
+        }
+        else {
+            [pscustomobject]@{
+                MemberName       = ''
+                MemberTenantFqdn = ''
+                TenantId         = ''
+                Group            = ''
+                Prefix           = ''
+            }
+        }
+        $resolutionError = ''
+
+        try {
+            if ($null -eq $memberSource) {
+                throw 'Die konfigurierte Member-Metadate ist nicht eindeutig.'
+            }
+
+            if ($memberTenantId -notmatch $script:GuidPattern) {
+                $memberTenantId = [string] (Resolve-GovernanceTenantId -Tenant $memberFqdn)
+            }
+
+            $preflightParameters = @{
+                MemberFqdn     = $memberFqdn
+                MemberTenantId = $memberTenantId
+                MasterTenantId = $sessionContext.MasterSession.TenantId
+            }
+            $resolutionError = [string] (Get-MemberPreflightError @preflightParameters)
+        }
+        catch {
+            $diagnosticMemberFqdn = if ([string]::IsNullOrWhiteSpace($memberFqdn)) {
+                'Unbekannter Member'
+            }
+            else {
+                [string]::Join(', ', @($memberFqdn | ForEach-Object { [string] $_ }))
+            }
+            Register-GovernanceOperationError -ErrorRecord $_ -Tenant $diagnosticMemberFqdn
+            $resolutionError = "Die Tenant-ID konnte nicht bestätigt werden: $(
+                Protect-SensitiveText -Value $_.Exception.Message
+            )"
+            $memberTenantId = ''
+        }
+
+        $memberCopy.TenantId = $memberTenantId
+        $memberCopy.MemberTenantFqdn = $memberFqdn
+        [string[]] $memberNameCandidates = @(Get-SafeProperty -InputObject $memberSource -Name 'MemberName')
+        [string[]] $memberGroupCandidates = @(Get-SafeProperty -InputObject $memberSource -Name 'Group')
+        [string[]] $memberPrefixCandidates = @(Get-SafeProperty -InputObject $memberSource -Name 'Prefix')
+        [string] $normalizedMemberName = if ($memberNameCandidates.Count -eq 1) { $memberNameCandidates[0] } else { '' }
+        [string] $normalizedMemberGroup = if ($memberGroupCandidates.Count -eq 1) { $memberGroupCandidates[0] } else { '' }
+        [string] $normalizedMemberPrefix = if ($memberPrefixCandidates.Count -eq 1) { $memberPrefixCandidates[0] } else { '' }
+        $memberCopy.MemberName = $normalizedMemberName
+        $memberCopy.Group = $normalizedMemberGroup
+        $memberCopy.Prefix = $normalizedMemberPrefix
+        $memberCopy | Add-Member -MemberType NoteProperty -Name 'ResolutionError' -Value (
+            $resolutionError
+        ) -Force
+        $resolvedMembers.Add($memberCopy)
+    }
+
+    $relationshipInventory = $null
+
+    while ($true) {
+        $scope = Read-GovernanceComparisonScope -HostUi $HostUi
+
+        if ($null -eq $scope) {
+            return [pscustomobject]@{
+                Quit      = $false
+                Handled   = $true
+                Completed = $false
+                Planned   = $false
+                Output    = @()
+            }
+        }
+
+        if ($null -eq $relationshipInventory) {
+            $relationshipInventory = @(
+                Use-GovernanceSession -Session $sessionContext.MasterSession -ScriptBlock {
+                    Get-AllGovernanceRelationship -GoverningTenantId $sessionContext.MasterSession.TenantId
+                }
+            )
+        }
+
+        $activeRelationshipTenantIds = [System.Collections.Generic.HashSet[string]]::new(
+            [System.StringComparer]::OrdinalIgnoreCase
+        )
+
+        foreach ($relationshipEntry in @($relationshipInventory)) {
+            $relationshipValue = @($relationshipEntry) | Select-Object -First 1
+            $relationshipStatusValues = @(
+                Get-SafeProperty -InputObject $relationshipValue -Name 'status'
+            )
+            $governedTenantIdValues = @(
+                Get-SafeProperty -InputObject $relationshipValue -Name 'governedTenantId'
+            )
+
+            if (
+                $relationshipStatusValues.Count -eq 1 -and
+                $governedTenantIdValues.Count -eq 1 -and
+                [string]::Equals(
+                    [string] $relationshipStatusValues[0],
+                    'active',
+                    [System.StringComparison]::OrdinalIgnoreCase
+                )
+            ) {
+                $null = $activeRelationshipTenantIds.Add([string] $governedTenantIdValues[0])
+            }
+        }
+
+        $selectedMembers = $null
+        $selectedMember = $null
+
+        if ($scope -eq 'OneMaintenanceMember') {
+            $eligibleMembers = @(
+                foreach ($member in $resolvedMembers) {
+                    $memberTenantId = [string] $member.TenantId
+
+                    if (
+                        [string]::IsNullOrWhiteSpace([string] $member.ResolutionError) -and
+                        $activeRelationshipTenantIds.Contains($memberTenantId)
+                    ) {
+                        $member
+                    }
+                }
+            )
+
+            if ($eligibleMembers.Count -eq 0) {
+                Write-Log -Level WARN -Message 'Es sind keine onboardeten Member für die Beziehungspflege verfügbar.'
+                Write-Log -Message 'Option [1] Invoke-GovernanceTenantOnboarding für die konfigurierten Member verwenden.'
+                return [pscustomobject]@{
+                    Quit      = $false
+                    Handled   = $true
+                    Completed = $false
+                    Planned   = $false
+                    Output    = @()
+                }
+            }
+
+            $memberSelectionParameters = @{
+                ConfiguredMember = $eligibleMembers
+                Heading          = 'ONBOARDETEN MEMBER AUSWÄHLEN'
+                EmptyMessage     = 'Es sind keine onboardeten Member für die Beziehungspflege verfügbar.'
+                HostUi           = $HostUi
+            }
+            $selectedMember = Read-GovernanceConfiguredMemberSelection @memberSelectionParameters
+
+            if ($null -eq $selectedMember) {
+                continue
+            }
+
+            $selectedMembers = @($selectedMember)
+        }
+        else {
+            $selectedMembers = @($resolvedMembers)
+        }
+
+        $callParams = @{}
+
+        foreach ($key in $CommonOptions.Keys) {
+            $callParams[$key] = $CommonOptions[$key]
+        }
+
+        $callParams.GoverningTenantFqdn = $MasterFqdn
+        $callParams.ConfigurationPath = $resolvedConfiguration
+        $callParams.AssessmentContract = $true
+        $callParams.PrefetchedRelationship = $relationshipInventory
+        $callParams.PrefetchedMember = $selectedMembers
+
+        if ($null -ne $selectedMember) {
+            $callParams.GovernedTenantFqdn = [string] $selectedMember.MemberTenantFqdn
+        }
+
+        $scriptParameters = @{
+            ScriptName = 'Compare-GovernanceRelationship.ps1'
+            Parameters = $callParams
+        }
+        $output = @(Invoke-GovernanceToolkitScript @scriptParameters)
+        Write-GovernanceMaintenanceAssessmentSummary -Result $output
+        $overview = Get-GovernanceMaintenanceOverview -Result $output
+        $scopeText = if ($null -ne $selectedMember) {
+            $resolvedMemberName = [string] (
+                Get-SafeProperty -InputObject $selectedMember -Name 'MemberName'
+            )
+            $resolvedMemberFqdn = [string] $selectedMember.MemberTenantFqdn
+
+            if ($output.Count -gt 0) {
+                $outputMemberName = [string] (
+                    Get-SafeProperty -InputObject $output[0] -Name 'MemberName'
+                )
+
+                if (-not [string]::IsNullOrWhiteSpace($outputMemberName)) {
+                    $resolvedMemberName = $outputMemberName
+                }
+
+                $outputMemberFqdn = [string] (
+                    Get-SafeProperty -InputObject $output[0] -Name 'MemberTenantFqdn'
+                )
+
+                if (-not [string]::IsNullOrWhiteSpace($outputMemberFqdn)) {
+                    $resolvedMemberFqdn = $outputMemberFqdn
+                }
+            }
+
+            if (
+                -not [string]::IsNullOrWhiteSpace($resolvedMemberName) -and
+                -not [string]::Equals(
+                    $resolvedMemberName,
+                    $resolvedMemberFqdn,
+                    [System.StringComparison]::OrdinalIgnoreCase
+                )
+            ) {
+                $resolvedMemberName
+            }
+            else {
+                $resolvedMemberFqdn
+            }
+        }
+        else {
+            'Alle konfigurierten Member'
+        }
+
+        return [pscustomobject]@{
+            Quit                       = $false
+            Handled                    = $true
+            Completed                  = $true
+            Planned                    = $false
+            Output                     = $output
+            CompletionScope            = $scopeText
+            ProcessedMembers           = [int] $overview.ProcessedMembers
+            ActionableMembers          = [int] $overview.ActionableMembers
+            OnboardingRequiredMembers  = [int] $overview.OnboardingRequiredMembers
+            PendingOnboardingMembers   = [int] $overview.PendingOnboardingMembers
+            FailedMembers              = [int] $overview.FailedMembers
+        }
+    }
+}
+
+function Invoke-GovernanceUpdateMenuOperation {
+    <#
+    .SYNOPSIS
+    Führt sichtbare Menüoption [5] als option-[4]-basierten, gebündelten Maintenance-Update-Workflow aus.
+
+    .DESCRIPTION
+    Diese Handlerfunktion wählt all oder genau einen bereits onboardeten Member, liest den Master-Beziehungsbestand
+    einmal für Eligibility und reicht ihn als Prefetch an Update-GovernanceRelationship.ps1 weiter. Das fokussierte
+    Skript erzeugt daraus den frischen normalisierten Plan, bestätigt ihn, schreibt nur planfreigegebene Requests,
+    nimmt nur deren IDs im Member an und verifiziert gebündelt. Onboarding, Cleanup, Termination und Konfigurationsänderung
+    werden nicht aufgerufen. Historische direkte Actions 5, 6 und 7 bleiben an Invoke-GovernanceToolkitSelection gebunden.
+
+    .PARAMETER Selection
+    Sichtbare Menüauswahl; nur 5 ist zulässig.
+
+    .PARAMETER MasterFqdn
+    Authentifizierter Master-FQDN.
+
+    .PARAMETER MemberFqdn
+    Optionaler, kompatibler Member-Filter; die interaktive Auswahl hat Vorrang.
+
+    .PARAMETER ConfigPath
+    Bereits normalisierter Konfigurationspfad.
+
+    .PARAMETER TemplatePrefix
+    Nicht verwendeter gemeinsamer Dispatcher-Parameter.
+
+    .PARAMETER TargetRelationshipId
+    Nicht verwendeter gemeinsamer Dispatcher-Parameter.
+
+    .PARAMETER RelationshipStatus
+    Nicht verwendeter gemeinsamer Dispatcher-Parameter.
+
+    .PARAMETER CommonOptions
+    Gemeinsame Engine-, PIM-, Timeout-, Log- und Diagnoseparameter.
+
+    .PARAMETER HostUi
+    Optionale Host-UI für Offline-Pester-Tests.
+
+    .OUTPUTS
+    PSCustomObject mit Completed, Output, CompletionScope und additiven Update-Zählern.
+
+    .NOTES
+    Die Beziehungssammlung wird einmal gelesen; der fokussierte Assessment-Kernel erhält sie als Prefetch und liest sie
+    nicht erneut. Raw Graph-Objekte werden nur im strukturierten Ergebnis gehalten, nicht auf die Menü-Pipeline geleitet.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [string] $Selection,
+
+        [string] $MasterFqdn = '',
+
+        [string[]] $MemberFqdn = @(),
+
+        [string] $ConfigPath = '',
+
+        [string] $TemplatePrefix = '',
+
+        [string[]] $TargetRelationshipId = @(),
+
+        [ValidateSet('', 'Active', 'Terminated', 'All')]
+        [string] $RelationshipStatus = '',
+
+        [Parameter(Mandatory)]
+        [hashtable] $CommonOptions,
+
+        [AllowNull()]
+        [object] $HostUi = $null
+    )
+
+    if ($Selection.Trim() -ne '5') {
+        throw "Der Update-Handler verarbeitet nur sichtbare Menüoption [5], nicht '$Selection'."
+    }
+
+    $sessionContext = Get-GovernanceToolkitSessionContext -GoverningTenantFqdn $MasterFqdn
+
+    if ($null -eq $sessionContext) {
+        throw "Die sichtbare Menüoperation [5] benötigt den bereits authentifizierten Master-Kontext für '$MasterFqdn'."
+    }
+
+    $configuredMembers = @(
+        Get-SafeArray -InputObject $sessionContext -Name 'ConfiguredMemberMetadata'
+    )
+
+    if ($configuredMembers.Count -eq 0) {
+        $memberParameters = @{
+            ConfigurationPath   = $ConfigPath
+            GoverningTenantFqdn = $MasterFqdn
+        }
+        $configuredMembers = @(Get-GovernanceConfiguredMemberMetadata @memberParameters)
+    }
+
+    $resolvedConfiguredMembers = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($configuredMember in $configuredMembers) {
+        $memberCopy = $configuredMember.PSObject.Copy()
+        $memberTenantId = [string] (
+            Get-SafeProperty -InputObject $configuredMember -Name 'TenantId'
+        )
+
+        if ($memberTenantId -notmatch $script:GuidPattern) {
+            try {
+                $resolveParameters = @{
+                    Tenant = [string] $configuredMember.MemberTenantFqdn
+                }
+                $memberTenantId = [string] (Resolve-GovernanceTenantId @resolveParameters)
+            }
+            catch {
+                $registerParameters = @{
+                    ErrorRecord = $_
+                    Tenant      = [string] $configuredMember.MemberTenantFqdn
+                }
+                Register-GovernanceOperationError @registerParameters
+                $memberTenantId = ''
+            }
+        }
+
+        $memberCopy.TenantId = $memberTenantId
+        $memberIdParameters = @{
+            MemberType = 'NoteProperty'
+            Name       = 'MemberTenantId'
+            Value      = $memberTenantId
+            Force      = $true
+        }
+        $memberCopy | Add-Member @memberIdParameters
+        $resolvedConfiguredMembers.Add($memberCopy)
+    }
+
+    $relationshipInventory = $null
+
+    while ($true) {
+        $scope = Read-GovernanceUpdateScope -HostUi $HostUi
+
+        if ($null -eq $scope) {
+            return [pscustomobject]@{
+                Quit      = $false
+                Handled   = $true
+                Completed = $false
+                Planned   = $false
+                Output    = @()
+            }
+        }
+
+        if ($null -eq $relationshipInventory) {
+            $relationshipInventory = @(
+                Use-GovernanceSession -Session $sessionContext.MasterSession -ScriptBlock {
+                    Get-AllGovernanceRelationship -GoverningTenantId $sessionContext.MasterSession.TenantId
+                }
+            )
+        }
+
+        $activeTenantIds = [System.Collections.Generic.HashSet[string]]::new(
+            [System.StringComparer]::OrdinalIgnoreCase
+        )
+
+        foreach ($relationship in @($relationshipInventory)) {
+            if (
+                [string]::Equals(
+                    [string] (Get-SafeProperty -InputObject $relationship -Name 'status'),
+                    'active',
+                    [System.StringComparison]::OrdinalIgnoreCase
+                )
+            ) {
+                $tenantId = [string] (
+                    Get-SafeProperty -InputObject $relationship -Name 'governedTenantId'
+                )
+
+                if (-not [string]::IsNullOrWhiteSpace($tenantId)) {
+                    $null = $activeTenantIds.Add($tenantId)
+                }
+            }
+        }
+
+        $selectedMember = $null
+
+        if ($scope -eq 'OneMaintenanceMember') {
+            $eligibleMembers = @(
+                $resolvedConfiguredMembers |
+                    Where-Object {
+                        $tenantId = [string] (
+                            Get-SafeProperty -InputObject $_ -Name 'TenantId'
+                        )
+                        -not [string]::IsNullOrWhiteSpace($tenantId) -and
+                        $activeTenantIds.Contains($tenantId)
+                    }
+            )
+
+            if ($eligibleMembers.Count -eq 0) {
+                Write-Log -Level WARN -Message 'Es sind keine onboardeten Member für die Beziehungspflege verfügbar.'
+                Write-Log -Message 'Option [1] Invoke-GovernanceTenantOnboarding für die konfigurierten Member verwenden.'
+                return [pscustomobject]@{
+                    Quit      = $false
+                    Handled   = $true
+                    Completed = $false
+                    Planned   = $false
+                    Output    = @()
+                }
+            }
+
+            $selectionParameters = @{
+                ConfiguredMember = $eligibleMembers
+                Heading          = 'ONBOARDETEN MEMBER AUSWÄHLEN'
+                EmptyMessage     = 'Es sind keine onboardeten Member für die Beziehungspflege verfügbar.'
+                HostUi           = $HostUi
+            }
+            $selectedMember = Read-GovernanceConfiguredMemberSelection @selectionParameters
+
+            if ($null -eq $selectedMember) {
+                continue
+            }
+        }
+
+        $callParams = @{}
+
+        foreach ($key in $CommonOptions.Keys) {
+            $callParams[$key] = $CommonOptions[$key]
+        }
+
+        $callParams.GoverningTenantFqdn = $MasterFqdn
+        $callParams.ConfigurationPath = $ConfigPath
+        $callParams.PrefetchedRelationship = $relationshipInventory
+
+        if ($null -ne $selectedMember) {
+            $callParams.GovernedTenantFqdn = [string] $selectedMember.MemberTenantFqdn
+        }
+
+        $scriptParameters = @{
+            ScriptName         = 'Update-GovernanceRelationship.ps1'
+            Parameters         = $callParams
+            SupportsStateChange = $true
+        }
+        $output = @(Invoke-GovernanceToolkitScript @scriptParameters)
+        Write-GovernanceMaintenanceUpdateSummary -Result $output
+        $overview = Get-GovernanceMaintenanceUpdateOverview -Result $output
+        $scopeText = if ($null -ne $selectedMember) {
+            $name = [string] $selectedMember.MemberName
+
+            if ([string]::IsNullOrWhiteSpace($name)) {
+                [string] $selectedMember.MemberTenantFqdn
+            }
+            else {
+                $name
+            }
+        }
+        else {
+            'Alle betroffenen Member'
+        }
+
+        return [pscustomobject]@{
+            Quit                    = $false
+            Handled                 = $true
+            Completed               = $true
+            Planned                 = $false
+            Output                  = $output
+            CompletionScope         = $scopeText
+            ProcessedMembers        = [int] $overview.ProcessedMembers
+            UpdatedMembers          = [int] $overview.UpdatedMembers
+            CurrentMembers          = [int] (
+                Get-SafeProperty -InputObject $overview -Name 'CurrentMembers' -Default 0
+            )
+            PartiallyUpdatedMembers = [int] $overview.PartiallyUpdatedMembers
+            PendingApprovalMembers  = [int] $overview.PendingApprovalMembers
+            SkippedMembers          = [int] (
+                Get-SafeProperty -InputObject $overview -Name 'SkippedMembers' -Default 0
+            )
+            BlockedMembers          = [int] (
+                Get-SafeProperty -InputObject $overview -Name 'BlockedMembers' -Default 0
+            )
+            BlockedItems            = [int] (
+                Get-SafeProperty -InputObject $overview -Name 'BlockedItems' -Default 0
+            )
+            ExcludedItems           = [int] (
+                Get-SafeProperty -InputObject $overview -Name 'ExcludedItems' -Default 0
+            )
+            FailedMembers           = [int] $overview.FailedMembers
+            RequestsStillPending    = [int] $overview.RequestsStillPending
+        }
+    }
+}
+
+function Invoke-GovernanceCleanupMenuOperation {
+    <#
+    .SYNOPSIS
+    Führt sichtbare Menüoption [6] als option-[4]-basierte Bereinigung mit Plan- und Einzelbestätigung aus.
+
+    .DESCRIPTION
+    Diese Handlerfunktion zeigt BEREINIGUNGSUMFANG. Bei [1] übergibt sie alle konfigurierten Member an
+    Remove-GovernanceRelationshipCandidate.ps1; das fokussierte Skript erzeugt genau ein frisches Option-[4]-Assessment,
+    den Bereinigungsplan, die Planfreigabe [F]/[A] und die getippten Einzelbestätigungen. Bei [2] erzeugt der Handler
+    das Assessment einmal im bestehenden Master-Kontext, listet ausschließlich konfigurierte Member mit Kandidat,
+    blockiertem Element oder bereinigungsrelevantem Ausschluss und übergibt das Assessment als Prefetch, sodass es nicht
+    erneut gelesen wird. Freie FQDN-Eingaben gibt es nicht. Historische direkte Actions 6, 8 und 9 bleiben an
+    Invoke-GovernanceToolkitSelection gebunden; die Request-Erstellung der historischen Action 6 wird nie aufgerufen.
+
+    .PARAMETER Selection
+    Sichtbare Menüauswahl; nur 6 ist zulässig.
+
+    .PARAMETER MasterFqdn
+    Authentifizierter Master-FQDN.
+
+    .PARAMETER MemberFqdn
+    Nicht verwendeter gemeinsamer Dispatcher-Parameter; die Member-Auswahl erfolgt ausschließlich interaktiv.
+
+    .PARAMETER ConfigPath
+    Bereits normalisierter Konfigurationspfad.
+
+    .PARAMETER TemplatePrefix
+    Nicht verwendeter gemeinsamer Dispatcher-Parameter.
+
+    .PARAMETER TargetRelationshipId
+    Optionale, nur eingrenzende Beziehungs-IDs aus -RelationshipId des Toolkits.
+
+    .PARAMETER RelationshipStatus
+    Nicht verwendeter gemeinsamer Dispatcher-Parameter.
+
+    .PARAMETER CommonOptions
+    Gemeinsame Engine-, PIM-, Timeout-, Log- und Diagnoseparameter.
+
+    .PARAMETER HostUi
+    Optionale Host-UI für Offline-Pester-Tests.
+
+    .OUTPUTS
+    PSCustomObject mit Completed, Output, CompletionScope und den Zählern des Abschlussblocks der Option [6].
+
+    .NOTES
+    Neu gelernte Rollen-IDs aus dem Assessment werden ergänzend in den Toolkit-Kontext übernommen, damit die spätere
+    Delegationsprüfung im Member dieselben Master-Lookups verwendet.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [string] $Selection,
+
+        [string] $MasterFqdn = '',
+
+        [string[]] $MemberFqdn = @(),
+
+        [string] $ConfigPath = '',
+
+        [string] $TemplatePrefix = '',
+
+        [string[]] $TargetRelationshipId = @(),
+
+        [ValidateSet('', 'Active', 'Terminated', 'All')]
+        [string] $RelationshipStatus = '',
+
+        [Parameter(Mandatory)]
+        [hashtable] $CommonOptions,
+
+        [AllowNull()]
+        [object] $HostUi = $null
+    )
+
+    if ($Selection.Trim() -ne '6') {
+        throw "Der Bereinigungs-Handler verarbeitet nur sichtbare Menüoption [6], nicht '$Selection'."
+    }
+
+    $sessionContext = Get-GovernanceToolkitSessionContext -GoverningTenantFqdn $MasterFqdn
+
+    if ($null -eq $sessionContext) {
+        throw "Die sichtbare Menüoperation [6] benötigt den bereits authentifizierten Master-Kontext für '$MasterFqdn'."
+    }
+
+    $relationshipFilter = @(
+        $TargetRelationshipId | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() }
+    )
+    $notCompleted = [pscustomobject]@{
+        Quit      = $false
+        Handled   = $true
+        Completed = $false
+        Planned   = $false
+        Output    = @()
+    }
+    $assessmentData = $null
+
+    while ($true) {
+        $scope = Read-GovernanceCleanupScope -HostUi $HostUi
+
+        if ($null -eq $scope) {
+            return $notCompleted
+        }
+
+        $selectedRow = $null
+
+        if ($scope -eq 'OneCleanupMember') {
+            if ($null -eq $assessmentData) {
+                $assessmentData = Use-GovernanceSession -Session $sessionContext.MasterSession -ScriptBlock {
+                    $cleanupAssessmentParameters = @{
+                        MasterSession       = $sessionContext.MasterSession
+                        GoverningTenantFqdn = $MasterFqdn
+                        ConfigurationPath   = $ConfigPath
+                    }
+                    Get-GovernanceRelationshipCleanupAssessment @cleanupAssessmentParameters
+                }
+
+                # Im Assessment gelernte Rollen-IDs ergänzen, ohne bereits gespeicherte Zuordnungen zu entfernen.
+                $contextRoleIds = Get-SafeProperty -InputObject $sessionContext -Name 'GovernanceRoleIds'
+
+                if ($contextRoleIds -is [hashtable]) {
+                    foreach ($roleKey in @($script:GovernanceRoleIds.Keys)) {
+                        if (-not $contextRoleIds.ContainsKey($roleKey)) {
+                            $contextRoleIds[$roleKey] = $script:GovernanceRoleIds[$roleKey]
+                        }
+                    }
+                }
+            }
+
+            $selectionPlanParameters = @{
+                Assessment       = @($assessmentData.Assessment)
+                ConfiguredMember = @($assessmentData.ConfiguredMember)
+                MasterTenantId   = [string] $sessionContext.MasterSession.TenantId
+                CleanupRunId     = [guid]::NewGuid().ToString()
+            }
+            $selectionPlan = @(New-GovernanceRelationshipCleanupPlan @selectionPlanParameters)
+            $selectionRows = @(
+                (Get-GovernanceRelationshipCleanupPlanOverview -MemberPlan $selectionPlan).MemberRows |
+                    Where-Object { [bool] $_.CleanupRelevant }
+            )
+
+            if ($selectionRows.Count -eq 0) {
+                Write-Log -Symbol Info -Message 'Es wurden keine sicher beendbaren verwaisten oder leeren Beziehungen gefunden.'
+
+                return $notCompleted
+            }
+
+            $selectedRow = Read-GovernanceCleanupMemberSelection -MemberRow $selectionRows -HostUi $HostUi
+
+            if ($null -eq $selectedRow) {
+                continue
+            }
+        }
+
+        $callParams = @{}
+
+        foreach ($key in $CommonOptions.Keys) {
+            $callParams[$key] = $CommonOptions[$key]
+        }
+
+        $callParams.GoverningTenantFqdn = $MasterFqdn
+        $callParams.ConfigurationPath = $ConfigPath
+
+        if ($relationshipFilter.Count -gt 0) {
+            $callParams.RelationshipId = $relationshipFilter
+        }
+
+        if ($null -ne $selectedRow) {
+            $callParams.GovernedTenantFqdn = [string] $selectedRow.MemberTenantFqdn
+            $callParams.PrefetchedAssessment = @($assessmentData.Assessment)
+        }
+
+        $scriptParameters = @{
+            ScriptName          = 'Remove-GovernanceRelationshipCandidate.ps1'
+            Parameters          = $callParams
+            SupportsStateChange = $true
+        }
+        $output = @(Invoke-GovernanceToolkitScript @scriptParameters)
+        Write-GovernanceRelationshipCleanupSummary -Result $output
+        $overview = Get-GovernanceRelationshipCleanupOverview -Result $output
+        $scopeText = if ($null -ne $selectedRow) {
+            $selectedName = [string] $selectedRow.MemberName
+
+            if ([string]::IsNullOrWhiteSpace($selectedName)) {
+                [string] $selectedRow.MemberTenantFqdn
+            }
+            else {
+                $selectedName
+            }
+        }
+        else {
+            'Alle betroffenen Member'
+        }
+
+        return [pscustomobject]@{
+            Quit                    = $false
+            Handled                 = $true
+            Completed               = $true
+            Planned                 = $false
+            Output                  = $output
+            CompletionScope         = $scopeText
+            ProcessedMembers        = [int] $overview.ProcessedMembers
+            CleanedMembers          = [int] $overview.CleanedMembers
+            PartiallyCleanedMembers = [int] $overview.PartiallyCleanedMembers
+            TerminatedRelationships = [int] $overview.Verified
+            DeclinedCandidates      = [int] $overview.Declined
+            BlockedItems            = [int] $overview.BlockedItems
+            StateChangedCandidates  = [int] $overview.StateChanged
+            UnverifiedTerminations  = [int] $overview.Unverified
+            FailedCandidates        = [int] $overview.Failed
+            NotAttemptedCandidates  = [int] $overview.NotAttempted
+        }
+    }
+}
+
 function Invoke-GovernanceInteractiveMenuSelection {
     <#
     .SYNOPSIS
@@ -1639,10 +2509,10 @@ function Invoke-GovernanceInteractiveMenuSelection {
 
     .DESCRIPTION
     Diese interaktive Dispatcher-Funktion liest die deklarative Menüdefinition aus Get-GovernanceToolkitMenuOperation.
-    [1] und [2] bleiben unverändert an Invoke-GovernanceToolkitSelection gebunden; [3] verwendet den expliziten Handler
-    Invoke-GovernanceRelationshipInventoryMenuOperation. Geplante Operationen [4] bis [7] zeigen nur
-    Show-GovernancePlannedOperation und liefern keine Geschäftsobjekte. Sichtbare Nummern werden niemals wegen gleicher
-    Ziffer an einen gleich nummerierten historischen -Action-Handler durchgereicht.
+    [1] und [2] bleiben unverändert an Invoke-GovernanceToolkitSelection gebunden; [3], [4], [5] und [6] verwenden die
+    expliziten Inventar-, Vergleichs-, Update- beziehungsweise Bereinigungs-Handler. Die geplante Operation [7] zeigt
+    nur Show-GovernancePlannedOperation und liefert keine Geschäftsobjekte. Sichtbare Nummern werden niemals wegen
+    gleicher Ziffer an einen gleich nummerierten historischen -Action-Handler durchgereicht.
 
     .PARAMETER Selection
     Die sichtbare Menüauswahl 1 bis 7 oder Q.
@@ -1799,7 +2669,7 @@ function Start-GovernanceToolkitSession {
     Optionaler Gruppenpräfix-Filter für Menüpunkt [2].
 
     .PARAMETER TargetRelationshipId
-    Optionale Beziehungs-ID(s) für Menüpunkt [9].
+    Optionale Beziehungs-ID(s) für die historische Direktaktion 9 und als rein eingrenzender Filter der Option [6].
 
     .PARAMETER RelationshipStatus
     Optionaler vorab gesetzter Beziehungsfilter für die Discovery-Menüpunkte [3] und [4].
@@ -1949,6 +2819,30 @@ function Start-GovernanceToolkitSession {
                     ResultLabel = 'Angezeigte Ergebnisse'
                 }
             }
+            elseif ($choice -eq '4') {
+                [pscustomobject]@{
+                    Operation    = 'Governance-Beziehungen vergleichen'
+                    BusinessStep = 'Wartungs- und Onboardingzustand der Beziehungen bewerten'
+                    DisplayName  = 'Governance-Beziehungen vergleichen'
+                    ResultLabel  = 'Verarbeitete Member'
+                }
+            }
+            elseif ($choice -eq '5') {
+                [pscustomobject]@{
+                    Operation    = 'Governance-Beziehungen aktualisieren'
+                    BusinessStep = 'Geplante Missing- und Stale-Maintenance-Requests erstellen, annehmen und verifizieren'
+                    DisplayName  = 'Governance-Beziehungen aktualisieren'
+                    ResultLabel  = 'Verarbeitete Member'
+                }
+            }
+            elseif ($choice -eq '6') {
+                [pscustomobject]@{
+                    Operation    = 'Bereinigungskandidaten beenden'
+                    BusinessStep = 'Bestätigte Orphan- und Empty-Beziehungen einzeln prüfen, bestätigen, beenden und verifizieren'
+                    DisplayName  = 'Bereinigungskandidaten beenden'
+                    ResultLabel  = 'Verarbeitete Member'
+                }
+            }
             elseif ($choice -ne 'Q') {
                 Get-GovernanceToolkitOperationIdentity -Selection $choice
             }
@@ -2092,18 +2986,123 @@ function Start-GovernanceToolkitSession {
 
                         $completionParameters.Summary = $relationshipSummary.ToArray()
                     }
-                    elseif ($choice -eq '5') {
-                        $comparisonOverview = Get-GovernanceComparisonOverview -Result @($outcome.Output)
+                    elseif ($choice -eq '4') {
                         $completionParameters.Summary = @(
-                            [pscustomobject]@{ Label = 'Verarbeitete Member'; Count = $comparisonOverview.ProcessedMembers }
-                            [pscustomobject]@{ Label = 'Member mit Handlungsbedarf'; Count = $comparisonOverview.ActionableMembers }
+                            [pscustomobject]@{
+                                Label = 'Member-Umfang'
+                                Value = [string] (Get-SafeProperty -InputObject $outcome -Name 'CompletionScope' -Default 'Alle konfigurierten Member')
+                            }
+                            [pscustomobject]@{
+                                Label = 'Verarbeitete Member'
+                                Count = [int] (Get-SafeProperty -InputObject $outcome -Name 'ProcessedMembers' -Default @($outcome.Output).Count)
+                            }
+                            [pscustomobject]@{
+                                Label = 'Member mit Handlungsbedarf'
+                                Count = [int] (Get-SafeProperty -InputObject $outcome -Name 'ActionableMembers' -Default 0)
+                            }
+                            [pscustomobject]@{
+                                Label = 'Onboarding erforderlich'
+                                Count = [int] (Get-SafeProperty -InputObject $outcome -Name 'OnboardingRequiredMembers' -Default 0)
+                            }
+                            [pscustomobject]@{
+                                Label = 'Onboarding ausstehend'
+                                Count = [int] (Get-SafeProperty -InputObject $outcome -Name 'PendingOnboardingMembers' -Default 0)
+                            }
+                            [pscustomobject]@{
+                                Label = 'Fehlgeschlagene Member'
+                                Count = [int] (Get-SafeProperty -InputObject $outcome -Name 'FailedMembers' -Default 0)
+                            }
+                        )
+                    }
+                    elseif ($choice -eq '5') {
+                        $completionParameters.Summary = @(
+                            [pscustomobject]@{
+                                Label = 'Member-Umfang'
+                                Value = [string] (
+                                    Get-SafeProperty -InputObject $outcome -Name 'CompletionScope' -Default 'Alle betroffenen Member'
+                                )
+                            }
+                            [pscustomobject]@{
+                                Label = 'Verarbeitete Member'
+                                Count = [int] (
+                                    Get-SafeProperty -InputObject $outcome -Name 'ProcessedMembers' -Default @($outcome.Output).Count
+                                )
+                            }
+                            [pscustomobject]@{
+                                Label = 'Aktualisierte Member'
+                                Count = [int] (Get-SafeProperty -InputObject $outcome -Name 'UpdatedMembers' -Default 0)
+                            }
+                            [pscustomobject]@{
+                                Label = 'Bereits aktuelle Member'
+                                Count = [int] (Get-SafeProperty -InputObject $outcome -Name 'CurrentMembers' -Default 0)
+                            }
+                            [pscustomobject]@{
+                                Label = 'Teilweise aktualisiert'
+                                Count = [int] (
+                                    Get-SafeProperty -InputObject $outcome -Name 'PartiallyUpdatedMembers' -Default 0
+                                )
+                            }
+                            [pscustomobject]@{
+                                Label = 'Genehmigung ausstehend'
+                                Count = [int] (
+                                    Get-SafeProperty -InputObject $outcome -Name 'PendingApprovalMembers' -Default 0
+                                )
+                            }
+                            [pscustomobject]@{
+                                Label = 'Übersprungene Member'
+                                Count = [int] (Get-SafeProperty -InputObject $outcome -Name 'SkippedMembers' -Default 0)
+                            }
+                            [pscustomobject]@{
+                                Label = 'Blockierte Member'
+                                Count = [int] (Get-SafeProperty -InputObject $outcome -Name 'BlockedMembers' -Default 0)
+                            }
+                            [pscustomobject]@{
+                                Label = 'Blockierte Elemente'
+                                Count = [int] (Get-SafeProperty -InputObject $outcome -Name 'BlockedItems' -Default 0)
+                            }
+                            [pscustomobject]@{
+                                Label = 'Ausgeschlossene Elemente'
+                                Count = [int] (Get-SafeProperty -InputObject $outcome -Name 'ExcludedItems' -Default 0)
+                            }
+                            [pscustomobject]@{
+                                Label = 'Fehlgeschlagene Member'
+                                Count = [int] (
+                                    Get-SafeProperty -InputObject $outcome -Name 'FailedMembers' -Default 0
+                                )
+                            }
+                            [pscustomobject]@{
+                                Label = 'Weiterhin ausstehend'
+                                Count = [int] (
+                                    Get-SafeProperty -InputObject $outcome -Name 'RequestsStillPending' -Default 0
+                                )
+                            }
                         )
                     }
                     elseif ($choice -eq '6') {
-                        $creationOverview = Get-GovernanceRequestCreationOverview -Result @($outcome.Output)
+                        # Sichtbare Option [6] besitzt eigene Abschlusszähler; die Labels der historischen
+                        # Request-Erstellung (-Action 6) werden hier bewusst nicht verwendet.
+                        $cleanupCounter = {
+                            param([string] $Name)
+
+                            [int] (Get-SafeProperty -InputObject $outcome -Name $Name -Default 0)
+                        }
                         $completionParameters.Summary = @(
-                            [pscustomobject]@{ Label = 'Requests erstellt'; Count = $creationOverview.RequestsCreated }
-                            [pscustomobject]@{ Label = 'Requests fehlgeschlagen'; Count = $creationOverview.RequestsFailed }
+                            [pscustomobject]@{
+                                Label = 'Member-Umfang'
+                                Value = [string] (
+                                    Get-SafeProperty -InputObject $outcome -Name 'CompletionScope' -Default 'Alle betroffenen Member'
+                                )
+                            }
+                            [pscustomobject]@{ Label = 'Verarbeitete Member'; Count = & $cleanupCounter 'ProcessedMembers' }
+                            [pscustomobject]@{ Label = 'Bereinigte Member'; Count = & $cleanupCounter 'CleanedMembers' }
+                            [pscustomobject]@{ Label = 'Teilweise bereinigt'; Count = & $cleanupCounter 'PartiallyCleanedMembers' }
+                            [pscustomobject]@{ Label = 'Beendete Beziehungen'; Count = & $cleanupCounter 'TerminatedRelationships' }
+                            [pscustomobject]@{ Label = 'Abgelehnte Kandidaten'; Count = & $cleanupCounter 'DeclinedCandidates' }
+                            [pscustomobject]@{ Label = 'Blockierte Elemente'; Count = & $cleanupCounter 'BlockedItems' }
+                            [pscustomobject]@{ Label = 'Status geändert'; Count = & $cleanupCounter 'StateChangedCandidates' }
+                            [pscustomobject]@{ Label = 'Unverifizierte Beendigungen'; Count = & $cleanupCounter 'UnverifiedTerminations' }
+                            [pscustomobject]@{ Label = 'Fehlgeschlagene Kandidaten'; Count = & $cleanupCounter 'FailedCandidates' }
+                            [pscustomobject]@{ Label = 'Nicht versucht'; Count = & $cleanupCounter 'NotAttemptedCandidates' }
                         )
                     }
                     elseif ($choice -eq '7') {

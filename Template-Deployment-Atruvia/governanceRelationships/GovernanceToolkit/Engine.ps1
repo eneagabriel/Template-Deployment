@@ -649,7 +649,12 @@ function Invoke-MgGraphRequest {
     Optionaler Anfragekörper für POST oder PATCH; Objekte werden bis Tiefe 30 nach JSON serialisiert.
 
     .PARAMETER Headers
-    Optionale zusätzliche HTTP-Anfrageheader.
+    Optionale zusätzliche HTTP-Anfrageheader. Ein übergebener Nullwert gilt als nicht angegeben.
+
+    .PARAMETER ResponseMetadata
+    Optionale, vom Aufrufer bereitgestellte Hashtable. Ist sie angegeben, trägt die Funktion nach Erfolg oder vor dem
+    Auslösen eines Fehlers ausschließlich sichere Korrelationswerte ein: StatusCode, RequestId und ClientRequestId
+    (nur bei gültigem ID-Format). Tokens, Autorisierungsheader und Antwortkörper werden nie übernommen.
 
     .OUTPUTS
     PSCustomObject oder $null. Der deserialisierte Antwortkörper von Microsoft Graph (bei HTTP 204 leer).
@@ -667,7 +672,11 @@ function Invoke-MgGraphRequest {
 
         [object] $Body,
 
-        [hashtable] $Headers
+        [AllowNull()]
+        [hashtable] $Headers,
+
+        [AllowNull()]
+        [hashtable] $ResponseMetadata
     )
 
     # Aktive Sitzung und -WhatIf-Schutz vor dem Aufbau der Anfrage prüfen.
@@ -702,7 +711,7 @@ function Invoke-MgGraphRequest {
         }
     }
 
-    if ($PSBoundParameters.ContainsKey('Headers')) {
+    if ($PSBoundParameters.ContainsKey('Headers') -and $null -ne $Headers) {
         $requestParameters.Headers = $Headers
     }
 
@@ -759,6 +768,21 @@ function Invoke-MgGraphRequest {
         }
 
         if ($reference.Success) {
+            # Nur auf ausdrücklichen Wunsch sichere Korrelationswerte der erfolgreichen Antwort an den Aufrufer geben.
+            if ($null -ne $ResponseMetadata) {
+                $successHeaders = Get-SafeProperty -InputObject $reference -Name 'Headers'
+                $successRequestId = Get-GraphHeaderValue -Headers $successHeaders -Name 'request-id'
+                $successClientRequestId = Get-GraphHeaderValue -Headers $successHeaders -Name 'client-request-id'
+                $ResponseMetadata['StatusCode'] = [int] (Get-SafeProperty -InputObject $reference -Name 'StatusCode' -Default 0)
+                $ResponseMetadata['RequestId'] = if ($successRequestId -match $script:SafeIdPattern) { $successRequestId } else { '' }
+                $ResponseMetadata['ClientRequestId'] = if ($successClientRequestId -match $script:SafeIdPattern) {
+                    $successClientRequestId
+                }
+                else {
+                    ''
+                }
+            }
+
             return $reference.Body
         }
 
@@ -827,6 +851,12 @@ function Invoke-MgGraphRequest {
             $record.Exception.Data['ClientRequestId'] = $clientRequestId
         }
 
+        if ($null -ne $ResponseMetadata) {
+            $ResponseMetadata['StatusCode'] = $statusCode
+            $ResponseMetadata['RequestId'] = [string] $requestId
+            $ResponseMetadata['ClientRequestId'] = [string] $clientRequestId
+        }
+
         $errorText = Get-GraphErrorText -ErrorRecord $record
 
         $throttled = $statusCode -eq 429
@@ -885,7 +915,11 @@ function Invoke-Graph {
     Optionaler Anfragekörper für POST oder PATCH.
 
     .PARAMETER Headers
-    Optionale zusätzliche HTTP-Anfrageheader.
+    Optionale zusätzliche HTTP-Anfrageheader. Ein Nullwert gilt als nicht angegeben.
+
+    .PARAMETER ResponseMetadata
+    Optionale Hashtable für sichere Korrelationswerte (StatusCode, RequestId, ClientRequestId); wird unverändert an
+    Invoke-MgGraphRequest weitergereicht.
 
     .OUTPUTS
     PSCustomObject oder $null. Das unveränderte Rückgabeobjekt von Invoke-MgGraphRequest.
@@ -903,7 +937,11 @@ function Invoke-Graph {
 
         [object] $Body,
 
-        [hashtable] $Headers
+        [AllowNull()]
+        [hashtable] $Headers,
+
+        [AllowNull()]
+        [hashtable] $ResponseMetadata
     )
 
     # Die vorhandene Fachlogik bleibt unverändert; der Aufruf führt immer in den zentralen engine-basierten Transport.
@@ -916,8 +954,12 @@ function Invoke-Graph {
         $requestParameters.Body = $Body
     }
 
-    if ($PSBoundParameters.ContainsKey('Headers')) {
+    if ($PSBoundParameters.ContainsKey('Headers') -and $null -ne $Headers) {
         $requestParameters.Headers = $Headers
+    }
+
+    if ($PSBoundParameters.ContainsKey('ResponseMetadata') -and $null -ne $ResponseMetadata) {
+        $requestParameters.ResponseMetadata = $ResponseMetadata
     }
 
     Invoke-MgGraphRequest @requestParameters

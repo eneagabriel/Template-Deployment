@@ -137,7 +137,10 @@ function Get-TenantGroupList {
             foreach ($entry in @(Get-SafeArray -InputObject $Configuration -Name $groupName)) {
                 $memberName = ''
 
-                foreach ($nameProperty in @('memberName', 'displayName', 'tenantDisplayName', 'governedTenantName', 'name')) {
+                foreach ($nameProperty in @(
+                        'memberName', 'memberDisplayName', 'displayName', 'tenantDisplayName',
+                        'tenantName', 'governedTenantName', 'name'
+                    )) {
                     $candidateName = ([string] (Get-SafeProperty -InputObject $entry -Name $nameProperty)).Trim()
 
                     if (-not [string]::IsNullOrWhiteSpace($candidateName)) {
@@ -171,7 +174,9 @@ function Get-GovernanceConfiguredMemberMetadata {
     Diese lokale Konfigurationshilfsfunktion liest governanceRelationships.json über Read-GovernanceConfiguration und
     nutzt Get-TenantGroupList, sodass Interaktion, Validierung und Beziehungsinventar dieselbe Gruppen- und Präfixlogik
     verwenden. Doppelte FQDNs werden wie in Get-GovernedTenantList fallunabhängig nur einmal übernommen. Fehlt ein
-    Anzeigename in der Konfiguration, wird der FQDN als stabiler Fallback verwendet. Die Funktion ruft Microsoft Graph
+    Anzeigename in der Konfiguration, wird der FQDN als stabiler, abwärtskompatibler Metadaten-Fallback verwendet. Der
+    Assessment-Vertrag normalisiert diesen Fallback über New-GovernanceConfiguredMemberIdentityIndex zurück auf einen
+    fehlenden MemberName, damit Anzeigename und FQDN nicht doppelt ausgegeben werden. Die Funktion ruft Microsoft Graph
     nicht auf, löst keine Tenant-ID auf und verändert keine Datei.
 
     .PARAMETER ConfigurationPath
@@ -229,6 +234,432 @@ function Get-GovernanceConfiguredMemberMetadata {
     }
 
     return $members.ToArray()
+}
+
+function Get-GovernanceMaintenanceMemberMetadata {
+    <#
+    .SYNOPSIS
+    Lädt konfigurierte Member einmalig und kennzeichnet mehrdeutige Gruppen, Präfixe oder Tenant-IDs für Option [5].
+
+    .DESCRIPTION
+    Diese lokale Konfigurationsfunktion gehört ausschließlich zum schreibfähigen Wartungsablauf von sichtbarer Option
+    [5]. Sie liest governanceRelationships.json genau einmal, gruppiert Einträge fallunabhängig nach FQDN und liefert
+    friendly Name, FQDN, Tenant-ID, Gruppe und Präfix nur bei eindeutiger Zuordnung. Steht derselbe FQDN in mehreren
+    Gruppen oder besitzt widersprüchliche Tenant-IDs, wird kein Präfix geraten: Das Ergebnis enthält ConfigurationError
+    und beide Konfliktgruppen. Die Funktion ruft Microsoft Graph nicht auf und verändert keine Datei.
+
+    .PARAMETER ConfigurationPath
+    Pfad oder Verzeichnis der governanceRelationships.json.
+
+    .PARAMETER GoverningTenantFqdn
+    Erwarteter Master001-FQDN zur Konfigurationsprüfung.
+
+    .OUTPUTS
+    PSCustomObject je eindeutigem FQDN mit Order, MemberName, MemberTenantFqdn, TenantId, Group, Prefix,
+    ConflictingGroups, ConfigurationError und ConfigurationResolved.
+
+    .NOTES
+    Bestehende Discovery- und Onboarding-Verträge bleiben unverändert; der engere Eindeutigkeitsvertrag wird nur von
+    Update-GovernanceRelationship.ps1 (Option [5]) und Remove-GovernanceRelationshipCandidate.ps1 (Option [6])
+    verwendet.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
+        [string] $ConfigurationPath,
+
+        [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
+        [string] $GoverningTenantFqdn
+    )
+
+    $configurationParameters = @{
+        ConfigurationPath   = $ConfigurationPath
+        GoverningTenantFqdn = $GoverningTenantFqdn
+    }
+    $configuration = Read-GovernanceConfiguration @configurationParameters
+    $groups = @(Get-TenantGroupList -Configuration $configuration)
+    $byFqdn = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[object]]]::new(
+        [System.StringComparer]::OrdinalIgnoreCase
+    )
+    $orderedFqdns = [System.Collections.Generic.List[string]]::new()
+
+    foreach ($group in $groups) {
+        foreach ($entry in @(Get-SafeArray -InputObject $group -Name 'Entries')) {
+            $fqdn = ([string] (Get-SafeProperty -InputObject $entry -Name 'TenantPrimaryDomain')).Trim()
+
+            if ([string]::IsNullOrWhiteSpace($fqdn)) {
+                continue
+            }
+
+            if (-not $byFqdn.ContainsKey($fqdn)) {
+                $byFqdn[$fqdn] = [System.Collections.Generic.List[object]]::new()
+                $orderedFqdns.Add($fqdn)
+            }
+
+            $byFqdn[$fqdn].Add([pscustomobject]@{
+                    MemberName = [string] (Get-SafeProperty -InputObject $entry -Name 'MemberName')
+                    TenantId   = [string] (Get-SafeProperty -InputObject $entry -Name 'TenantId')
+                    Group      = [string] $group.Name
+                    Prefix     = [string] $group.Prefix
+                })
+        }
+    }
+
+    $results = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($fqdn in $orderedFqdns) {
+        $entries = @($byFqdn[$fqdn])
+        $distinctGroups = @(
+            $entries |
+                Group-Object -Property Group |
+                Sort-Object -Property Name
+        )
+        $distinctTenantIds = @(
+            $entries |
+                ForEach-Object { ([string] $_.TenantId).Trim() } |
+                Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+                Select-Object -Unique
+        )
+        $friendlyNames = @(
+            $entries |
+                ForEach-Object { ([string] $_.MemberName).Trim() } |
+                Where-Object {
+                    -not [string]::IsNullOrWhiteSpace($_) -and
+                    -not [string]::Equals(
+                        [string] $_,
+                        $fqdn,
+                        [System.StringComparison]::OrdinalIgnoreCase
+                    )
+                } |
+                Select-Object -Unique
+        )
+        $errors = [System.Collections.Generic.List[string]]::new()
+
+        if ($distinctGroups.Count -gt 1) {
+            $errors.Add(
+                "Der Member '$fqdn' steht in mehreren Tenant-Gruppen: $(
+                    (@($distinctGroups | ForEach-Object { [string] $_.Name }) -join ', ')
+                )."
+            )
+        }
+
+        if ($distinctTenantIds.Count -gt 1) {
+            $errors.Add(
+                "Der Member '$fqdn' besitzt widersprüchliche konfigurierte Tenant-IDs: $(
+                    ($distinctTenantIds -join ', ')
+                )."
+            )
+        }
+
+        $resolved = $errors.Count -eq 0
+        $singleEntry = if ($resolved -and $entries.Count -gt 0) {
+            $entries[0]
+        }
+        else {
+            $null
+        }
+        $memberName = if ($friendlyNames.Count -eq 1) {
+            [string] $friendlyNames[0]
+        }
+        else {
+            $null
+        }
+        $conflictingGroups = [string[]] @(
+            $distinctGroups | ForEach-Object { [string] $_.Name }
+        )
+        $tenantId = if ($distinctTenantIds.Count -eq 1) {
+            [string] $distinctTenantIds[0]
+        }
+        else {
+            ''
+        }
+
+        $results.Add([pscustomobject]@{
+                Order                = $results.Count + 1
+                MemberName           = $memberName
+                MemberTenantFqdn     = $fqdn
+                TenantPrimaryDomain  = $fqdn
+                MemberTenantId       = $tenantId
+                TenantId             = $tenantId
+                Group                = if ($resolved -and $null -ne $singleEntry) { [string] $singleEntry.Group } else { '' }
+                Prefix               = if ($resolved -and $null -ne $singleEntry) { [string] $singleEntry.Prefix } else { '' }
+                ConflictingGroups    = $conflictingGroups
+                ConfigurationResolved = $resolved
+                ConfigurationError   = if ($resolved) { '' } else { $errors.ToArray() -join ' ' }
+            })
+    }
+
+    return $results.ToArray()
+}
+
+function New-GovernanceConfiguredMemberIdentityIndex {
+    <#
+    .SYNOPSIS
+    Baut einmalige Tenant-ID- und FQDN-Indizes für konfigurierte Member-Identitäten auf.
+
+    .DESCRIPTION
+    Diese rein lokale Hilfsfunktion normalisiert bereits geladene, konfigurierte Member-Metadaten ohne erneutes Lesen der
+    Konfigurationsdatei und ohne Microsoft-Graph-Aufruf. Anzeigename, primärer FQDN und kanonische Tenant-ID bleiben
+    getrennte Felder. Ein Anzeige- oder FQDN-Fallback wird dabei nicht als freundlicher MemberName übernommen, sondern
+    zu $null normalisiert. Die beiden fallunabhängigen Wörterbücher werden pro Vergleichslauf genau einmal aufgebaut;
+    Resolve-GovernanceConfiguredMemberIdentity kann danach in konstanter Zeit nach Tenant-ID oder FQDN auflösen.
+
+    .PARAMETER ConfiguredMember
+    Bereits aus Get-GovernanceConfiguredMemberMetadata oder gleichwertiger Konfigurationsaufbereitung geladene Member.
+
+    .OUTPUTS
+    PSCustomObject mit MemberByTenantId, MemberByFqdn, AmbiguousTenantId, AmbiguousFqdn und Identity.
+
+    .NOTES
+    Doppelte freundliche Anzeigenamen beeinflussen die Identitätsauflösung nicht. Mehrdeutige Tenant-IDs oder FQDNs werden
+    nicht stillschweigend auf den ersten Eintrag abgebildet.
+    #>
+    param(
+        [AllowEmptyCollection()]
+        [object[]] $ConfiguredMember = @()
+    )
+
+    $readValue = {
+        param(
+            [AllowNull()]
+            [object] $InputObject,
+
+            [string[]] $PropertyName
+        )
+
+        if ($null -eq $InputObject) {
+            return $null
+        }
+
+        if ($InputObject -is [System.Collections.IDictionary]) {
+            foreach ($name in $PropertyName) {
+                foreach ($key in @($InputObject.Keys)) {
+                    if (
+                        [string]::Equals(
+                            [string] $key,
+                            [string] $name,
+                            [System.StringComparison]::OrdinalIgnoreCase
+                        )
+                    ) {
+                        return $InputObject[$key]
+                    }
+                }
+            }
+
+            return $null
+        }
+
+        foreach ($name in $PropertyName) {
+            $value = Get-SafeProperty -InputObject $InputObject -Name $name
+
+            if ($null -ne $value) {
+                return $value
+            }
+        }
+
+        return $null
+    }
+    $memberByTenantId = [System.Collections.Generic.Dictionary[string, object]]::new(
+        [System.StringComparer]::OrdinalIgnoreCase
+    )
+    $memberByFqdn = [System.Collections.Generic.Dictionary[string, object]]::new(
+        [System.StringComparer]::OrdinalIgnoreCase
+    )
+    $ambiguousTenantIds = [System.Collections.Generic.HashSet[string]]::new(
+        [System.StringComparer]::OrdinalIgnoreCase
+    )
+    $ambiguousFqdns = [System.Collections.Generic.HashSet[string]]::new(
+        [System.StringComparer]::OrdinalIgnoreCase
+    )
+    $identities = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($configuredEntry in @($ConfiguredMember | Where-Object { $null -ne $_ })) {
+        $memberFqdn = ([string] (& $readValue $configuredEntry @(
+                    'MemberTenantFqdn', 'TenantPrimaryDomain', 'MemberFqdn'
+                ))).Trim()
+        $memberTenantId = ([string] (& $readValue $configuredEntry @(
+                    'MemberTenantId', 'TenantId'
+                ))).Trim()
+        $friendlyName = ([string] (& $readValue $configuredEntry @(
+                    'MemberName', 'MemberDisplayName', 'displayName', 'tenantDisplayName',
+                    'tenantName', 'governedTenantName', 'name'
+                ))).Trim()
+        $memberName = if (
+            [string]::IsNullOrWhiteSpace($friendlyName) -or
+            (
+                -not [string]::IsNullOrWhiteSpace($memberFqdn) -and
+                [string]::Equals(
+                    $friendlyName,
+                    $memberFqdn,
+                    [System.StringComparison]::OrdinalIgnoreCase
+                )
+            )
+        ) {
+            $null
+        }
+        else {
+            $friendlyName
+        }
+        $identity = [pscustomobject]@{
+            MemberName       = $memberName
+            MemberTenantFqdn = $memberFqdn
+            MemberTenantId   = $memberTenantId
+            Order            = [int] (& $readValue $configuredEntry @('Order', 'MemberOrder'))
+            Group            = [string] (& $readValue $configuredEntry @('Group', 'TenantGroup'))
+            Prefix           = [string] (& $readValue $configuredEntry @('Prefix', 'TemplatePrefix'))
+        }
+        $identities.Add($identity)
+
+        if (-not [string]::IsNullOrWhiteSpace($memberFqdn)) {
+            if (
+                -not $ambiguousFqdns.Contains($memberFqdn) -and
+                $memberByFqdn.ContainsKey($memberFqdn)
+            ) {
+                $existing = $memberByFqdn[$memberFqdn]
+
+                if (
+                    -not [string]::Equals(
+                        [string] $existing.MemberTenantId,
+                        $memberTenantId,
+                        [System.StringComparison]::OrdinalIgnoreCase
+                    )
+                ) {
+                    $null = $memberByFqdn.Remove($memberFqdn)
+                    $null = $ambiguousFqdns.Add($memberFqdn)
+                }
+            }
+            elseif (-not $ambiguousFqdns.Contains($memberFqdn)) {
+                $memberByFqdn.Add($memberFqdn, $identity)
+            }
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($memberTenantId)) {
+            if (
+                -not $ambiguousTenantIds.Contains($memberTenantId) -and
+                $memberByTenantId.ContainsKey($memberTenantId)
+            ) {
+                $existing = $memberByTenantId[$memberTenantId]
+
+                if (
+                    -not [string]::Equals(
+                        [string] $existing.MemberTenantFqdn,
+                        $memberFqdn,
+                        [System.StringComparison]::OrdinalIgnoreCase
+                    )
+                ) {
+                    $null = $memberByTenantId.Remove($memberTenantId)
+                    $null = $ambiguousTenantIds.Add($memberTenantId)
+                }
+            }
+            elseif (-not $ambiguousTenantIds.Contains($memberTenantId)) {
+                $memberByTenantId.Add($memberTenantId, $identity)
+            }
+        }
+    }
+
+    return [pscustomobject]@{
+        MemberByTenantId = $memberByTenantId
+        MemberByFqdn     = $memberByFqdn
+        AmbiguousTenantId = $ambiguousTenantIds
+        AmbiguousFqdn    = $ambiguousFqdns
+        Identity         = $identities.ToArray()
+    }
+}
+
+function Resolve-GovernanceConfiguredMemberIdentity {
+    <#
+    .SYNOPSIS
+    Löst Anzeigename, FQDN und Tenant-ID eines konfigurierten Members aus einem vorab aufgebauten Identitätsindex auf.
+
+    .DESCRIPTION
+    Diese rein lokale Resolver-Funktion priorisiert eine vorhandene kanonische Tenant-ID und verwendet den normalisierten
+    FQDN nur als Fallback. Sie liest keine Konfiguration erneut, fragt kein Verzeichnis ab und verwendet niemals den
+    Anzeigenamen als Suchschlüssel. Ein nicht vorhandener oder FQDN-gleicher Anzeigename bleibt $null, damit die
+    Darstellung den FQDN genau einmal ausgibt. Bei einer nicht auflösbaren Identität werden ausschließlich sichere
+    Felder mit den Markern MemberIdentityUnresolved, MemberTenantFqdn und MemberTenantId diagnostiziert.
+
+    .PARAMETER IdentityIndex
+    Einmalig durch New-GovernanceConfiguredMemberIdentityIndex aufgebauter Index.
+
+    .PARAMETER MemberTenantId
+    Optionale kanonische Tenant-ID des gesuchten Members; wird vor dem FQDN ausgewertet.
+
+    .PARAMETER MemberTenantFqdn
+    Optionaler normalisierter FQDN als Fallback-Suchschlüssel.
+
+    .OUTPUTS
+    PSCustomObject mit MemberName, MemberTenantFqdn, MemberTenantId, Order, Group, Prefix, IdentityResolved und Diagnostics.
+
+    .NOTES
+    Die Funktion verändert den Index nicht. Der Aufrufer darf eine neu aufgelöste kanonische Tenant-ID einmalig ergänzen,
+    ohne Konfiguration oder Microsoft Graph erneut zu lesen.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $IdentityIndex,
+
+        [AllowEmptyString()]
+        [string] $MemberTenantId = '',
+
+        [AllowEmptyString()]
+        [string] $MemberTenantFqdn = ''
+    )
+
+    $normalizedTenantId = ([string] $MemberTenantId).Trim()
+    $normalizedFqdn = ([string] $MemberTenantFqdn).Trim()
+    $matched = $null
+
+    if (
+        -not [string]::IsNullOrWhiteSpace($normalizedTenantId) -and
+        -not $IdentityIndex.AmbiguousTenantId.Contains($normalizedTenantId) -and
+        $IdentityIndex.MemberByTenantId.ContainsKey($normalizedTenantId)
+    ) {
+        $matched = $IdentityIndex.MemberByTenantId[$normalizedTenantId]
+    }
+    elseif (
+        -not [string]::IsNullOrWhiteSpace($normalizedFqdn) -and
+        -not $IdentityIndex.AmbiguousFqdn.Contains($normalizedFqdn) -and
+        $IdentityIndex.MemberByFqdn.ContainsKey($normalizedFqdn)
+    ) {
+        $matched = $IdentityIndex.MemberByFqdn[$normalizedFqdn]
+    }
+
+    $resolved = $null -ne $matched
+    $diagnostics = [System.Collections.Generic.List[string]]::new()
+
+    if (-not $resolved) {
+        $diagnostics.Add('MemberIdentityUnresolved')
+        $diagnostics.Add("MemberTenantFqdn=$normalizedFqdn")
+        $diagnostics.Add("MemberTenantId=$normalizedTenantId")
+    }
+
+    $canonicalFqdn = if ($resolved -and -not [string]::IsNullOrWhiteSpace([string] $matched.MemberTenantFqdn)) {
+        [string] $matched.MemberTenantFqdn
+    }
+    else {
+        $normalizedFqdn
+    }
+    $canonicalTenantId = if (-not [string]::IsNullOrWhiteSpace($normalizedTenantId)) {
+        $normalizedTenantId
+    }
+    elseif ($resolved) {
+        [string] $matched.MemberTenantId
+    }
+    else {
+        ''
+    }
+
+    return [pscustomobject]@{
+        MemberName       = if ($resolved) { $matched.MemberName } else { $null }
+        MemberTenantFqdn = $canonicalFqdn
+        MemberTenantId   = $canonicalTenantId
+        Order            = if ($resolved) { [int] $matched.Order } else { 0 }
+        Group            = if ($resolved) { [string] $matched.Group } else { '' }
+        Prefix           = if ($resolved) { [string] $matched.Prefix } else { '' }
+        IdentityResolved = $resolved
+        Diagnostics      = [string[]] $diagnostics.ToArray()
+    }
 }
 
 function Resolve-MemberTenantGroup {

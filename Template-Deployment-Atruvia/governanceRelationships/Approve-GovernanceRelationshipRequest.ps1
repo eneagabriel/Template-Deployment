@@ -5,7 +5,8 @@
     Nimmt offene Governance Requests im Member-Tenant nach Snapshot-Anzeige an und prüft die Beziehung in Master001.
 
 .DESCRIPTION
-    Dieses zustandsändernde Reconciliation-Skript (Menüpunkt [7] im Governance Relationship Toolkit) initialisiert die
+    Dieses zustandsändernde Reconciliation-Skript (historische Direktaktion 7 im Governance Relationship Toolkit; nicht
+    die sichtbare Option [7]) initialisiert die
     AzureApiEngine, authentifiziert automatisch an Master001 sowie am Ziel-Member-Tenant, stellt in beiden Tenants die
     erforderliche Verzeichnisrolle (inkl. GDAP-Delegation im Member) bereit, liest offene Governance Requests im Member,
     zeigt vor jeder Annahme den vollständigen Policy-Snapshot im Rahmen an, nimmt bestätigte Requests über

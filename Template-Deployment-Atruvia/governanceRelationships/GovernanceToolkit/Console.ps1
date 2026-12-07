@@ -1416,7 +1416,8 @@ function Write-GovernanceComparisonSummary {
     Diese reine Konsolenfunktion verwendet Get-GovernanceComparisonOverview auf den strukturierten Ergebnissen von
     Invoke-GovernanceRelationshipComparison. Sie trennt Memberzählungen von Current-, Missing-, Stale-,
     PendingRequest-, Orphan-, Empty- und OtherGroup-Treffern, zeigt fehlgeschlagene Member und leitet ausschließlich
-    informative nächste Schritte für die Optionen [6], [7] und [9] ab. Sie ruft Microsoft Graph nicht auf, verändert
+    informative nächste Schritte ab: die historischen Direktaktionen -Action 6 (Requests anlegen) und -Action 7
+    (Requests annehmen) sowie für Orphan und Empty die sichtbare Option [6]. Sie ruft Microsoft Graph nicht auf, verändert
     keine Objekte und startet keinen weiteren Menüvorgang automatisch.
 
     .PARAMETER Result
@@ -1489,17 +1490,17 @@ function Write-GovernanceComparisonSummary {
 
     if ($requestWork -gt 0) {
         Write-Log -Message "$($overview.Missing) fehlende und $($overview.Stale) veraltete Beziehungen wurden gefunden."
-        Write-Log -Message "Option [6] verwenden, um $requestWork Governance-Requests anzulegen."
+        Write-Log -Message "Historische Direktaktion -Action 6 verwenden, um $requestWork Governance-Requests anzulegen."
     }
 
     if ([int] $overview.PendingRequest -gt 0) {
         Write-Log -Message "$($overview.PendingRequest) ausstehende Governance-Requests wurden gefunden."
-        Write-Log -Message 'Option [7] verwenden, um diese Requests anzunehmen und zu überprüfen.'
+        Write-Log -Message 'Historische Direktaktion -Action 7 verwenden, um diese Requests anzunehmen und zu überprüfen.'
     }
 
     if ($candidateWork -gt 0) {
         Write-Log -Message "$candidateWork verwaiste oder leere Beziehungen wurden gefunden."
-        Write-Log -Message 'Option [9] verwenden, um die Beendigungskandidaten zu prüfen.'
+        Write-Log -Message 'Option [6] Remove-GovernanceRelationshipCandidate verwenden, um die Beendigungskandidaten zu prüfen.'
     }
 
     if ($requestWork -eq 0 -and [int] $overview.PendingRequest -eq 0 -and $candidateWork -eq 0 -and [int] $overview.FailedMembers -eq 0) {
@@ -1510,6 +1511,1136 @@ function Write-GovernanceComparisonSummary {
         Write-Log -Message (
             'Die fehlgeschlagenen Member müssen geprüft werden, bevor der Gesamtzustand als vollständig beurteilt werden kann.'
         )
+    }
+}
+
+function Format-GovernanceMemberIdentity {
+    <#
+    .SYNOPSIS
+    Formatiert eine konfigurierte Member-Identität ohne doppelten FQDN und mit sicherer Tenant-ID-Fallbacklogik.
+
+    .DESCRIPTION
+    Diese reine Präsentationshilfe trennt den konfigurierten Anzeigenamen vom kanonischen FQDN. Ein vorhandener Name, der
+    sich vom FQDN unterscheidet, wird als "Name | FQDN" ausgegeben; fehlt der Name oder entspricht er dem FQDN, erscheint
+    der FQDN genau einmal. Nur wenn weder Name noch FQDN vorliegt, wird die bereits aufgelöste Tenant-ID angezeigt. Die
+    Funktion ruft keine Konfiguration, kein Verzeichnis und keinen Microsoft-Graph-Endpunkt auf.
+
+    .PARAMETER Identity
+    Ergebnis-, Assessment-, Auswahl- oder Fehlerobjekt mit MemberName, MemberTenantFqdn und MemberTenantId.
+
+    .OUTPUTS
+    System.String. Sichere kompakte Darstellung einer einzelnen Member-Identität.
+
+    .NOTES
+    Der FQDN wird niemals als künstlicher Anzeigename interpretiert; diese Trennung verhindert "FQDN | FQDN".
+    #>
+    param(
+        [AllowNull()]
+        [object] $Identity
+    )
+
+    $memberName = ([string] (Get-SafeProperty -InputObject $Identity -Name 'MemberName')).Trim()
+    $memberFqdn = ([string] (Get-SafeProperty -InputObject $Identity -Name 'MemberTenantFqdn')).Trim()
+
+    if ([string]::IsNullOrWhiteSpace($memberFqdn)) {
+        $memberFqdn = ([string] (Get-SafeProperty -InputObject $Identity -Name 'MemberFqdn')).Trim()
+    }
+
+    if ([string]::IsNullOrWhiteSpace($memberFqdn)) {
+        $memberFqdn = ([string] (Get-SafeProperty -InputObject $Identity -Name 'Member')).Trim()
+    }
+
+    $memberTenantId = ([string] (Get-SafeProperty -InputObject $Identity -Name 'MemberTenantId')).Trim()
+
+    if ([string]::IsNullOrWhiteSpace($memberTenantId)) {
+        $memberTenantId = ([string] (Get-SafeProperty -InputObject $Identity -Name 'TenantId')).Trim()
+    }
+
+    if (
+        -not [string]::IsNullOrWhiteSpace($memberName) -and
+        -not [string]::IsNullOrWhiteSpace($memberFqdn) -and
+        -not [string]::Equals(
+            $memberName,
+            $memberFqdn,
+            [System.StringComparison]::OrdinalIgnoreCase
+        )
+    ) {
+        return "$memberName | $memberFqdn"
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($memberFqdn)) {
+        return $memberFqdn
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($memberName)) {
+        return $memberName
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($memberTenantId)) {
+        return $memberTenantId
+    }
+
+    return 'Unbekannter Member'
+}
+
+function Write-GovernanceMaintenanceAssessmentSummary {
+    <#
+    .SYNOPSIS
+    Rendert den finalen read-only Vergleich mit expliziter Onboarding-Grenze und orthogonalen Requestzuständen.
+
+    .DESCRIPTION
+    Diese reine Präsentationsfunktion gehört ausschließlich zur sichtbaren Option [4]. Sie trennt Maintenance,
+    InitialOnboardingRequired, PendingOnboarding und Failed auf Memberebene und zeigt aktuelle Beziehungen nur als
+    Zusammenfassungszähler. Detailzeilen werden auf Handlungsbedarf, Duplikate und Datenverfügbarkeit beschränkt. Die
+    Funktion ruft keinen Graph-Endpunkt auf, verändert keine Ergebnisobjekte und startet keine Folgeoperation.
+
+    .PARAMETER Result
+    Erweiterte Vergleichsergebnisse aus Invoke-GovernanceRelationshipComparison -AssessmentContract.
+
+    .OUTPUTS
+    Kein Rückgabewert. Schreibt Gesamt-, Member-, Handlungs-, Onboarding- und Fehlerabschnitte über Write-Log.
+
+    .NOTES
+    Empfehlungen nennen ausschließlich die finalen sichtbaren Optionen [1], [5] und [6].
+    #>
+    param(
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $Result = @()
+    )
+
+    $overview = Get-GovernanceMaintenanceOverview -Result $Result
+    Write-Log -Message ''
+    Write-Log -Message 'BEZIEHUNGSPFLEGE - VERGLEICHSERGEBNIS'
+    Write-Log -Message '-------------------------------------'
+    Write-Log -Message "Verarbeitete Member:         $($overview.ProcessedMembers)"
+    Write-Log -Message "Erfolgreich geprüft:         $($overview.SuccessfulMembers)"
+    Write-Log -Message "Fehlgeschlagene Member:      $($overview.FailedMembers)"
+    Write-Log -Message "Onboarding erforderlich:     $($overview.OnboardingRequiredMembers)"
+    Write-Log -Message "Onboarding ausstehend:       $($overview.PendingOnboardingMembers)"
+    Write-Log -Message "Member mit Handlungsbedarf:  $($overview.ActionableMembers)"
+    Write-Log -Message "Member ohne Handlungsbedarf: $($overview.NoActionMembers)"
+    Write-Log -Message ''
+    Write-Log -Message "Current:                $($overview.Current)"
+    Write-Log -Message "Missing:                $($overview.Missing)"
+    Write-Log -Message "Stale:                  $($overview.Stale)"
+    Write-Log -Message "PendingRequest:         $($overview.PendingRequest)"
+    Write-Log -Message "Orphan:                 $($overview.Orphan)"
+    Write-Log -Message "Empty:                  $($overview.Empty)"
+    Write-Log -Message "OtherGroup:             $($overview.OtherGroup)"
+    Write-Log -Message "Doppelte Beziehungen:   $($overview.DuplicateRelationships)"
+    Write-Log -Message "Doppelte Requests:      $($overview.DuplicateRequests)"
+    Write-Log -Message "Unklarer Requeststatus: $($overview.UnknownRequest)"
+    Write-Log -Message "Daten nicht verfügbar:  $($overview.DataUnavailable)"
+
+    $maintenanceRows = @(
+        $overview.MemberRows |
+            Where-Object { [string] $_.AssessmentState -eq 'Maintenance' }
+    )
+
+    if ($maintenanceRows.Count -gt 0) {
+        Write-Log -Message ''
+        Write-Log -Message 'MEMBER-ÜBERSICHT'
+        Write-Log -Message '----------------'
+
+        for ($index = 0; $index -lt $maintenanceRows.Count; $index++) {
+            $row = $maintenanceRows[$index]
+            $memberIdentity = Format-GovernanceMemberIdentity -Identity $row
+            Write-Log -Message "[$($index + 1)] $memberIdentity"
+            Write-Log -Indent 1 -Message "Current:        $($row.Current)"
+            Write-Log -Indent 1 -Message "Missing:        $($row.Missing)"
+            Write-Log -Indent 1 -Message "Stale:          $($row.Stale)"
+            Write-Log -Indent 1 -Message "PendingRequest: $($row.PendingRequest)"
+            Write-Log -Indent 1 -Message "Orphan:         $($row.Orphan)"
+            Write-Log -Indent 1 -Message "Empty:          $($row.Empty)"
+            Write-Log -Indent 1 -Message "OtherGroup:     $($row.OtherGroup)"
+
+            if ([int] $row.DuplicateRelationships -gt 0 -or [int] $row.DuplicateRequests -gt 0) {
+                Write-Log -Indent 1 -Message (
+                    "Duplikate: Beziehungen $($row.DuplicateRelationships), Requests $($row.DuplicateRequests)"
+                )
+            }
+
+            if ([int] $row.DataUnavailable -gt 0) {
+                Write-Log -Indent 1 -Message "Daten nicht verfügbar: $($row.DataUnavailable)"
+            }
+
+            if ([int] $row.UnknownRequest -gt 0) {
+                Write-Log -Indent 1 -Message "Unklarer Requeststatus: $($row.UnknownRequest)"
+            }
+        }
+    }
+
+    $actionResults = @(
+        $Result |
+            Where-Object {
+                [string] $_.AssessmentState -eq 'Maintenance'
+            }
+    )
+    $actionItems = @(
+        foreach ($memberResult in $actionResults) {
+            foreach ($assessment in @(Get-SafeArray -InputObject $memberResult -Name 'Assessments')) {
+                if (
+                    [bool] (Get-SafeProperty -InputObject $assessment -Name 'ActionRequired' -Default $false) -or
+                    [string] $assessment.RequestState -eq 'Unknown'
+                ) {
+                    [pscustomobject]@{
+                        Member     = $memberResult
+                        Assessment = $assessment
+                    }
+                }
+            }
+        }
+    )
+
+    if ($actionItems.Count -gt 0) {
+        Write-Log -Message ''
+        Write-Log -Message 'HANDLUNGSBEDARF'
+        Write-Log -Message '---------------'
+
+        foreach ($entry in $actionItems) {
+            $assessment = $entry.Assessment
+            $member = $entry.Member
+            $templateText = [string] $assessment.TemplateDisplayName
+
+            if ([string]::IsNullOrWhiteSpace($templateText)) {
+                $templateText = [string] $assessment.TemplateId
+            }
+
+            $memberIdentity = Format-GovernanceMemberIdentity -Identity $member
+            Write-Log -Message "$memberIdentity | $templateText"
+            Write-Log -Indent 1 -Message (
+                "Beziehungszustand: $($assessment.RelationshipState); " +
+                "Requestzustand: $($assessment.RequestState)"
+            )
+            Write-Log -Indent 1 -Message ([string] $assessment.ClassificationReason)
+
+            $assessmentDiagnostics = @(
+                Get-SafeArray -InputObject $assessment -Name 'Diagnostics'
+            )
+
+            if ($assessmentDiagnostics.Count -gt 0) {
+                Write-Log -Indent 1 -Message "Diagnose: $($assessmentDiagnostics -join ' ')"
+            }
+        }
+    }
+
+    if (@($overview.OnboardingRequired).Count -gt 0) {
+        Write-Log -Message ''
+        Write-Log -Message 'ONBOARDING ERFORDERLICH'
+        Write-Log -Message '-----------------------'
+
+        for ($index = 0; $index -lt @($overview.OnboardingRequired).Count; $index++) {
+            $row = @($overview.OnboardingRequired)[$index]
+            $memberIdentity = Format-GovernanceMemberIdentity -Identity $row
+            Write-Log -Message "[$($index + 1)] $memberIdentity"
+            Write-Log -Indent 1 -Message 'Nächster Schritt: Option [1] Invoke-GovernanceTenantOnboarding'
+        }
+    }
+
+    if (@($overview.PendingOnboarding).Count -gt 0) {
+        Write-Log -Message ''
+        Write-Log -Message 'AUSSTEHENDES ONBOARDING'
+        Write-Log -Message '-----------------------'
+
+        for ($index = 0; $index -lt @($overview.PendingOnboarding).Count; $index++) {
+            $row = @($overview.PendingOnboarding)[$index]
+            $memberIdentity = Format-GovernanceMemberIdentity -Identity $row
+            Write-Log -Message "[$($index + 1)] $memberIdentity"
+            Write-Log -Indent 1 -Message 'Nächster Schritt: Option [1] Invoke-GovernanceTenantOnboarding'
+        }
+    }
+
+    if (@($overview.FailedMember).Count -gt 0) {
+        Write-Log -Message ''
+        Write-Log -Message 'FEHLGESCHLAGENE MEMBER'
+        Write-Log -Message '----------------------'
+
+        for ($index = 0; $index -lt @($overview.FailedMember).Count; $index++) {
+            $failure = @($overview.FailedMember)[$index]
+            $memberIdentity = Format-GovernanceMemberIdentity -Identity $failure
+            Write-Log -Message "[$($index + 1)] $memberIdentity"
+            Write-Log -Indent 1 -Message "Fehler: $(Protect-SensitiveText -Value $failure.Message)"
+        }
+    }
+
+    Write-Log -Message ''
+    Write-Log -Message 'NÄCHSTE SCHRITTE'
+    Write-Log -Message '----------------'
+
+    if (@($overview.OnboardingRequired).Count + @($overview.PendingOnboarding).Count -gt 0) {
+        Write-Log -Message 'Option [1] Invoke-GovernanceTenantOnboarding für die angezeigten Onboarding-Fälle verwenden.'
+    }
+
+    $updateWork = 0
+
+    foreach ($maintenanceResult in $actionResults) {
+        $maintenanceCounts = Get-SafeProperty -InputObject $maintenanceResult -Name 'Counts'
+
+        if ($null -ne $maintenanceCounts) {
+            $updateWork += (
+                [int] (Get-SafeProperty -InputObject $maintenanceCounts -Name 'Missing' -Default 0) +
+                [int] (Get-SafeProperty -InputObject $maintenanceCounts -Name 'Stale' -Default 0) +
+                [int] (Get-SafeProperty -InputObject $maintenanceCounts -Name 'PendingRequest' -Default 0)
+            )
+        }
+        else {
+            $maintenanceAssessments = @(Get-SafeArray -InputObject $maintenanceResult -Name 'Assessments')
+            $fallbackCounts = Get-GovernanceComparisonCounts -Assessment $maintenanceAssessments
+            $updateWork += $fallbackCounts.Missing + $fallbackCounts.Stale + $fallbackCounts.PendingRequest
+        }
+    }
+
+    if ($updateWork -gt 0) {
+        Write-Log -Message 'Option [5] Update-GovernanceRelationship verwenden.'
+    }
+
+    $cleanupWork = [int] $overview.Orphan + [int] $overview.Empty
+
+    if ($cleanupWork -gt 0) {
+        Write-Log -Message 'Option [6] Remove-GovernanceRelationshipCandidate verwenden.'
+    }
+
+    if (
+        @($overview.OnboardingRequired).Count -eq 0 -and
+        @($overview.PendingOnboarding).Count -eq 0 -and
+        [int] $overview.ActionableMembers -eq 0 -and
+        [int] $overview.FailedMembers -eq 0
+    ) {
+        Write-Log -Message 'Es ist keine Aktion erforderlich.'
+    }
+
+    if ([int] $overview.FailedMembers -gt 0) {
+        Write-Log -Message (
+            'Die Gesamtbewertung ist unvollständig. Fehlgeschlagene Member müssen geprüft werden.'
+        )
+    }
+}
+
+function Read-GovernanceUpdatePlanDecision {
+    <#
+    .SYNOPSIS
+    Bestätigt den vollständig angezeigten Update-Plan vor dem ersten POST mit F oder A.
+
+    .DESCRIPTION
+    Diese reine Konsolenentscheidung gehört ausschließlich zu sichtbarer Option [5]. Sie zeigt keine Rohobjekte und
+    fragt nur nach Fortfahren oder Abbrechen. Eine leere oder ungültige Eingabe wird wiederholt. In nicht interaktiven
+    Aufrufen fehlt die Entscheidung; Automatisierung muss -Confirm:$false beziehungsweise den vorhandenen
+    Automatisierungsschalter ausdrücklich setzen. Die Funktion ruft weder Engine noch Microsoft Graph auf.
+
+    .PARAMETER MemberPlan
+    Bereits vollständig berechnete Member- und Item-Pläne.
+
+    .PARAMETER HostUi
+    Optionale Host-UI für Offline-Pester-Tests.
+
+    .OUTPUTS
+    System.String. Continue oder Abort.
+
+    .NOTES
+    Die Planbestätigung ist von den späteren Request-Bestätigungen J/A/N/K/S/? getrennt.
+    #>
+    param(
+        [AllowEmptyCollection()]
+        [object[]] $MemberPlan = @(),
+
+        [AllowNull()]
+        [object] $HostUi = $null
+    )
+
+    if ($null -eq $HostUi -and -not (Test-InteractiveHost)) {
+        throw (
+            'Der Aktualisierungsplan erfordert eine interaktive Bestätigung. Für nicht interaktive Ausführung ' +
+            '-Confirm:$false verwenden.'
+        )
+    }
+
+    $ui = if ($null -ne $HostUi) { $HostUi } else { $Host.UI }
+    Write-Log -Message ''
+    Write-Log -Message 'PLAN BESTÄTIGEN'
+    Write-Log -Message '--------------'
+
+    foreach ($line in @(
+            '[F] Fortfahren'
+            '[A] Abbrechen'
+        )) {
+        Write-Log -Message $line -ConsoleLine @(New-ConsoleSegment -Text $line)
+    }
+
+    while ($true) {
+        $answer = ([string] $ui.ReadLine()).Trim().ToUpperInvariant()
+
+        switch ($answer) {
+            'F' { return 'Continue' }
+            'A' { return 'Abort' }
+        }
+
+        Write-Log -Level WARN -Message 'Bitte [F] Fortfahren oder [A] Abbrechen auswählen.'
+    }
+}
+
+function Write-GovernanceMaintenanceUpdatePlan {
+    <#
+    .SYNOPSIS
+    Rendert den schreibfreien Aktualisierungsplan mit jedem Member, jedem Template-Item und abgestimmten Zählern.
+
+    .DESCRIPTION
+    Diese reine Konsolenfunktion der sichtbaren Option [5] wird vor der F/A-Entscheidung aufgerufen. Gesamt- und
+    Memberzähler stammen ausschließlich aus Get-GovernanceMaintenanceUpdatePlanOverview und damit aus derselben
+    Items-Sammlung, die die Ausführung verwendet. Jede Memberzeile zeigt die konfigurierte Identität. Jedes ausführbare,
+    blockierte, ausgeschlossene, nur zu bereinigende oder nur zu onboardende Item wird mit Zustand, Version,
+    statusbewusstem Requestzustand, Aktion, Request- und Beziehungsevidenz angezeigt; blockierte Items zusätzlich mit
+    strukturiertem Grund, Diagnose und nächstem Schritt, ausgeschlossene OtherGroup-Items mit dem Hinweis, dass sie kein
+    Fehler sind. Liegt Request-Historie vor, folgt der informative Abschnitt REQUEST-HISTORIE mit Zählern, höchstens
+    fünf angenommenen Request-IDs und Hinweisen; Einzelrequests erscheinen nur mit -Diagnostic als Detailzeilen.
+    Aktuelle Items erscheinen nur als Zähler. Ein negatives Konsistenzergebnis wird sichtbar ausgegeben. Die Funktion
+    verändert weder Plan noch Tenant, ruft Microsoft Graph nicht auf und gibt keine Rohobjekte aus.
+
+    .PARAMETER MemberPlan
+    Ergebnisse aus New-GovernanceMaintenanceUpdatePlan.
+
+    .PARAMETER Consistency
+    Optionales Ergebnis aus Test-GovernanceMaintenanceUpdatePlanConsistency.
+
+    .OUTPUTS
+    Kein Rückgabewert.
+
+    .NOTES
+    Die Schleifenvariablen heißen bewusst nicht $memberPlan: PowerShell-Variablen sind nicht case-sensitiv, und die
+    [object[]]-Typbindung des Parameters würde jedes Planobjekt in ein Array umwandeln.
+    #>
+    param(
+        [AllowEmptyCollection()]
+        [object[]] $MemberPlan = @(),
+
+        [AllowNull()]
+        [object] $Consistency = $null
+    )
+
+    $planOverview = Get-GovernanceMaintenanceUpdatePlanOverview -MemberPlan $MemberPlan
+    $versionArrow = if ((Get-ConsoleStyle).Unicode) { [string] [char] 0x2192 } else { '->' }
+    $formatLine = {
+        param(
+            [string] $Label,
+
+            [AllowNull()]
+            [object] $Value,
+
+            [int] $Width
+        )
+
+        $Label.PadRight([Math]::Max($Width, $Label.Length + 1)) + [string] $Value
+    }
+
+    Write-Log -Message ''
+    Write-Log -Message 'AKTUALISIERUNGSPLAN'
+    Write-Log -Message '-------------------'
+
+    foreach ($summaryEntry in @(
+            @{ Label = 'Ausgewählte Member:'; Value = $planOverview.SelectedMembers }
+            @{ Label = 'Betroffene Member:'; Value = $planOverview.AffectedMembers }
+            @{ Label = 'Updates erforderlich:'; Value = $planOverview.UpdatesRequired }
+            @{ Label = 'Bereits ausstehend:'; Value = $planOverview.ExistingPending }
+            @{ Label = 'Neu anzulegende Requests:'; Value = $planOverview.NewRequests }
+            @{ Label = 'Blockierte Member:'; Value = $planOverview.BlockedMembers }
+            @{ Label = 'Blockierte Elemente:'; Value = $planOverview.BlockedItems }
+        )) {
+        Write-Log -Message (& $formatLine $summaryEntry.Label $summaryEntry.Value 27)
+    }
+
+    if ([int] $planOverview.AcceptedUnverified -gt 0) {
+        Write-Log -Message (
+            & $formatLine 'Bereits angenommen, nur Verifikation:' $planOverview.AcceptedUnverified 27
+        )
+    }
+
+    if ([int] $planOverview.ExcludedItems -gt 0) {
+        Write-Log -Message (& $formatLine 'Ausgeschlossene Elemente:' $planOverview.ExcludedItems 27)
+    }
+
+    $planRows = @($planOverview.MemberRows)
+
+    for ($rowIndex = 0; $rowIndex -lt $planRows.Count; $rowIndex++) {
+        $planRow = $planRows[$rowIndex]
+        $memberNumber = $rowIndex + 1
+        Write-Log -Message ''
+        Write-Log -Message "[$memberNumber] $(Format-GovernanceMemberIdentity -Identity $planRow)"
+        Write-Log -Indent 2 -Message (& $formatLine 'Missing:' $planRow.Missing 12)
+        Write-Log -Indent 2 -Message (& $formatLine 'Stale:' $planRow.Stale 12)
+        Write-Log -Indent 2 -Message (& $formatLine 'Pending:' $planRow.ExistingPending 12)
+        Write-Log -Indent 2 -Message (& $formatLine 'Blockiert:' $planRow.BlockedItems 12)
+
+        foreach ($optionalCounter in @(
+                @{ Label = 'Angenommen:'; Value = [int] $planRow.AcceptedUnverified }
+                @{ Label = 'Aktuell:'; Value = [int] $planRow.Current }
+                @{ Label = 'Ausgeschlossen:'; Value = [int] $planRow.ExcludedItems }
+                @{ Label = 'Nur Bereinigung:'; Value = [int] $planRow.CleanupOnly }
+                @{ Label = 'Nur Onboarding:'; Value = [int] $planRow.OnboardingOnly }
+            )) {
+            if ($optionalCounter.Value -gt 0) {
+                Write-Log -Indent 2 -Message (& $formatLine $optionalCounter.Label $optionalCounter.Value 12)
+            }
+        }
+
+        $rowItems = @($planRow.Items)
+        $displayItems = @(
+            $rowItems |
+                Where-Object {
+                    [string] (Get-SafeProperty -InputObject $_ -Name 'State') -in $script:MaintenanceActionableStates
+                }
+            $rowItems |
+                Where-Object {
+                    [string] (Get-SafeProperty -InputObject $_ -Name 'State') -in $script:MaintenanceBlockedStates
+                }
+            $rowItems |
+                Where-Object {
+                    $displayState = [string] (Get-SafeProperty -InputObject $_ -Name 'State')
+                    $displayState -ne 'Current' -and
+                    $displayState -notin $script:MaintenanceActionableStates -and
+                    $displayState -notin $script:MaintenanceBlockedStates
+                }
+        )
+
+        if ($displayItems.Count -eq 0) {
+            Write-Log -Indent 2 -Message 'Keine fehlenden, veralteten oder blockierten Elemente.'
+            continue
+        }
+
+        for ($itemIndex = 0; $itemIndex -lt $displayItems.Count; $itemIndex++) {
+            $displayItem = $displayItems[$itemIndex]
+            $presentation = Get-GovernanceMaintenanceUpdateItemPresentation -Item $displayItem
+            $itemMarker = "[$memberNumber.$($itemIndex + 1)]"
+            $detailPrefix = ' ' * ($itemMarker.Length + 1)
+            $itemTemplateId = [string] (Get-SafeProperty -InputObject $displayItem -Name 'TemplateId')
+            $baselineIds = @(Get-SafeArray -InputObject $displayItem -Name 'InitialRelationshipIds')
+            $baselineVersionValue = Get-SafeProperty -InputObject $displayItem -Name 'InitialRelationshipVersions'
+            $baselineVersions = [object[]] @()
+
+            if ($null -ne $baselineVersionValue) {
+                $baselineVersions = [object[]] @($baselineVersionValue)
+            }
+
+            $detailLines = [System.Collections.Generic.List[string]]::new()
+            $detailLines.Add((& $formatLine 'Zustand:' $presentation.StateText 18))
+
+            if (-not [string]::IsNullOrWhiteSpace($itemTemplateId)) {
+                $desiredVersion = Get-SafeProperty -InputObject $displayItem -Name 'DesiredVersion'
+                $knownBaselineVersions = @($baselineVersions | Where-Object { $null -ne $_ })
+                $fromText = if ($baselineIds.Count -eq 0) {
+                    'Keine aktive Beziehung'
+                }
+                elseif ($knownBaselineVersions.Count -eq 0) {
+                    'unbekannt'
+                }
+                else {
+                    @($knownBaselineVersions | ForEach-Object { [string] $_ }) -join ', '
+                }
+                $versionText = if ($null -ne $desiredVersion) {
+                    "$fromText $versionArrow $desiredVersion"
+                }
+                elseif ($baselineIds.Count -gt 0) {
+                    $fromText
+                }
+                else {
+                    "$fromText $versionArrow nicht lesbar"
+                }
+                $detailLines.Add((& $formatLine 'Version:' $versionText 18))
+            }
+
+            $initialRequestState = [string] (
+                Get-SafeProperty -InputObject $displayItem -Name 'InitialRequestState'
+            )
+            $planRequestState = [string] (Get-SafeProperty -InputObject $displayItem -Name 'RequestState')
+
+            if ([string]::IsNullOrWhiteSpace($planRequestState)) {
+                $planRequestState = $initialRequestState
+            }
+
+            if (
+                -not [string]::IsNullOrWhiteSpace($planRequestState) -and
+                (-not [string]::IsNullOrWhiteSpace($itemTemplateId) -or $planRequestState -ne 'None')
+            ) {
+                $detailLines.Add((& $formatLine 'Requestzustand:' $planRequestState 18))
+            }
+
+            $detailLines.Add((& $formatLine 'Aktion:' $presentation.ActionText 18))
+            $planRequestId = [string] (Get-SafeProperty -InputObject $displayItem -Name 'RequestId')
+
+            if (-not [string]::IsNullOrWhiteSpace($planRequestId)) {
+                $requestText = $planRequestId
+                $snapshotVersion = Get-SafeProperty -InputObject $displayItem -Name 'RequestSnapshotVersion'
+
+                if ($null -ne $snapshotVersion) {
+                    $requestText += " | Snapshot-Version $snapshotVersion"
+                }
+
+                if ([string] (Get-SafeProperty -InputObject $displayItem -Name 'State') -eq 'Accepted_Unverified') {
+                    $requestText += ' | bereits angenommen'
+                }
+
+                $detailLines.Add((& $formatLine 'Request:' $requestText 18))
+            }
+
+            if ($baselineIds.Count -gt 0) {
+                $evidenceParameters = @{
+                    RelationshipId      = $baselineIds
+                    RelationshipVersion = $baselineVersions
+                }
+                $relationshipText = Format-GovernanceRelationshipEvidence @evidenceParameters
+                $detailLines.Add((& $formatLine 'Beziehung:' $relationshipText 18))
+            }
+
+            if ($presentation.Blocked) {
+                $detailLines.Add((& $formatLine 'Grund:' $presentation.BlockReason 18))
+
+                foreach ($blockDiagnostic in @(Get-SafeArray -InputObject $displayItem -Name 'Diagnostics')) {
+                    $detailLines.Add((& $formatLine 'Diagnose:' ([string] $blockDiagnostic) 18))
+                }
+
+                $detailLines.Add((& $formatLine 'Nächster Schritt:' $presentation.Recommendation 18))
+            }
+            elseif ($presentation.Category -eq 'Ausgeschlossen') {
+                $excludedReason = ([string] (Get-SafeProperty -InputObject $displayItem -Name 'Reason')).Trim()
+                $excludedText = ('Ausgeschlossen, kein Fehler. ' + $excludedReason).Trim()
+                $detailLines.Add((& $formatLine 'Hinweis:' $excludedText 18))
+            }
+            elseif ($presentation.Category -in @('Nur Bereinigung', 'Nur Onboarding')) {
+                $infoReason = ([string] (Get-SafeProperty -InputObject $displayItem -Name 'Reason')).Trim()
+
+                if (-not [string]::IsNullOrWhiteSpace($infoReason)) {
+                    $detailLines.Add((& $formatLine 'Grund:' $infoReason 18))
+                }
+
+                $detailLines.Add((& $formatLine 'Nächster Schritt:' $presentation.Recommendation 18))
+            }
+
+            # Request-Historie: nur Zähler, relevante IDs und Hinweise; Einzelrequests erscheinen nur mit -Diagnostic.
+            $historyRecords = @(Get-SafeArray -InputObject $displayItem -Name 'AcceptedRequestHistory')
+            $historyCounts = [ordered]@{
+                Accepted       = [int] (Get-SafeProperty -InputObject $displayItem -Name 'AcceptedRequestCount' -Default 0)
+                Pending        = @(Get-SafeArray -InputObject $displayItem -Name 'PendingRequests').Count
+                Conflicting    = @(Get-SafeArray -InputObject $displayItem -Name 'ConflictingPendingRequests').Count
+                Awaiting       = @(
+                    $historyRecords |
+                        Where-Object { [string] $_.LifecycleState -eq 'AcceptedAwaitingVerification' }
+                ).Count
+                Rejected       = @(Get-SafeArray -InputObject $displayItem -Name 'RejectedRequestHistory').Count
+                Expired        = @(Get-SafeArray -InputObject $displayItem -Name 'ExpiredRequestHistory').Count
+                OtherCompleted = @(Get-SafeArray -InputObject $displayItem -Name 'OtherCompletedRequestHistory').Count
+                Unknown        = @(Get-SafeArray -InputObject $displayItem -Name 'UnknownStatusRequests').Count
+            }
+            $historyDetailLines = [System.Collections.Generic.List[string]]::new()
+            $historyPresent = (
+                $historyCounts.Accepted + $historyCounts.Rejected + $historyCounts.Expired +
+                $historyCounts.OtherCompleted + $historyCounts.Unknown
+            ) -gt 0
+
+            if (-not [string]::IsNullOrWhiteSpace($itemTemplateId) -and $historyPresent) {
+                $detailLines.Add('')
+                $detailLines.Add('REQUEST-HISTORIE')
+                $detailLines.Add('----------------')
+                $detailLines.Add((& $formatLine 'Angenommene historische Requests:' $historyCounts.Accepted 34))
+                $detailLines.Add((& $formatLine 'Aktuell ausstehende Requests:' $historyCounts.Pending 34))
+
+                foreach ($optionalHistoryCounter in @(
+                        @{ Label = 'Widersprüchlich ausstehend:'; Value = $historyCounts.Conflicting }
+                        @{ Label = 'Davon Verifikation ausstehend:'; Value = $historyCounts.Awaiting }
+                        @{ Label = 'Abgelehnte Requests:'; Value = $historyCounts.Rejected }
+                        @{ Label = 'Abgelaufene Requests:'; Value = $historyCounts.Expired }
+                        @{ Label = 'Sonstige abgeschlossene Requests:'; Value = $historyCounts.OtherCompleted }
+                        @{ Label = 'Unbekannter Status:'; Value = $historyCounts.Unknown }
+                    )) {
+                    if ([int] $optionalHistoryCounter.Value -gt 0) {
+                        $detailLines.Add((& $formatLine $optionalHistoryCounter.Label $optionalHistoryCounter.Value 34))
+                    }
+                }
+
+                $sortedHistory = @(
+                    $historyRecords |
+                        Sort-Object -Descending -Property @{
+                            Expression = {
+                                if ($null -ne $_.CreatedDateTime) {
+                                    [DateTime] $_.CreatedDateTime
+                                }
+                                else {
+                                    [DateTime]::MinValue
+                                }
+                            }
+                        }
+                )
+                $historyIds = @(
+                    $sortedHistory |
+                        ForEach-Object { [string] $_.RequestId } |
+                        Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+                )
+
+                if ($historyIds.Count -gt 0) {
+                    $historyIdLimit = 5
+                    $shownIds = @($historyIds | Select-Object -First $historyIdLimit) -join ', '
+
+                    if ($historyIds.Count -gt $historyIdLimit) {
+                        $shownIds += " (+$($historyIds.Count - $historyIdLimit) weitere)"
+                    }
+
+                    $detailLines.Add((& $formatLine 'Angenommene Request-IDs:' $shownIds 34))
+                }
+
+                foreach ($historyNote in @(Get-SafeArray -InputObject $displayItem -Name 'RequestHistoryNotes')) {
+                    $detailLines.Add((& $formatLine 'Hinweis:' ([string] $historyNote) 34))
+                }
+
+                foreach ($historyRecord in $sortedHistory) {
+                    $createdText = if ($null -ne $historyRecord.CreatedDateTime) {
+                        ([DateTime] $historyRecord.CreatedDateTime).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+                    }
+                    else {
+                        'unbekannt'
+                    }
+                    $recordVersionText = Get-VersionText -Value $historyRecord.PolicyTemplateVersion
+                    $recordText = (
+                        "Request $($historyRecord.RequestId) | Version $recordVersionText | erstellt $createdText | " +
+                        "$($historyRecord.LifecycleState) | $($historyRecord.LifecycleCorrelation)"
+                    )
+
+                    if ($null -ne $historyRecord.AcceptedDateTime) {
+                        $acceptedText = ([DateTime] $historyRecord.AcceptedDateTime).ToUniversalTime().ToString(
+                            'yyyy-MM-ddTHH:mm:ssZ'
+                        )
+                        $recordText += " | angenommen $acceptedText"
+                    }
+                    $linkedIds = @($historyRecord.CorrelatedRelationshipIds | Where-Object { $_ })
+                    $possibleIds = @($historyRecord.CandidateRelationshipIds | Where-Object { $_ })
+
+                    if ($linkedIds.Count -gt 0) {
+                        $recordText += " | Beziehung: $($linkedIds -join ', ')"
+                    }
+                    elseif ($possibleIds.Count -gt 0) {
+                        $recordText += " | Mögliche Beziehungen: $($possibleIds -join ', ')"
+                    }
+
+                    $historyDetailLines.Add($recordText)
+                }
+            }
+
+            Write-Log -Message ''
+            Write-Log -Indent 2 -Message "$itemMarker $(Format-GovernanceMaintenanceItemLabel -Item $displayItem)"
+
+            foreach ($detailLine in $detailLines) {
+                Write-Log -Indent 2 -Message ($detailPrefix + $detailLine)
+            }
+
+            foreach ($historyDetailLine in $historyDetailLines) {
+                Write-Log -Indent 2 -Detail -Message ($detailPrefix + $historyDetailLine)
+            }
+        }
+    }
+
+    $planConsistent = [bool] (Get-SafeProperty -InputObject $Consistency -Name 'Consistent' -Default $true)
+
+    if ($null -ne $Consistency -and -not $planConsistent) {
+        Write-Log -Message ''
+        Write-Log -Level ERROR -Message 'PLAN-KONSISTENZPRÜFUNG FEHLGESCHLAGEN'
+        Write-Log -Message '-------------------------------------'
+        Write-Log -Message 'Die angezeigten Elemente stimmen nicht mit den Plan-Zählern überein.'
+        Write-Log -Message (
+            'Es wird keine Bestätigung angeboten, kein Member angemeldet und keine Graph-Schreibanforderung gesendet.'
+        )
+
+        foreach ($consistencyDiagnostic in @(Get-SafeArray -InputObject $Consistency -Name 'Diagnostics')) {
+            Write-Log -Indent 1 -Message ([string] $consistencyDiagnostic)
+        }
+    }
+}
+
+function Format-GovernanceMaintenanceItemLabel {
+    <#
+    .SYNOPSIS
+    Liefert die Template-Bezeichnung eines Update-Items für Plan- und Ergebnisdarstellung von Option [5].
+
+    .DESCRIPTION
+    Diese reine Präsentationshilfe verwendet den Template-Anzeigenamen und ersatzweise die Template-ID. Items ohne
+    Template-Bezug, etwa Konfigurations-, Bewertungs- oder Onboarding-Items, werden als Member-Ebene bezeichnet. Es wird
+    kein Name abgeleitet oder geraten, kein Objekt verändert und Microsoft Graph nicht aufgerufen.
+
+    .PARAMETER Item
+    Update-Item aus dem Aktualisierungsplan oder -ergebnis.
+
+    .OUTPUTS
+    System.String.
+
+    .NOTES
+    Verwaiste Beziehungen ohne Template-Namen werden mit ihrer Policy-Template-ID angezeigt.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $Item
+    )
+
+    $itemLabel = ([string] (Get-SafeProperty -InputObject $Item -Name 'TemplateDisplayName')).Trim()
+
+    if ([string]::IsNullOrWhiteSpace($itemLabel)) {
+        $itemLabel = ([string] (Get-SafeProperty -InputObject $Item -Name 'TemplateId')).Trim()
+    }
+
+    if ([string]::IsNullOrWhiteSpace($itemLabel)) {
+        $itemLabel = 'Member-Ebene'
+    }
+
+    return $itemLabel
+}
+
+function Format-GovernanceRelationshipEvidence {
+    <#
+    .SYNOPSIS
+    Formatiert Beziehungs-IDs mit ihren Versionen für Plan- und Ergebnisdarstellung von Option [5].
+
+    .DESCRIPTION
+    Diese reine Präsentationshilfe kombiniert bereits erfasste Beziehungs-IDs und Versionen positionsgleich zu
+    "ID | Version n". Fehlt eine Version, erscheint nur die ID; fehlen alle IDs, wird der übergebene Leertext geliefert.
+    Die Funktion verändert keine Evidenz und ruft Microsoft Graph nicht auf.
+
+    .PARAMETER RelationshipId
+    Beziehungs-IDs in der Reihenfolge ihrer Erfassung.
+
+    .PARAMETER RelationshipVersion
+    Positionsgleiche Snapshot-Versionen; einzelne Werte dürfen $null sein.
+
+    .PARAMETER EmptyText
+    Text, wenn keine Beziehungs-ID vorliegt.
+
+    .OUTPUTS
+    System.String.
+
+    .NOTES
+    Mehrere Beziehungen werden mit Semikolon getrennt und nie zusammengefasst.
+    #>
+    param(
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $RelationshipId = @(),
+
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $RelationshipVersion = @(),
+
+        [string] $EmptyText = 'Keine'
+    )
+
+    $evidenceIds = @($RelationshipId)
+    $evidenceVersions = @($RelationshipVersion)
+    $evidenceTexts = [System.Collections.Generic.List[string]]::new()
+
+    for ($evidenceIndex = 0; $evidenceIndex -lt $evidenceIds.Count; $evidenceIndex++) {
+        $evidenceId = [string] $evidenceIds[$evidenceIndex]
+
+        if ([string]::IsNullOrWhiteSpace($evidenceId)) {
+            continue
+        }
+
+        $evidenceVersion = if ($evidenceIndex -lt $evidenceVersions.Count) {
+            $evidenceVersions[$evidenceIndex]
+        }
+        else {
+            $null
+        }
+
+        if ($null -eq $evidenceVersion -or [string]::IsNullOrWhiteSpace([string] $evidenceVersion)) {
+            $evidenceTexts.Add($evidenceId)
+        }
+        else {
+            $evidenceTexts.Add("$evidenceId | Version $evidenceVersion")
+        }
+    }
+
+    if ($evidenceTexts.Count -eq 0) {
+        return $EmptyText
+    }
+
+    return ($evidenceTexts.ToArray() -join '; ')
+}
+
+function Get-GovernanceMaintenanceTransitionLabel {
+    <#
+    .SYNOPSIS
+    Übersetzt einen TransitionType der sichtbaren Option [5] in die deutsche Operatorbezeichnung.
+
+    .DESCRIPTION
+    Diese reine Präsentationsfunktion bildet die darstellenden TransitionType-Werte auf feste deutsche Texte ab. Sie
+    verändert weder Ergebnis noch Verifikationsregel und ruft Microsoft Graph nicht auf. Ein leerer Wert bedeutet, dass
+    das Item in diesem Lauf nicht ausgeführt wurde; unbekannte Werte werden als nicht verifiziert ausgewiesen.
+
+    .PARAMETER TransitionType
+    InPlaceUpdated, CreatedNewRelationship, ReplacedRelationship, Unchanged, DuplicateFinalRelationships oder Unverified.
+
+    .OUTPUTS
+    System.String.
+
+    .NOTES
+    Die Bezeichnung ist rein informativ; die Erfolgsentscheidung bleibt bei Confirm-GovernanceMaintenanceUpdate.
+    #>
+    param(
+        [AllowEmptyString()]
+        [string] $TransitionType = ''
+    )
+
+    switch ($TransitionType) {
+        'InPlaceUpdated' { return 'Im vorhandenen Beziehungsobjekt aktualisiert' }
+        'CreatedNewRelationship' { return 'Neue Beziehung erstellt' }
+        'ReplacedRelationship' { return 'Beziehung ersetzt' }
+        'Unchanged' { return 'Keine Änderung festgestellt' }
+        'DuplicateFinalRelationships' { return 'Mehrere aktive Endbeziehungen festgestellt' }
+        'Unverified' { return 'Übergang nicht verifiziert' }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($TransitionType)) {
+        return 'Nicht ausgeführt'
+    }
+
+    return 'Übergang nicht verifiziert'
+}
+
+function Write-GovernanceMaintenanceUpdateSummary {
+    <#
+    .SYNOPSIS
+    Rendert das finale normalisierte Ergebnis von sichtbarer Option [5].
+
+    .DESCRIPTION
+    Diese reine Präsentationsfunktion aggregiert Memberstatus, Creation, Acceptance, Verification, Pending und Blocker
+    über Get-GovernanceMaintenanceUpdateOverview. Blockierte Member und blockierte Elemente werden getrennt gezählt;
+    ausgeschlossene OtherGroup-Elemente erscheinen getrennt als Ausgeschlossene Elemente und nie als Fehler. Jeder
+    ausgeführte Beziehungsübergang wird mit Ausgangs- und Endbeziehung, Versionen und TransitionType angezeigt; jedes
+    blockierte Element mit Identität, Template, strukturiertem Grund, Diagnose und nächstem Schritt. Rohobjekte werden
+    nicht ausgegeben. Jede Mitgliedszeile verwendet den konfigurierten Anzeigenamen und den FQDN ohne Duplikat.
+
+    .PARAMETER Result
+    Finale Ergebnisse aus Invoke-GovernanceMaintenanceUpdate.
+
+    .OUTPUTS
+    Kein Rückgabewert.
+
+    .NOTES
+    Empfehlungen verweisen auf [1], [3], [4], [5] und den künftig verfügbaren Cleanup-Bereich [6]. Die
+    Übergangsbezeichnungen ändern keine Verifikationsregel.
+    #>
+    param(
+        [AllowEmptyCollection()]
+        [object[]] $Result = @()
+    )
+
+    $overview = Get-GovernanceMaintenanceUpdateOverview -Result $Result
+    $formatLine = {
+        param(
+            [string] $Label,
+
+            [AllowNull()]
+            [object] $Value,
+
+            [int] $Width
+        )
+
+        $Label.PadRight([Math]::Max($Width, $Label.Length + 1)) + [string] $Value
+    }
+    Write-Log -Message ''
+    Write-Log -Message 'AKTUALISIERUNGSERGEBNIS'
+    Write-Log -Message '-----------------------'
+    Write-Log -Message "Verarbeitete Member:        $($overview.ProcessedMembers)"
+    Write-Log -Message "Aktualisiert:               $($overview.UpdatedMembers)"
+    Write-Log -Message "Bereits aktuell:            $($overview.CurrentMembers)"
+    Write-Log -Message "Teilweise aktualisiert:     $($overview.PartiallyUpdatedMembers)"
+    Write-Log -Message "Genehmigung ausstehend:     $($overview.PendingApprovalMembers)"
+    Write-Log -Message "Übersprungen:               $($overview.SkippedMembers)"
+    Write-Log -Message "Blockierte Member:          $($overview.BlockedMembers)"
+    Write-Log -Message "Fehlgeschlagen:             $($overview.FailedMembers)"
+    Write-Log -Message ''
+    Write-Log -Message "Updates erforderlich:       $($overview.UpdatesRequired)"
+    Write-Log -Message "Requests gefunden:          $($overview.PendingRequestsFound)"
+    Write-Log -Message "Requests erstellt:          $($overview.RequestsCreated)"
+    Write-Log -Message "Request-Erstellung fehlgeschlagen: $($overview.RequestCreationFailed)"
+    Write-Log -Message "Requests angenommen:        $($overview.RequestsAccepted)"
+    Write-Log -Message "Requests übersprungen:      $($overview.RequestsSkipped)"
+    Write-Log -Message "Annahme fehlgeschlagen:      $($overview.RequestAcceptanceFailed)"
+    Write-Log -Message "Beziehungen verifiziert:    $($overview.RelationshipsVerified)"
+    Write-Log -Message "Verifizierung fehlgeschlagen: $($overview.RelationshipVerificationFailed)"
+    Write-Log -Message "Weiterhin ausstehend:       $($overview.RequestsStillPending)"
+    Write-Log -Message "Blockierte Elemente:        $($overview.BlockedItems)"
+
+    if ([int] (Get-SafeProperty -InputObject $overview -Name 'ExcludedItems' -Default 0) -gt 0) {
+        Write-Log -Message "Ausgeschlossene Elemente:   $($overview.ExcludedItems)"
+    }
+
+    if ($overview.AcceptedUnverified -gt 0) {
+        Write-Log -Message "Angenommen, noch unbestätigt: $($overview.AcceptedUnverified)"
+    }
+
+    if (@($overview.MemberRows).Count -gt 0) {
+        Write-Log -Message ''
+        Write-Log -Message 'MEMBER-ÜBERSICHT'
+        Write-Log -Message '----------------'
+
+        for ($index = 0; $index -lt @($overview.MemberRows).Count; $index++) {
+            $row = @($overview.MemberRows)[$index]
+            $identity = Format-GovernanceMemberIdentity -Identity $row
+            $excludedSuffix = ''
+
+            if ([int] (Get-SafeProperty -InputObject $row -Name 'ExcludedItems' -Default 0) -gt 0) {
+                $excludedSuffix = " | Ausgeschlossen $($row.ExcludedItems)"
+            }
+
+            Write-Log -Message "[$($index + 1)] $identity | $($row.Status)"
+            Write-Log -Indent 1 -Message (
+                "Updates $($row.UpdatesRequired) | Verifiziert $($row.RelationshipsVerified) | " +
+                "Ausstehend $($row.RequestsStillPending) | Blockierte Elemente $($row.BlockedItems)$excludedSuffix"
+            )
+
+            if (-not [string]::IsNullOrWhiteSpace([string] $row.Error)) {
+                Write-Log -Indent 1 -Message "Fehler: $(Protect-SensitiveText -Value $row.Error)"
+            }
+        }
+    }
+
+    $transitionRows = @(Get-SafeArray -InputObject $overview -Name 'Transitions')
+
+    if ($transitionRows.Count -gt 0) {
+        Write-Log -Message ''
+        Write-Log -Message 'BEZIEHUNGSÜBERGANG'
+        Write-Log -Message '------------------'
+
+        for ($transitionIndex = 0; $transitionIndex -lt $transitionRows.Count; $transitionIndex++) {
+            $transitionRow = $transitionRows[$transitionIndex]
+            $baselineParameters = @{
+                RelationshipId      = @($transitionRow.InitialRelationshipIds)
+                RelationshipVersion = @($transitionRow.InitialRelationshipVersions)
+                EmptyText           = 'Keine'
+            }
+            $finalParameters = @{
+                RelationshipId      = @($transitionRow.FinalRelationshipIds)
+                RelationshipVersion = @($transitionRow.FinalRelationshipVersions)
+                EmptyText           = 'Keine verifizierte Endbeziehung'
+            }
+            $targetVersion = if ($null -ne $transitionRow.DesiredVersion) {
+                [string] $transitionRow.DesiredVersion
+            }
+            else {
+                'nicht lesbar'
+            }
+            Write-Log -Message ''
+            Write-Log -Message (
+                "[$($transitionIndex + 1)] " +
+                (& $formatLine 'Member:' (Format-GovernanceMemberIdentity -Identity $transitionRow) 20)
+            )
+            Write-Log -Indent 2 -Message (
+                & $formatLine 'Template:' (Format-GovernanceMaintenanceItemLabel -Item $transitionRow) 20
+            )
+            Write-Log -Indent 2 -Message (& $formatLine 'Zielversion:' $targetVersion 20)
+            Write-Log -Indent 2 -Message (
+                & $formatLine 'Ausgangsbeziehung:' (Format-GovernanceRelationshipEvidence @baselineParameters) 20
+            )
+            Write-Log -Indent 2 -Message (
+                & $formatLine 'Endbeziehung:' (Format-GovernanceRelationshipEvidence @finalParameters) 20
+            )
+            Write-Log -Indent 2 -Message (
+                & $formatLine 'Übergang:' (
+                    Get-GovernanceMaintenanceTransitionLabel -TransitionType ([string] $transitionRow.TransitionType)
+                ) 20
+            )
+        }
+    }
+
+    $blockedRows = @(Get-SafeArray -InputObject $overview -Name 'BlockedItemDetails')
+
+    if ($blockedRows.Count -gt 0) {
+        Write-Log -Message ''
+        Write-Log -Message 'BLOCKIERTE ELEMENTE'
+        Write-Log -Message '-------------------'
+
+        for ($blockedIndex = 0; $blockedIndex -lt $blockedRows.Count; $blockedIndex++) {
+            $blockedRow = $blockedRows[$blockedIndex]
+            Write-Log -Message ''
+            Write-Log -Message (
+                "[$($blockedIndex + 1)] $(Format-GovernanceMemberIdentity -Identity $blockedRow) | " +
+                (Format-GovernanceMaintenanceItemLabel -Item $blockedRow)
+            )
+            Write-Log -Indent 2 -Message (& $formatLine 'Zustand:' $blockedRow.StateText 18)
+            $blockedRequestState = [string] (Get-SafeProperty -InputObject $blockedRow -Name 'RequestState')
+
+            if ([string]::IsNullOrWhiteSpace($blockedRequestState)) {
+                $blockedRequestState = [string] $blockedRow.InitialRequestState
+            }
+
+            if (
+                -not [string]::IsNullOrWhiteSpace($blockedRequestState) -and
+                $blockedRequestState -ne 'None'
+            ) {
+                Write-Log -Indent 2 -Message (& $formatLine 'Requestzustand:' $blockedRequestState 18)
+            }
+
+            Write-Log -Indent 2 -Message (& $formatLine 'Grund:' $blockedRow.Reason 18)
+
+            foreach ($blockedDiagnostic in @($blockedRow.Diagnostics | Where-Object { $null -ne $_ })) {
+                Write-Log -Indent 2 -Message (& $formatLine 'Diagnose:' ([string] $blockedDiagnostic) 18)
+            }
+
+            Write-Log -Indent 2 -Message (& $formatLine 'Nächster Schritt:' $blockedRow.Recommendation 18)
+        }
+    }
+
+    Write-Log -Message ''
+    Write-Log -Message 'NÄCHSTE SCHRITTE'
+    Write-Log -Message '----------------'
+
+    if (
+        $overview.PendingApprovalMembers -gt 0 -or
+        $overview.RequestsStillPending -gt 0 -or
+        $overview.AcceptedUnverified -gt 0
+    ) {
+        Write-Log -Message 'Option [5] erneut ausführen, um gültige ausstehende Requests oder Verifikationen fortzusetzen.'
+    }
+
+    if (
+        $overview.RequestCreationFailed -gt 0 -or
+        $overview.RequestAcceptanceFailed -gt 0 -or
+        $overview.RelationshipVerificationFailed -gt 0
+    ) {
+        Write-Log -Message 'Fehlgeschlagene Schritte anhand der Diagnose prüfen und Option [5] danach erneut ausführen.'
+    }
+
+    if (
+        @(
+            $overview.Items |
+                Where-Object {
+                    [string] $_.State -eq 'OnboardingOnly'
+                }
+        ).Count -gt 0
+    ) {
+        Write-Log -Message 'Option [1] für Initial- oder ausstehendes Onboarding verwenden.'
+    }
+
+    if (
+        @(
+            $overview.Items |
+                Where-Object {
+                    [string] $_.State -eq 'CleanupOnly'
+                }
+        ).Count -gt 0
+    ) {
+        Write-Log -Message 'Orphan/Empty bleibt unverändert; Option [6] Remove-GovernanceRelationshipCandidate verwenden.'
+    }
+
+    if ([int] (Get-SafeProperty -InputObject $overview -Name 'ExcludedItems' -Default 0) -gt 0) {
+        Write-Log -Message 'Ausgeschlossene OtherGroup-Elemente sind kein Fehler und bleiben durch Option [5] unverändert.'
+    }
+
+    if ($overview.FailedMembers -gt 0 -or $overview.BlockedItems -gt 0) {
+        Write-Log -Message 'Diagnosen und blockierte Elemente vor einem erneuten Lauf prüfen.'
+    }
+
+    if (
+        $overview.UpdatesRequired -eq 0 -and
+        $overview.RequestsStillPending -eq 0 -and
+        $overview.FailedMembers -eq 0 -and
+        $overview.BlockedItems -eq 0
+    ) {
+        Write-Log -Message 'Es sind keine fehlenden oder veralteten Beziehungen zu aktualisieren.'
     }
 }
 
@@ -1824,9 +2955,10 @@ function Reset-GovernanceRequestAcceptanceConfirmation {
     Setzt die Ja-alle-/Nein-keine-Auswahl für einen neuen Request-Annahmevorgang zurück.
 
     .DESCRIPTION
-    Diese reine Konsolenstatusfunktion wird genau einmal zu Beginn von Invoke-RequestAcceptance aufgerufen. Sie verhindert,
-    dass eine frühere A- oder K-Auswahl unbeabsichtigt in eine spätere Menüoperation übernommen wird. Sie liest oder
-    verändert keinen Tenant-Zustand und ruft Microsoft Graph nicht auf.
+    Diese reine Konsolenstatusfunktion wird genau einmal zu Beginn von Invoke-RequestAcceptance beziehungsweise
+    Invoke-GovernanceMaintenanceRequestAcceptance pro Member aufgerufen. Sie verhindert, dass eine frühere A- oder
+    K-Auswahl unbeabsichtigt in einen späteren Member-Batch oder eine andere Menüoperation übernommen wird. Sie liest
+    oder verändert keinen Tenant-Zustand und ruft Microsoft Graph nicht auf.
 
     .OUTPUTS
     Kein Rückgabewert.
@@ -2810,9 +3942,9 @@ function Get-GovernanceToolkitMenuOperation {
             Name              = 'Compare-GovernanceRelationship'
             Description       = @('Bestehende Beziehungen mit den aktuellen Templates vergleichen')
             TargetDescription = 'Bestehende Beziehungen mit den aktuellen Templates vergleichen'
-            Availability      = 'Planned'
-            ScriptName        = ''
-            Handler           = ''
+            Availability      = 'Available'
+            ScriptName        = 'Compare-GovernanceRelationship.ps1'
+            Handler           = 'Invoke-GovernanceComparisonMenuOperation'
         }
         [pscustomobject]@{
             Number            = '5'
@@ -2820,9 +3952,9 @@ function Get-GovernanceToolkitMenuOperation {
             Name              = 'Update-GovernanceRelationship'
             Description       = @('Fehlende oder veraltete Beziehungen aktualisieren')
             TargetDescription = 'Fehlende oder veraltete Beziehungen aktualisieren'
-            Availability      = 'Planned'
-            ScriptName        = ''
-            Handler           = ''
+            Availability      = 'Available'
+            ScriptName        = 'Update-GovernanceRelationship.ps1'
+            Handler           = 'Invoke-GovernanceUpdateMenuOperation'
         }
         [pscustomobject]@{
             Number            = '6'
@@ -2830,9 +3962,9 @@ function Get-GovernanceToolkitMenuOperation {
             Name              = 'Remove-GovernanceRelationshipCandidate'
             Description       = @('Verwaiste oder leere Beziehungen nach Bestätigung beenden')
             TargetDescription = 'Verwaiste oder leere Beziehungen nach Bestätigung beenden'
-            Availability      = 'Planned'
-            ScriptName        = ''
-            Handler           = ''
+            Availability      = 'Available'
+            ScriptName        = 'Remove-GovernanceRelationshipCandidate.ps1'
+            Handler           = 'Invoke-GovernanceCleanupMenuOperation'
         }
         [pscustomobject]@{
             Number            = '7'
@@ -2860,7 +3992,7 @@ function Show-GovernanceToolkitMenu {
 
     .DESCRIPTION
     Diese reine Darstellungsfunktion rendert die deklarativen Zieloperationen [1] bis [7] aus
-    Get-GovernanceToolkitMenuOperation. [1] bis [3] sind verfügbar; [4] bis [7] werden mit "In Vorbereitung"
+    Get-GovernanceToolkitMenuOperation. [1] bis [6] sind verfügbar; [7] wird mit "In Vorbereitung"
     markiert. Historische direkte -Action-Werte bleiben bewusst unsichtbar. Die Funktion hat keinen Bezug zu Master001
     oder einem Member-Tenant, ruft weder AzureApiEngine noch Microsoft Graph auf und trifft keine Routingentscheidung.
 
@@ -3347,6 +4479,12 @@ function Read-GovernanceConfiguredMemberSelection {
     .PARAMETER HostUi
     Optionale Host-UI-Instanz für deterministische Offline-Pester-Tests.
 
+    .PARAMETER Heading
+    Überschrift, unter der die bereits eingeschränkte Member-Liste angezeigt wird.
+
+    .PARAMETER EmptyMessage
+    Meldung, die bei einer leeren übergebenen Member-Liste angezeigt wird.
+
     .OUTPUTS
     PSCustomObject des ausgewählten konfigurierten Members oder $null für H.
 
@@ -3360,13 +4498,19 @@ function Read-GovernanceConfiguredMemberSelection {
         [object[]] $ConfiguredMember,
 
         [AllowNull()]
-        [object] $HostUi = $null
+        [object] $HostUi = $null,
+
+        [ValidateNotNullOrEmpty()]
+        [string] $Heading = 'MEMBER AUSWÄHLEN',
+
+        [ValidateNotNullOrEmpty()]
+        [string] $EmptyMessage = 'Die Konfiguration enthält keine auswählbaren Member.'
     )
 
     $members = @($ConfiguredMember | Where-Object { $null -ne $_ })
     Write-Log -Message ''
-    Write-Log -Message 'MEMBER AUSWÄHLEN'
-    Write-Log -Message '----------------'
+    Write-Log -Message $Heading
+    Write-Log -Message ('-' * $Heading.Length)
     Write-Log -Message ''
 
     for ($index = 0; $index -lt $members.Count; $index++) {
@@ -3391,7 +4535,7 @@ function Read-GovernanceConfiguredMemberSelection {
     }
 
     if ($members.Count -eq 0) {
-        Write-Log -Level WARN -Message 'Die Konfiguration enthält keine auswählbaren Member.'
+        Write-Log -Level WARN -Message $EmptyMessage
     }
 
     Write-Log -Message '[H] Zurück' -ConsoleLine @(New-ConsoleSegment -Text '[H] Zurück')
@@ -3416,6 +4560,123 @@ function Read-GovernanceConfiguredMemberSelection {
         }
 
         Write-Log -Level WARN -Message 'Bitte einen gültigen konfigurierten Member auswählen.'
+    }
+}
+
+function Read-GovernanceComparisonScope {
+    <#
+    .SYNOPSIS
+    Liest den finalen Vergleichsumfang Alle konfigurierten Member, genau einen onboardeten Member oder Zurück.
+
+    .DESCRIPTION
+    Diese reine Präsentationsfunktion gehört ausschließlich zur sichtbaren Menüoperation [4]. Sie validiert eine lokale
+    Auswahl; leere Eingabe bedeutet alle konfigurierten Member. Ungültige Eingaben werden korrigierbar
+    wiederholt. Sie ruft keinen fokussierten Skriptaufruf, keine Engine und keinen Graph-Endpunkt auf.
+
+    .PARAMETER HostUi
+    Optionale Host-UI-Instanz für Offline-Pester-Tests.
+
+    .OUTPUTS
+    System.String. AllMaintenanceMembers, OneMaintenanceMember oder $null für H.
+
+    .NOTES
+    Die tatsächliche Onboarding-Eligibility wird nach dieser Scope-Auswahl im zentralen Assessment bestimmt.
+    #>
+    param(
+        [AllowNull()]
+        [object] $HostUi = $null
+    )
+
+    $menuLines = @(
+        ''
+        'VERGLEICHSUMFANG'
+        '----------------'
+        ''
+        '[1] Alle konfigurierten Member bewerten'
+        '[2] Einen bestimmten onboardeten Member auswählen'
+        '[H] Zurück zum Hauptmenü'
+        ''
+    )
+
+    foreach ($line in $menuLines) {
+        Write-Log -Message $line -ConsoleLine @(New-ConsoleSegment -Text $line)
+    }
+
+    while ($true) {
+        $scopeParameters = @{
+            Prompt        = 'Auswahl eingeben'
+            ParameterName = 'ComparisonScope'
+            DefaultValue  = '1'
+            HostUi        = $HostUi
+        }
+        $selection = Read-GovernanceOperatorInput @scopeParameters
+        $normalized = ([string] $selection).Trim().ToUpperInvariant()
+
+        switch ($normalized) {
+            '1' { return 'AllMaintenanceMembers' }
+            '2' { return 'OneMaintenanceMember' }
+            'H' { return $null }
+        }
+
+        Write-Log -Level WARN -Message 'Bitte einen gültigen Vergleichsumfang auswählen.'
+    }
+}
+
+function Read-GovernanceUpdateScope {
+    <#
+    .SYNOPSIS
+    Liest den finalen Umfang von sichtbarer Option [5]: alle betroffenen oder genau einen onboardeten Member.
+
+    .DESCRIPTION
+    Diese reine Menüfunktion fragt ausschließlich Auswahl, keine Member-Daten, und ruft weder Graph noch Engine auf.
+    Die konkrete Maintenance-Eligibility wird anschließend im frischen Option-[4]-Assessment geprüft. Leere Eingabe
+    bedeutet alle onboardeten Member mit Handlungsbedarf. Ungültige Eingaben werden lokal wiederholt.
+
+    .PARAMETER HostUi
+    Optionale Host-UI für Offline-Pester-Tests.
+
+    .OUTPUTS
+    System.String. AllMaintenanceMembers, OneMaintenanceMember oder $null für H.
+
+    .NOTES
+    Die Auswahl aktiviert noch keine Member-Sitzung und sendet keine Mutation.
+    #>
+    param(
+        [AllowNull()]
+        [object] $HostUi = $null
+    )
+
+    $lines = @(
+        ''
+        'AKTUALISIERUNGSUMFANG'
+        '---------------------'
+        ''
+        '[1] Alle onboardeten Member mit Handlungsbedarf'
+        '[2] Einen bestimmten onboardeten Member auswählen'
+        '[H] Zurück zum Hauptmenü'
+        ''
+    )
+
+    foreach ($line in $lines) {
+        Write-Log -Message $line -ConsoleLine @(New-ConsoleSegment -Text $line)
+    }
+
+    while ($true) {
+        $inputParameters = @{
+            Prompt        = 'Auswahl eingeben'
+            ParameterName = 'UpdateScope'
+            DefaultValue  = '1'
+            HostUi        = $HostUi
+        }
+        $selection = Read-GovernanceOperatorInput @inputParameters
+
+        switch (([string] $selection).Trim().ToUpperInvariant()) {
+            '1' { return 'AllMaintenanceMembers' }
+            '2' { return 'OneMaintenanceMember' }
+            'H' { return $null }
+        }
+
+        Write-Log -Level WARN -Message 'Bitte einen gültigen Aktualisierungsumfang auswählen.'
     }
 }
 
@@ -3720,6 +4981,19 @@ function Write-GovernanceDiagnosticDetails {
     $httpText = if ($null -eq $httpStatus -or [int] $httpStatus -eq 0) { $notAvailable } else { [string] $httpStatus }
     $graphCode = [string] (Get-SafeProperty -InputObject $DiagnosticRecord -Name 'GraphErrorCode')
     $graphMessage = [string] (Get-SafeProperty -InputObject $DiagnosticRecord -Name 'GraphMessage')
+    $v1HttpStatus = Get-SafeProperty -InputObject $DiagnosticRecord -Name 'V1HttpStatusCode'
+    $v1HttpText = if ($null -eq $v1HttpStatus -or [int] $v1HttpStatus -eq 0) {
+        $notAvailable
+    }
+    else {
+        [string] $v1HttpStatus
+    }
+    $v1GraphCode = [string] (Get-SafeProperty -InputObject $DiagnosticRecord -Name 'V1GraphErrorCode')
+    $v1GraphMessage = [string] (Get-SafeProperty -InputObject $DiagnosticRecord -Name 'V1GraphMessage')
+    $v1RequestText = [string] (Get-SafeProperty -InputObject $DiagnosticRecord -Name 'V1RequestId')
+    $v1ClientRequestText = [string] (
+        Get-SafeProperty -InputObject $DiagnosticRecord -Name 'V1ClientRequestId'
+    )
     $governanceRequestId = [string] (Get-SafeProperty -InputObject $DiagnosticRecord -Name 'GovernanceRequestId')
     $memberTenantId = [string] (Get-SafeProperty -InputObject $DiagnosticRecord -Name 'MemberTenantId')
     $templateId = [string] (Get-SafeProperty -InputObject $DiagnosticRecord -Name 'TemplateId')
@@ -3774,6 +5048,11 @@ function Write-GovernanceDiagnosticDetails {
         "HTTP-Status:       $httpText"
         "Graph-Fehlercode:  $(if ([string]::IsNullOrWhiteSpace($graphCode)) { $notAvailable } else { $graphCode })"
         "Graph-Meldung:     $(if ([string]::IsNullOrWhiteSpace($graphMessage)) { $notAvailable } else { $graphMessage })"
+        "v1.0 HTTP-Status:  $v1HttpText"
+        "v1.0 Fehlercode:   $(if ([string]::IsNullOrWhiteSpace($v1GraphCode)) { $notAvailable } else { $v1GraphCode })"
+        "v1.0 Meldung:      $(if ([string]::IsNullOrWhiteSpace($v1GraphMessage)) { $notAvailable } else { $v1GraphMessage })"
+        "v1.0 Client-ID:    $(if ([string]::IsNullOrWhiteSpace($v1ClientRequestText)) { $notAvailable } else { $v1ClientRequestText })"
+        "v1.0 Request-ID:   $(if ([string]::IsNullOrWhiteSpace($v1RequestText)) { $notAvailable } else { $v1RequestText })"
         "Governance-Request: $(if ([string]::IsNullOrWhiteSpace($governanceRequestId)) { $notAvailable } else { $governanceRequestId })"
         "Member-Tenant-ID:  $(if ([string]::IsNullOrWhiteSpace($memberTenantId)) { $notAvailable } else { $memberTenantId })"
         "Template:          $(if ([string]::IsNullOrWhiteSpace($templateId)) { $notAvailable } else { $templateId }) / Version $(if ([string]::IsNullOrWhiteSpace($templateVersion)) { $notAvailable } else { $templateVersion })"
@@ -4900,5 +6179,959 @@ function Write-TerminationCandidateList {
             "$($item.Id) $dot $($item.Kind) $dot policyId $($item.PolicyId) $dot " +
             "Template $(Get-TerminationTemplateText -Candidate $item) $dot Rollen: $rolesText"
         )
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Sichtbare Option [6]: Umfang, Bereinigungsplan, Auswirkungen, Einzelbestätigung und Ergebnis
+# ---------------------------------------------------------------------------
+
+function Write-GovernanceCleanupHeading {
+    <#
+    .SYNOPSIS
+    Schreibt eine Abschnittsüberschrift der sichtbaren Option [6] mit passender Unterstreichung.
+
+    .DESCRIPTION
+    Diese reine Darstellungsfunktion gliedert die Bereinigung in die festen Abschnitte BEREINIGUNGSPLAN,
+    MEMBER-AUTHENTIFIZIERUNG, KANDIDAT PRÜFEN, AUSWIRKUNGEN, BEENDIGUNG BESTÄTIGEN, BEZIEHUNG BEENDEN, BEENDIGUNG
+    PRÜFEN und BEREINIGUNGSERGEBNIS. Sie verwendet keine Überschriften des Onboardings oder der Aktualisierung, ruft
+    Microsoft Graph nicht auf und verändert keinen Zustand.
+
+    .PARAMETER Title
+    Überschriftstext in Großbuchstaben.
+
+    .OUTPUTS
+    Kein Rückgabewert.
+
+    .NOTES
+    Die Unterstreichung besitzt exakt die Länge der Überschrift.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [string] $Title
+    )
+
+    $underline = '-' * $Title.Length
+    Write-Log -Message ''
+    Write-Log -Message $Title
+    Write-Log -Message $underline
+}
+
+function Format-GovernanceCleanupImpactText {
+    <#
+    .SYNOPSIS
+    Fasst den Auswirkungs-Snapshot eines Bereinigungs-Items in einer kompakten Planzeile zusammen.
+
+    .DESCRIPTION
+    Diese reine Formatierungsfunktion der Option [6] beschreibt für die Zeile "Entfernung" des Bereinigungsplans die
+    Rollen (mit Gruppen) und Anwendungen, die eine Beziehung über ihren gespeicherten policySnapshot bereitstellt. Ein
+    nicht lesbarer Snapshot wird ausdrücklich als nicht lesbar ausgewiesen und nie als "keine Zuweisungen". Kein
+    Graph-Aufruf.
+
+    .PARAMETER Impact
+    Objekt aus Get-GovernanceRelationshipImpact oder $null.
+
+    .OUTPUTS
+    System.String. Kompakte Beschreibung der Entfernung.
+
+    .NOTES
+    Die vollständige Detailansicht folgt vor jeder Einzelbestätigung unter AUSWIRKUNGEN.
+    #>
+    param(
+        [AllowNull()]
+        [object] $Impact
+    )
+
+    if ($null -eq $Impact) {
+        return 'Auswirkung nicht verfügbar'
+    }
+
+    if (-not [bool] (Get-SafeProperty -InputObject $Impact -Name 'SnapshotReadable' -Default $false)) {
+        return "Snapshot nicht lesbar: $([string] (Get-SafeProperty -InputObject $Impact -Name 'SnapshotIssue'))"
+    }
+
+    $roleParts = @(
+        foreach ($roleAssignment in @(Get-SafeArray -InputObject $Impact -Name 'RoleAssignments')) {
+            $roleLabels = @(
+                foreach ($roleTemplate in @(Get-SafeArray -InputObject $roleAssignment -Name 'RoleTemplates')) {
+                    if ($roleTemplate.Name) { [string] $roleTemplate.Name } else { [string] $roleTemplate.Id }
+                }
+            )
+            $groupLabel = if ($roleAssignment.GroupName) {
+                [string] $roleAssignment.GroupName
+            }
+            elseif ($roleAssignment.GroupId) {
+                [string] $roleAssignment.GroupId
+            }
+            else {
+                'Gruppe unbekannt'
+            }
+
+            "$($roleLabels -join ', ') (Gruppe $groupLabel)"
+        }
+    )
+    $applicationParts = @(
+        foreach ($applicationAssignment in @(Get-SafeArray -InputObject $Impact -Name 'ApplicationAssignments')) {
+            $applicationLabel = if ($applicationAssignment.DisplayName) {
+                [string] $applicationAssignment.DisplayName
+            }
+            else {
+                [string] $applicationAssignment.AppId
+            }
+
+            "$applicationLabel ($($applicationAssignment.AppId))"
+        }
+    )
+    $roleText = if ($roleParts.Count -gt 0) { $roleParts -join '; ' } else { 'keine Rollenzuweisungen' }
+    $applicationText = if ($applicationParts.Count -gt 0) { $applicationParts -join '; ' } else { 'keine Anwendungen' }
+
+    return "Rollen: $roleText | Anwendungen: $applicationText"
+}
+
+function Write-GovernanceRelationshipCleanupPlan {
+    <#
+    .SYNOPSIS
+    Rendert den rein lesenden BEREINIGUNGSPLAN der Option [6] und liefert die tatsächlich angezeigten Zähler.
+
+    .DESCRIPTION
+    Diese Darstellungsfunktion wird vor jeder Planfreigabe und vor jeder Member-Anmeldung aufgerufen. Kopfzähler und
+    Member-Zeilen stammen aus Get-GovernanceRelationshipCleanupPlanOverview und damit aus derselben Items-Sammlung wie
+    die Ausführung. Für jeden Member mit Befund werden Orphan, Empty, Blockiert und Ausgeschlossen sowie jedes
+    Kandidaten-, blockierte und ausgeschlossene Item mit Beziehungs-ID, Template-ID, Version, Status, createdType,
+    Erstellungszeit, Begründung und Entfernungsumfang angezeigt; OtherGroup erscheint mit "Keine Änderung durch Option
+    [6]". NotApplicable-Items (etwa Current) werden nicht einzeln angezeigt. Die Funktion verändert weder Plan noch
+    Tenant und ruft Microsoft Graph nicht auf.
+
+    .PARAMETER MemberPlan
+    Ergebnisse aus New-GovernanceRelationshipCleanupPlan.
+
+    .OUTPUTS
+    PSCustomObject mit den angezeigten Zählern Candidates, Orphan, Empty, Blocked und Excluded.
+
+    .NOTES
+    Die zurückgegebenen Zähler prüft Test-GovernanceRelationshipCleanupPlanConsistency gegen den Plan; eine Abweichung
+    unterdrückt [F].
+    #>
+    param(
+        [AllowEmptyCollection()]
+        [object[]] $MemberPlan = @()
+    )
+
+    $planOverview = Get-GovernanceRelationshipCleanupPlanOverview -MemberPlan $MemberPlan
+    $rendered = [ordered]@{ Candidates = 0; Orphan = 0; Empty = 0; Blocked = 0; Excluded = 0 }
+    $formatLine = {
+        param(
+            [string] $Label,
+
+            [AllowNull()]
+            [object] $Value,
+
+            [int] $Width
+        )
+
+        $Label.PadRight([Math]::Max($Width, $Label.Length + 1)) + [string] $Value
+    }
+
+    Write-GovernanceCleanupHeading -Title 'BEREINIGUNGSPLAN'
+    Write-Log -Message ''
+
+    foreach ($summaryEntry in @(
+            @{ Label = 'Ausgewählte Member:'; Value = $planOverview.SelectedMembers }
+            @{ Label = 'Member mit Kandidaten:'; Value = $planOverview.MembersWithCandidates }
+            @{ Label = 'Kandidaten insgesamt:'; Value = $planOverview.CandidatesTotal }
+            @{ Label = 'Orphan:'; Value = $planOverview.Orphan }
+            @{ Label = 'Empty:'; Value = $planOverview.Empty }
+            @{ Label = 'Blockierte Elemente:'; Value = $planOverview.BlockedItems }
+            @{ Label = 'Ausgeschlossene Elemente:'; Value = $planOverview.ExcludedItems }
+        )) {
+        Write-Log -Message (& $formatLine $summaryEntry.Label $summaryEntry.Value 26)
+    }
+
+    if ([int] $planOverview.FailedMembers -gt 0) {
+        Write-Log -Level WARN -Message (& $formatLine 'Fehlgeschlagene Member:' $planOverview.FailedMembers 26)
+    }
+
+    $memberNumber = 0
+
+    foreach ($planRow in @($planOverview.MemberRows)) {
+        $rowItemCount = [int] $planRow.CandidateCount + [int] $planRow.BlockedCount + [int] $planRow.ExcludedCount
+
+        if ($rowItemCount -eq 0 -and -not [bool] $planRow.Failed) {
+            continue
+        }
+
+        $memberNumber++
+        Write-Log -Message ''
+        Write-Log -Message "[$memberNumber] $(Format-GovernanceMemberIdentity -Identity $planRow)"
+
+        if ([bool] $planRow.Failed) {
+            Write-Log -Level ERROR -Indent 2 -Message "Fehler: $($planRow.Error)"
+        }
+
+        if ($rowItemCount -eq 0) {
+            continue
+        }
+
+        Write-Log -Indent 2 -Message "Orphan: $($planRow.Orphan)"
+        Write-Log -Indent 2 -Message "Empty:  $($planRow.Empty)"
+        Write-Log -Indent 2 -Message "Blockiert: $($planRow.BlockedCount)"
+        Write-Log -Indent 2 -Message "Ausgeschlossen: $($planRow.ExcludedCount)"
+
+        $displayItems = @(
+            @($planRow.Candidates)
+            @($planRow.Blocked)
+            @($planRow.Excluded)
+        )
+
+        for ($itemIndex = 0; $itemIndex -lt $displayItems.Count; $itemIndex++) {
+            $displayItem = $displayItems[$itemIndex]
+            $marker = "[$memberNumber.$($itemIndex + 1)]"
+            $detailPrefix = ' ' * ($marker.Length + 1)
+            $category = [string] $displayItem.Category
+            $itemTitle = [string] $displayItem.TemplateDisplayName
+            $relationshipText = [string] $displayItem.RelationshipId
+            $templateIdText = [string] $displayItem.PolicyTemplateId
+
+            if ([string]::IsNullOrWhiteSpace($itemTitle)) {
+                $itemTitle = if ([string]::IsNullOrWhiteSpace($templateIdText)) { 'Member-Befund' } else { 'Nicht verfügbar' }
+            }
+
+            $detailLines = [System.Collections.Generic.List[string]]::new()
+
+            if ($category -eq 'Candidate') {
+                $rendered.Candidates++
+
+                if ([string] $displayItem.CandidateType -eq 'Orphan') {
+                    $rendered.Orphan++
+                }
+                else {
+                    $rendered.Empty++
+                }
+
+                $createdText = if ($null -ne $displayItem.RelationshipCreatedDateTime) {
+                    Format-UtcAndLocalTime -Utc $displayItem.RelationshipCreatedDateTime
+                }
+                else {
+                    'nicht verfügbar'
+                }
+                $detailLines.Add((& $formatLine 'Typ:' $displayItem.CandidateType 17))
+                $detailLines.Add((& $formatLine 'Beziehung-ID:' $relationshipText 17))
+                $detailLines.Add((& $formatLine 'Template-ID:' $templateIdText 17))
+                $detailLines.Add((& $formatLine 'Version:' (Get-VersionText -Value $displayItem.PolicyTemplateVersion) 17))
+                $detailLines.Add((& $formatLine 'Status:' $displayItem.InitialRelationshipStatus 17))
+                $detailLines.Add((& $formatLine 'CreatedType:' $displayItem.CreatedType 17))
+                $detailLines.Add((& $formatLine 'Erstellt:' $createdText 17))
+                $detailLines.Add((& $formatLine 'Begründung:' $displayItem.EligibilityReason 17))
+                $detailLines.Add((& $formatLine 'Entfernung:' (Format-GovernanceCleanupImpactText -Impact $displayItem.Impact) 17))
+            }
+            elseif ($category -eq 'Blocked') {
+                $rendered.Blocked++
+                $stateText = if ($displayItem.CandidateType) { [string] $displayItem.CandidateType } else { [string] $displayItem.RelationshipState }
+                $detailLines.Add((& $formatLine 'Kategorie:' 'Blockiert' 17))
+
+                if (-not [string]::IsNullOrWhiteSpace($stateText)) {
+                    $detailLines.Add((& $formatLine 'Zustand:' $stateText 17))
+                }
+
+                if ($relationshipText) {
+                    $detailLines.Add((& $formatLine 'Beziehung-ID:' $relationshipText 17))
+                }
+
+                if ($templateIdText) {
+                    $detailLines.Add((& $formatLine 'Template-ID:' $templateIdText 17))
+                }
+
+                $detailLines.Add((& $formatLine 'Grund:' $displayItem.EligibilityReason 17))
+                $detailLines.Add((& $formatLine 'Code:' $displayItem.BlockReasonCode 17))
+
+                if ($displayItem.Recommendation) {
+                    $detailLines.Add((& $formatLine 'Nächster Schritt:' $displayItem.Recommendation 17))
+                }
+            }
+            else {
+                $rendered.Excluded++
+                $detailLines.Add((& $formatLine 'Kategorie:' "Ausgeschlossen | $($displayItem.ExcludeReasonCode)" 17))
+
+                if ($relationshipText) {
+                    $detailLines.Add((& $formatLine 'Beziehung-ID:' $relationshipText 17))
+                }
+
+                if ($templateIdText) {
+                    $detailLines.Add((& $formatLine 'Template-ID:' $templateIdText 17))
+                }
+
+                $detailLines.Add((& $formatLine 'Grund:' $displayItem.EligibilityReason 17))
+                $detailLines.Add((& $formatLine 'Aktion:' 'Keine Änderung durch Option [6]' 17))
+
+                if ($displayItem.Recommendation -and [string] $displayItem.Recommendation -ne 'Keine Änderung durch Option [6].') {
+                    $detailLines.Add((& $formatLine 'Empfehlung:' $displayItem.Recommendation 17))
+                }
+            }
+
+            Write-Log -Message ''
+            Write-Log -Indent 2 -Message "$marker $itemTitle"
+
+            foreach ($detailLine in $detailLines) {
+                Write-Log -Indent 2 -Message ($detailPrefix + $detailLine)
+            }
+        }
+    }
+
+    return [pscustomobject] $rendered
+}
+
+function Read-GovernanceCleanupPlanDecision {
+    <#
+    .SYNOPSIS
+    Fragt nach dem vollständig angezeigten Bereinigungsplan [F] Mit Einzelbestätigungen fortfahren oder [A] Abbrechen.
+
+    .DESCRIPTION
+    Diese reine Konsolenentscheidung der sichtbaren Option [6] beendet keine Beziehung: [F] erlaubt ausschließlich
+    Member-Anmeldung, sofortige Revalidierung und die getippte Einzelbestätigung je Kandidat. Ungültige Eingaben werden
+    wiederholt; eine nicht lesbare Eingabe, ein Lesefehler der Host-Oberfläche oder eine nicht interaktive Sitzung gilt
+    als Abbrechen. Die Funktion ruft weder Engine noch Microsoft Graph auf.
+
+    .PARAMETER Overview
+    Planübersicht aus Get-GovernanceRelationshipCleanupPlanOverview für den Hinweis auf die Kandidatenzahl.
+
+    .PARAMETER HostUi
+    Optionale Host-UI für Offline-Pester-Tests.
+
+    .OUTPUTS
+    System.String. Continue oder Abort.
+
+    .NOTES
+    Kein ShouldProcess: -Confirm:$false führt nie zu dieser Abfrage und gilt nie als Zustimmung.
+    #>
+    param(
+        [AllowNull()]
+        [object] $Overview = $null,
+
+        [AllowNull()]
+        [object] $HostUi = $null
+    )
+
+    if ($null -eq $HostUi -and -not (Test-InteractiveHost)) {
+        return 'Abort'
+    }
+
+    $ui = if ($null -ne $HostUi) { $HostUi } else { $Host.UI }
+    $candidateCount = [int] (Get-SafeProperty -InputObject $Overview -Name 'CandidatesTotal' -Default 0)
+    Write-GovernanceCleanupHeading -Title 'PLAN BESTÄTIGEN'
+    Write-Log -Message ''
+    Write-Log -Message (
+        "Hinweis: [F] beendet keine Beziehung. Es folgen Member-Anmeldung, erneute Prüfung und für jeden der " +
+        "$candidateCount Kandidaten eine eigene getippte Bestätigung."
+    )
+    Write-Log -Message ''
+
+    foreach ($line in @('[F] Mit Einzelbestätigungen fortfahren', '[A] Abbrechen')) {
+        Write-Log -Message $line -ConsoleLine @(New-ConsoleSegment -Text $line)
+    }
+
+    while ($true) {
+        Write-Log -Symbol Wait -Message 'Auswahl eingeben:'
+
+        try {
+            $rawAnswer = $ui.ReadLine()
+        }
+        catch [System.Management.Automation.PipelineStoppedException] {
+            throw
+        }
+        catch {
+            Write-Log -Level WARN -Message (
+                'Die Eingabe konnte nicht gelesen werden; der Bereinigungsplan wird abgebrochen: ' +
+                (Protect-SensitiveText -Value $_.Exception.Message)
+            )
+
+            return 'Abort'
+        }
+
+        if ($null -eq $rawAnswer) {
+            return 'Abort'
+        }
+
+        switch (([string] $rawAnswer).Trim().ToUpperInvariant()) {
+            'F' { return 'Continue' }
+            'A' { return 'Abort' }
+        }
+
+        Write-Log -Level WARN -Message 'Bitte [F] Mit Einzelbestätigungen fortfahren oder [A] Abbrechen auswählen.'
+    }
+}
+
+function Write-GovernanceCleanupCandidateImpact {
+    <#
+    .SYNOPSIS
+    Zeigt vor der Einzelbestätigung unter AUSWIRKUNGEN exakt, was die Beziehung bereitstellt, samt typischer Warnung.
+
+    .DESCRIPTION
+    Diese Darstellungsfunktion der sichtbaren Option [6] gibt den frisch revalidierten Auswirkungs-Snapshot vollständig
+    aus: Member-Identität, Beziehungs- und Template-ID, Version, Status, createdType, Erstellungszeit,
+    governedTenantCanTerminate (geliefert, false oder nicht geliefert), jede Rollenzuweisung mit Rollen- und Gruppen-ID,
+    jede Anwendung mit App-ID, Service-Principal-Objekt-ID und Berechtigungen sowie die verbleibende Rollenabdeckung.
+    Danach folgt die unterschiedliche Warnung VERWAISTE BEZIEHUNG beziehungsweise LEERE BEZIEHUNG. Kein Graph-Aufruf.
+
+    .PARAMETER Item
+    Kandidaten-Item mit aktualisiertem Impact.
+
+    .OUTPUTS
+    Kein Rückgabewert.
+
+    .NOTES
+    Für Orphan wird nie ein gelöschter Templatename erfunden; angezeigt wird "Nicht mehr vorhandenes Template".
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $Item
+    )
+
+    $impact = $Item.Impact
+    $formatLine = {
+        param(
+            [string] $Label,
+
+            [AllowNull()]
+            [object] $Value
+        )
+
+        $Label.PadRight(18) + [string] $Value
+    }
+    $memberIdText = [string] $Item.MemberTenantId
+    $memberText = Format-GovernanceMemberIdentity -Identity $Item
+    $createdText = if ($null -ne (Get-SafeProperty -InputObject $impact -Name 'RelationshipCreatedDateTime')) {
+        Format-UtcAndLocalTime -Utc $impact.RelationshipCreatedDateTime
+    }
+    else {
+        'nicht verfügbar'
+    }
+    $terminateText = switch ([string] (Get-SafeProperty -InputObject $impact -Name 'GovernedTenantCanTerminateState')) {
+        'True' { 'ja (governedTenantCanTerminate = true)' }
+        'False' { 'nein (governedTenantCanTerminate = false)' }
+        'Malformed' { 'ungültiges Format' }
+        default { 'nicht geliefert (governedTenantCanTerminate fehlt im policySnapshot; Microsoft Graph entscheidet beim PATCH)' }
+    }
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.Add((& $formatLine 'Member:' "$memberText ($memberIdText)"))
+    $lines.Add((& $formatLine 'Beziehung-ID:' $Item.RelationshipId))
+    $lines.Add((& $formatLine 'Typ:' $Item.CandidateType))
+    $lines.Add((& $formatLine 'Template:' $Item.TemplateDisplayName))
+    $lines.Add((& $formatLine 'Template-ID:' (Get-SafeProperty -InputObject $impact -Name 'PolicyTemplateId')))
+    $lines.Add((& $formatLine 'Version:' (Get-VersionText -Value (Get-SafeProperty -InputObject $impact -Name 'PolicyTemplateVersion'))))
+    $lines.Add((& $formatLine 'Status:' (Get-SafeProperty -InputObject $impact -Name 'RelationshipStatus')))
+    $lines.Add((& $formatLine 'CreatedType:' (Get-SafeProperty -InputObject $impact -Name 'CreatedType')))
+    $lines.Add((& $formatLine 'Erstellt:' $createdText))
+    $lines.Add((& $formatLine 'Beendbar:' $terminateText))
+
+    if (-not [bool] (Get-SafeProperty -InputObject $impact -Name 'SnapshotReadable' -Default $false)) {
+        $lines.Add((& $formatLine 'Snapshot:' "nicht lesbar: $(Get-SafeProperty -InputObject $impact -Name 'SnapshotIssue')"))
+    }
+    else {
+        $roleAssignments = @(Get-SafeArray -InputObject $impact -Name 'RoleAssignments')
+
+        if ($roleAssignments.Count -eq 0) {
+            $lines.Add((& $formatLine 'Rollen:' 'keine Rollenzuweisungen im policySnapshot'))
+        }
+
+        foreach ($roleAssignment in $roleAssignments) {
+            $roleLabels = @(
+                foreach ($roleTemplate in @(Get-SafeArray -InputObject $roleAssignment -Name 'RoleTemplates')) {
+                    $roleName = if ($roleTemplate.Name) { [string] $roleTemplate.Name } else { 'Name nicht geliefert' }
+                    "$roleName (Rollen-ID $($roleTemplate.Id))"
+                }
+            )
+            $groupName = if ($roleAssignment.GroupName) { [string] $roleAssignment.GroupName } else { 'Name nicht geliefert' }
+            $groupId = if ($roleAssignment.GroupId) { [string] $roleAssignment.GroupId } else { 'nicht geliefert' }
+            $lines.Add((& $formatLine 'Rollen:' "$($roleLabels -join ', ') | Gruppe $groupName (Gruppen-ID $groupId)"))
+        }
+
+        $applicationAssignments = @(Get-SafeArray -InputObject $impact -Name 'ApplicationAssignments')
+
+        if ($applicationAssignments.Count -eq 0) {
+            $lines.Add((& $formatLine 'Anwendungen:' 'keine Anwendungen im policySnapshot'))
+        }
+
+        foreach ($applicationAssignment in $applicationAssignments) {
+            $applicationName = if ($applicationAssignment.DisplayName) { [string] $applicationAssignment.DisplayName } else { 'Name nicht geliefert' }
+            $lines.Add((& $formatLine 'Anwendung:' "$applicationName | App-ID $($applicationAssignment.AppId) | Objekt-ID $($applicationAssignment.ObjectId)"))
+
+            foreach ($permission in @(Get-SafeArray -InputObject $applicationAssignment -Name 'Permissions')) {
+                $lines.Add((& $formatLine 'Berechtigung:' (
+                            "resourceAppId $($permission.ResourceAppId) | $($permission.PermissionName) " +
+                            "(ID $($permission.PermissionId), Typ $($permission.PermissionType))"
+                        )))
+            }
+        }
+    }
+
+    $retained = @(Get-SafeArray -InputObject $impact -Name 'RolesRetainedByOtherRelationships')
+    $removed = @(Get-SafeArray -InputObject $impact -Name 'RolesRemoved')
+    $lines.Add((& $formatLine 'Weiter gewährt:' $(if ($retained.Count -gt 0) { $retained -join ', ' } else { 'keine' })))
+    $lines.Add((& $formatLine 'Entfällt:' $(if ($removed.Count -gt 0) { $removed -join ', ' } else { 'keine' })))
+
+    if ([bool] (Get-SafeProperty -InputObject $impact -Name 'IsCarrier' -Default $false)) {
+        $carrierRoles = @(Get-SafeArray -InputObject $impact -Name 'CarrierRoles') -join ', '
+        $lines.Add((& $formatLine 'Hinweis:' "Die Beziehung trägt die Rolle der aktuellen Sitzung ($carrierRoles, Delegation) und wird zuletzt verarbeitet."))
+    }
+
+    if ([bool] (Get-SafeProperty -InputObject $impact -Name 'IsLastNonDefaultRelationship' -Default $false)) {
+        $lines.Add((& $formatLine 'Warnung:' "Dies ist die letzte aktive Beziehung außer '$($script:DefaultTemplateId)'."))
+    }
+
+    Write-GovernanceCleanupHeading -Title 'AUSWIRKUNGEN'
+    Write-Log -Message ''
+
+    foreach ($line in $lines) {
+        Write-Log -Message $line
+    }
+
+    $warningLines = if ([string] $Item.CandidateType -eq 'Orphan') {
+        @(
+            'VERWAISTE BEZIEHUNG'
+            '-------------------'
+            ''
+            'Das Governance Policy Template existiert im Master nicht mehr.'
+            ''
+            'Die aktive Beziehung kann über ihren gespeicherten Policy-Snapshot weiterhin'
+            'Rollen oder Anwendungen im Member-Tenant bereitstellen.'
+            ''
+            'Die Beendigung entfernt diese aktive Governance-Beziehung.'
+        )
+    }
+    else {
+        @(
+            'LEERE BEZIEHUNG'
+            '---------------'
+            ''
+            'Das aktuelle Governance Policy Template enthält keine Rollen- oder'
+            'Anwendungszuweisungen.'
+            ''
+            'Die aktive Beziehung und ihr gespeicherter Policy-Snapshot werden vor der'
+            'Beendigung vollständig angezeigt.'
+        )
+    }
+
+    Write-Log -Message ''
+
+    foreach ($warningLine in $warningLines) {
+        Write-Log -Message $warningLine
+    }
+}
+
+function Read-GovernanceCleanupCandidateConfirmation {
+    <#
+    .SYNOPSIS
+    Liest die getippte Einzelbestätigung eines Bereinigungskandidaten mit A (ablehnen), S (anhalten) und ? (Hilfe).
+
+    .DESCRIPTION
+    Diese Konsolenfunktion der sichtbaren Option [6] zeigt BEENDIGUNG BESTÄTIGEN mit Member, Kandidatentyp und
+    vollständiger Beziehungs-ID. Nur die ersten acht Zeichen der Beziehungs-ID bestätigen die Beendigung genau dieser
+    Beziehung; Leerraum wird entfernt und die Groß-/Kleinschreibung nicht beachtet. Eine falsche Eingabe warnt und
+    wiederholt, A lehnt genau diesen Kandidaten ab, S hält den gesamten Bereinigungslauf an und ? zeigt die Hilfe. Enter,
+    J, Sammelantworten oder eine nicht lesbare Eingabe beenden nie etwas; eine nicht lesbare Eingabe hält den Lauf an.
+    Gespeichert wird ausschließlich das bestätigte Präfix, nie weitere Eingaben. Kein Graph-Aufruf.
+
+    .PARAMETER Item
+    Kandidaten-Item mit RelationshipId, CandidateType und Member-Identität.
+
+    .PARAMETER HostUi
+    Optionale Host-UI für Offline-Pester-Tests.
+
+    .OUTPUTS
+    PSCustomObject mit Decision (Confirm, Decline oder Stop), Value (bestätigtes Präfix oder leer) und Attempts.
+
+    .NOTES
+    Strg+C (PipelineStoppedException) wird unverändert weitergereicht; bereits abgeschlossene Ergebnisse protokolliert
+    der Orchestrator.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $Item,
+
+        [AllowNull()]
+        [object] $HostUi = $null
+    )
+
+    $relationshipId = [string] $Item.RelationshipId
+    $stopResult = [pscustomobject]@{ Decision = 'Stop'; Value = ''; Attempts = 0 }
+
+    if ($relationshipId.Length -lt 8) {
+        return $stopResult
+    }
+
+    if ($null -eq $HostUi -and -not (Test-InteractiveHost)) {
+        return $stopResult
+    }
+
+    $ui = if ($null -ne $HostUi) { $HostUi } else { $Host.UI }
+    $expectedPrefix = $relationshipId.Substring(0, 8)
+    $comparison = [System.StringComparison]::OrdinalIgnoreCase
+
+    foreach ($line in @(
+            ''
+            'BEENDIGUNG BESTÄTIGEN'
+            '---------------------'
+            ''
+            'Member:'
+            (Format-GovernanceMemberIdentity -Identity $Item)
+            ''
+            'Kandidat:'
+            [string] $Item.CandidateType
+            ''
+            'Beziehung-ID:'
+            $relationshipId
+            ''
+            'Zum Beenden die ersten 8 Zeichen der Beziehung-ID eingeben:'
+            ''
+            '[A] Kandidat ablehnen'
+            '[S] Gesamten Bereinigungslauf anhalten'
+            '[?] Hilfe'
+            ''
+        )) {
+        Write-Log -Message $line -ConsoleLine @(New-ConsoleSegment -Text $line)
+    }
+
+    $attempts = 0
+
+    while ($true) {
+        Write-Log -Symbol Wait -Message 'Eingabe:'
+
+        try {
+            $rawAnswer = $ui.ReadLine()
+        }
+        catch [System.Management.Automation.PipelineStoppedException] {
+            throw
+        }
+        catch {
+            Write-Log -Level WARN -Message (
+                'Die Eingabe konnte nicht gelesen werden; der Bereinigungslauf wird angehalten: ' +
+                (Protect-SensitiveText -Value $_.Exception.Message)
+            )
+
+            return [pscustomobject]@{ Decision = 'Stop'; Value = ''; Attempts = $attempts }
+        }
+
+        if ($null -eq $rawAnswer) {
+            Write-Log -Level WARN -Message 'Es ist keine Eingabe verfügbar; der Bereinigungslauf wird angehalten.'
+
+            return [pscustomobject]@{ Decision = 'Stop'; Value = ''; Attempts = $attempts }
+        }
+
+        $answer = ([string] $rawAnswer).Trim()
+
+        if ($answer -eq '?') {
+            foreach ($helpLine in @(
+                    'Die ersten 8 Zeichen der angezeigten Beziehung-ID beenden genau diese Beziehung (Groß-/Kleinschreibung egal).'
+                    '[A] lehnt nur diesen Kandidaten ab; die Beziehung bleibt aktiv.'
+                    '[S] hält den gesamten Bereinigungslauf an; abgeschlossene Ergebnisse bleiben erhalten.'
+                    'Enter, J oder andere Eingaben beenden nichts.'
+                )) {
+                Write-Log -Symbol Info -Message $helpLine
+            }
+
+            continue
+        }
+
+        $attempts++
+
+        if ($answer.Equals('A', $comparison)) {
+            return [pscustomobject]@{ Decision = 'Decline'; Value = ''; Attempts = $attempts }
+        }
+
+        if ($answer.Equals('S', $comparison)) {
+            return [pscustomobject]@{ Decision = 'Stop'; Value = ''; Attempts = $attempts }
+        }
+
+        if ($answer.Length -eq 8 -and $answer.Equals($expectedPrefix, $comparison)) {
+            return [pscustomobject]@{ Decision = 'Confirm'; Value = $expectedPrefix; Attempts = $attempts }
+        }
+
+        Write-Log -Level WARN -Message (
+            'Die Eingabe stimmt nicht mit den ersten 8 Zeichen der Beziehung-ID überein. Bitte erneut eingeben oder ' +
+            '[A], [S] beziehungsweise [?] wählen.'
+        )
+    }
+}
+
+function Read-GovernanceCleanupScope {
+    <#
+    .SYNOPSIS
+    Liest den Umfang der sichtbaren Option [6]: alle Member mit Kandidaten oder genau einen Member mit Befund.
+
+    .DESCRIPTION
+    Diese reine Menüfunktion zeigt BEREINIGUNGSUMFANG und validiert die Auswahl lokal. Eine leere Eingabe wählt [1];
+    H kehrt sicher zurück; ungültige Eingaben werden wiederholt. Beliebige FQDN-Eingaben gibt es nicht. Die Funktion ruft
+    weder Engine noch Microsoft Graph auf.
+
+    .PARAMETER HostUi
+    Optionale Host-UI für Offline-Pester-Tests.
+
+    .OUTPUTS
+    System.String. AllCleanupMembers, OneCleanupMember oder $null für H.
+
+    .NOTES
+    Die konkrete Eignung bestimmt anschließend das frische Option-[4]-Assessment.
+    #>
+    param(
+        [AllowNull()]
+        [object] $HostUi = $null
+    )
+
+    foreach ($line in @(
+            ''
+            'BEREINIGUNGSUMFANG'
+            '------------------'
+            ''
+            '[1] Alle Member mit Bereinigungskandidaten'
+            '[2] Einen bestimmten Member auswählen'
+            '[H] Zurück zum Hauptmenü'
+            ''
+        )) {
+        Write-Log -Message $line -ConsoleLine @(New-ConsoleSegment -Text $line)
+    }
+
+    while ($true) {
+        $inputParameters = @{
+            Prompt        = 'Auswahl eingeben'
+            ParameterName = 'CleanupScope'
+            DefaultValue  = '1'
+            HostUi        = $HostUi
+        }
+        $selection = Read-GovernanceOperatorInput @inputParameters
+
+        switch (([string] $selection).Trim().ToUpperInvariant()) {
+            '1' { return 'AllCleanupMembers' }
+            '2' { return 'OneCleanupMember' }
+            'H' { return $null }
+        }
+
+        Write-Log -Level WARN -Message 'Bitte einen gültigen Bereinigungsumfang auswählen.'
+    }
+}
+
+function Read-GovernanceCleanupMemberSelection {
+    <#
+    .SYNOPSIS
+    Wählt genau einen konfigurierten Member mit Bereinigungsbefund in Konfigurationsreihenfolge aus.
+
+    .DESCRIPTION
+    Diese Präsentationsfunktion der sichtbaren Option [6] zeigt ausschließlich Member mit mindestens einem Kandidaten,
+    einem blockierten Element oder einem bereinigungsrelevanten Ausschluss als "[n] Name | FQDN | Orphan: x | Empty: y".
+    Freie FQDN-Eingaben sind nicht möglich. H kehrt zurück, ungültige Eingaben werden wiederholt. Kein Graph-Aufruf.
+
+    .PARAMETER MemberRow
+    Member-Zeilen aus Get-GovernanceRelationshipCleanupPlanOverview mit CleanupRelevant = $true.
+
+    .PARAMETER HostUi
+    Optionale Host-UI für Offline-Pester-Tests.
+
+    .OUTPUTS
+    Die ausgewählte Member-Zeile oder $null für H.
+
+    .NOTES
+    Blockierte Elemente werden nur angezeigt, wenn sie vorhanden sind.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]] $MemberRow,
+
+        [AllowNull()]
+        [object] $HostUi = $null
+    )
+
+    $rows = @($MemberRow | Where-Object { $null -ne $_ })
+    $heading = 'MEMBER MIT BEREINIGUNGSBEFUND AUSWÄHLEN'
+
+    foreach ($line in @('', $heading, ('-' * $heading.Length), '')) {
+        Write-Log -Message $line -ConsoleLine @(New-ConsoleSegment -Text $line)
+    }
+
+    for ($rowIndex = 0; $rowIndex -lt $rows.Count; $rowIndex++) {
+        $row = $rows[$rowIndex]
+        $rowText = "[$($rowIndex + 1)] $(Format-GovernanceMemberIdentity -Identity $row) | Orphan: $($row.Orphan) | Empty: $($row.Empty)"
+
+        if ([int] $row.BlockedCount -gt 0) {
+            $rowText += " | Blockiert: $($row.BlockedCount)"
+        }
+
+        Write-Log -Message $rowText -ConsoleLine @(New-ConsoleSegment -Text $rowText)
+    }
+
+    foreach ($line in @('', '[H] Zurück', '')) {
+        Write-Log -Message $line -ConsoleLine @(New-ConsoleSegment -Text $line)
+    }
+
+    $ui = if ($null -ne $HostUi) { $HostUi } else { $Host.UI }
+
+    while ($true) {
+        Write-Log -Symbol Wait -Message 'Member auswählen:'
+        $rawAnswer = $ui.ReadLine()
+        $answer = if ($null -eq $rawAnswer) { 'H' } else { ([string] $rawAnswer).Trim() }
+
+        if ($answer.Equals('H', [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $null
+        }
+
+        $position = 0
+
+        if ([int]::TryParse($answer, [ref] $position) -and $position -ge 1 -and $position -le $rows.Count) {
+            return $rows[$position - 1]
+        }
+
+        Write-Log -Level WARN -Message 'Bitte einen gültigen Member mit Bereinigungsbefund auswählen.'
+    }
+}
+
+function Write-GovernanceRelationshipCleanupSummary {
+    <#
+    .SYNOPSIS
+    Rendert BEREINIGUNGSERGEBNIS mit Member- und Kandidatenzählern sowie gruppierten Ergebniszeilen.
+
+    .DESCRIPTION
+    Diese reine Darstellungsfunktion der sichtbaren Option [6] zählt ausschließlich über
+    Get-GovernanceRelationshipCleanupOverview und zeigt danach die nicht leeren Abschnitte BEENDETE BEZIEHUNGEN,
+    ABGELEHNTE KANDIDATEN, STATUS GEÄNDERT, BLOCKIERTE KANDIDATEN, UNVERIFIZIERTE BEENDIGUNGEN, FEHLGESCHLAGENE
+    KANDIDATEN, NICHT VERSUCHTE KANDIDATEN und KANDIDATEN OHNE FREIGABE. Jede Zeile nennt Member-Name, FQDN,
+    Kandidatentyp, Beziehungs-ID, Template-ID, Endergebnis und Grund. Kein Graph-Aufruf, keine Rohobjekte.
+
+    .PARAMETER Result
+    Member-Ergebnisse aus Invoke-GovernanceRelationshipCleanup.
+
+    .OUTPUTS
+    Kein Rückgabewert.
+
+    .NOTES
+    Eine fehlende Beziehung oder ein nicht aktiver Status wird nie als verifizierte Beendigung dargestellt.
+    #>
+    param(
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $Result = @()
+    )
+
+    $overview = Get-GovernanceRelationshipCleanupOverview -Result $Result
+    $formatLine = {
+        param(
+            [string] $Label,
+
+            [AllowNull()]
+            [object] $Value,
+
+            [int] $Width
+        )
+
+        $Label.PadRight([Math]::Max($Width, $Label.Length + 1)) + [string] $Value
+    }
+
+    Write-GovernanceCleanupHeading -Title 'BEREINIGUNGSERGEBNIS'
+    Write-Log -Message ''
+
+    foreach ($memberEntry in @(
+            @{ Label = 'Verarbeitete Member:'; Value = $overview.ProcessedMembers }
+            @{ Label = 'Member bereinigt:'; Value = $overview.CleanedMembers }
+            @{ Label = 'Teilweise bereinigt:'; Value = $overview.PartiallyCleanedMembers }
+            @{ Label = 'Ohne Kandidaten:'; Value = $overview.MembersWithoutCandidates }
+            @{ Label = 'Abgelehnt:'; Value = $overview.DeclinedMembers }
+            @{ Label = 'Blockiert:'; Value = $overview.BlockedMembers }
+            @{ Label = 'Fehlgeschlagen:'; Value = $overview.FailedMembers }
+        )) {
+        Write-Log -Message (& $formatLine $memberEntry.Label $memberEntry.Value 22)
+    }
+
+    foreach ($optionalMemberEntry in @(
+            @{ Label = 'Angehalten:'; Value = [int] $overview.StoppedMembers }
+            @{ Label = 'Nur geplant (WhatIf):'; Value = [int] $overview.WhatIfMembers }
+            @{ Label = 'Bestätigung nötig:'; Value = [int] $overview.ConfirmationRequiredMembers }
+        )) {
+        if ($optionalMemberEntry.Value -gt 0) {
+            Write-Log -Message (& $formatLine $optionalMemberEntry.Label $optionalMemberEntry.Value 22)
+        }
+    }
+
+    Write-Log -Message ''
+
+    foreach ($candidateEntry in @(
+            @{ Label = 'Kandidaten gefunden:'; Value = $overview.CandidatesFound }
+            @{ Label = 'Orphan:'; Value = $overview.Orphan }
+            @{ Label = 'Empty:'; Value = $overview.Empty }
+            @{ Label = 'Bestätigt:'; Value = $overview.Confirmed }
+            @{ Label = 'Abgelehnt:'; Value = $overview.Declined }
+            @{ Label = 'Beendet:'; Value = $overview.Terminated }
+            @{ Label = 'Verifiziert:'; Value = $overview.Verified }
+            @{ Label = 'Status geändert:'; Value = $overview.StateChanged }
+            @{ Label = 'Unverifiziert:'; Value = $overview.Unverified }
+            @{ Label = 'Fehlgeschlagen:'; Value = $overview.Failed }
+            @{ Label = 'Blockiert:'; Value = $overview.BlockedCandidates }
+            @{ Label = 'Nicht versucht:'; Value = $overview.NotAttempted }
+            @{ Label = 'Ausgeschlossen:'; Value = $overview.ExcludedItems }
+        )) {
+        Write-Log -Message (& $formatLine $candidateEntry.Label $candidateEntry.Value 22)
+    }
+
+    foreach ($optionalCandidateEntry in @(
+            @{ Label = 'WhatIf:'; Value = [int] $overview.WhatIf }
+            @{ Label = 'Bestätigung nötig:'; Value = [int] $overview.ConfirmationRequired }
+        )) {
+        if ($optionalCandidateEntry.Value -gt 0) {
+            Write-Log -Message (& $formatLine $optionalCandidateEntry.Label $optionalCandidateEntry.Value 22)
+        }
+    }
+
+    $candidates = @($overview.Candidates)
+    $sections = @(
+        [pscustomobject]@{ Title = 'BEENDETE BEZIEHUNGEN'; Items = @($candidates | Where-Object { [string] $_.Outcome -eq 'TerminatedVerified' }) }
+        [pscustomobject]@{ Title = 'ABGELEHNTE KANDIDATEN'; Items = @($candidates | Where-Object { [string] $_.Outcome -eq 'SkippedByOperator' }) }
+        [pscustomobject]@{ Title = 'STATUS GEÄNDERT'; Items = @($candidates | Where-Object { [string] $_.Outcome -eq 'SkippedStateChanged' }) }
+        [pscustomobject]@{
+            Title = 'BLOCKIERTE KANDIDATEN'
+            Items = @(
+                @($candidates | Where-Object { [string] $_.Outcome -eq 'Blocked' })
+                @($overview.PlanBlocked)
+            )
+        }
+        [pscustomobject]@{
+            Title = 'UNVERIFIZIERTE BEENDIGUNGEN'
+            Items = @($candidates | Where-Object { [string] $_.Outcome -in @('TerminationAcceptedUnverified', 'TerminationOutcomeUnknown') })
+        }
+        [pscustomobject]@{ Title = 'FEHLGESCHLAGENE KANDIDATEN'; Items = @($candidates | Where-Object { [string] $_.Outcome -eq 'TerminationFailed' }) }
+        [pscustomobject]@{ Title = 'NICHT VERSUCHTE KANDIDATEN'; Items = @($candidates | Where-Object { [string] $_.Outcome -eq 'NotAttempted' }) }
+        [pscustomobject]@{
+            Title = 'KANDIDATEN OHNE FREIGABE'
+            Items = @($candidates | Where-Object { [string] $_.Outcome -in @('WhatIf', 'ConfirmationRequired') })
+        }
+    )
+
+    foreach ($section in $sections) {
+        $sectionItems = @($section.Items | Where-Object { $null -ne $_ })
+
+        if ($sectionItems.Count -eq 0) {
+            continue
+        }
+
+        Write-GovernanceCleanupHeading -Title $section.Title
+
+        foreach ($sectionItem in $sectionItems) {
+            $typeText = if ($sectionItem.CandidateType) { [string] $sectionItem.CandidateType } else { [string] $sectionItem.RelationshipState }
+            $outcomeText = if ([string] $sectionItem.Category -eq 'Candidate') { [string] $sectionItem.Outcome } else { 'Blocked (Plan)' }
+            $reasonText = if ([string] $sectionItem.Category -eq 'Candidate') { [string] $sectionItem.OutcomeReason } else { [string] $sectionItem.EligibilityReason }
+            Write-Log -Message ''
+            Write-Log -Message (Format-GovernanceMemberIdentity -Identity $sectionItem)
+            Write-Log -Indent 2 -Message (& $formatLine 'Typ:' $typeText 15)
+            Write-Log -Indent 2 -Message (& $formatLine 'Beziehung-ID:' $sectionItem.RelationshipId 15)
+            Write-Log -Indent 2 -Message (& $formatLine 'Template-ID:' $sectionItem.PolicyTemplateId 15)
+            Write-Log -Indent 2 -Message (& $formatLine 'Ergebnis:' $outcomeText 15)
+            Write-Log -Indent 2 -Message (& $formatLine 'Grund:' $reasonText 15)
+
+            if (-not [string]::IsNullOrWhiteSpace([string] $sectionItem.PatchClientRequestId)) {
+                $correlationText = "client-request-id $($sectionItem.PatchClientRequestId)"
+
+                if (-not [string]::IsNullOrWhiteSpace([string] $sectionItem.PatchRequestId)) {
+                    $correlationText += ", request-id $($sectionItem.PatchRequestId)"
+                }
+
+                Write-Log -Indent 2 -Message (& $formatLine 'Korrelation:' $correlationText 15)
+            }
+        }
     }
 }
