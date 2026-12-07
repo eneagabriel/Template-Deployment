@@ -56,7 +56,8 @@
     Pfad zum bereitgestellten Modulordner der AzureApiEngine (Standard: Unterordner AzureApiEngine neben dem Skript).
 
 .PARAMETER RoleActivationDurationMinutes
-    Optionale PIM-Aktivierungsdauer (1 bis 1440 Minuten); ohne Angabe legt der Tenant die Dauer fest.
+    Veralteter Kompatibilitätsparameter. Bei expliziter Übergabe wird ausschließlich 120 Minuten akzeptiert;
+    die PIM-Aktivierung verwendet immer den zentralen Atruvia-Standard von genau zwei Stunden.
 
 .PARAMETER RoleActivationJustification
     Begründungstext für eventuell erforderliche PIM-Selbstaktivierungen.
@@ -119,7 +120,7 @@ param(
     [string] $EngineModulePath = (Join-Path -Path $PSScriptRoot -ChildPath 'AzureApiEngine'),
 
     [Parameter()]
-    [ValidateRange(1, 1440)]
+    [ValidateRange(120, 120)]
     [int] $RoleActivationDurationMinutes,
 
     [Parameter()]
@@ -183,7 +184,6 @@ if ($LegacyCandidateTermination) {
     }
 
     $null = @(Get-GovernedTenantList -GovernedTenantFqdn @($GovernedTenantFqdn) -ConfigurationPath $ConfigurationPath -GoverningTenantFqdn $GoverningTenantFqdn)
-    $hasExplicitDuration = $PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')
 
     $masterOperationParameters = @{
         GoverningTenantFqdn         = $GoverningTenantFqdn
@@ -266,10 +266,6 @@ if ($LegacyCandidateTermination) {
                         TimeoutSeconds              = $timeoutSeconds
                     }
 
-                    if ($hasExplicitDuration) {
-                        $terminationParameters.RoleActivationDurationMinutes = $RoleActivationDurationMinutes
-                    }
-
                     $outcome = Invoke-TerminationPhase @terminationParameters
                     $failedList = @($outcome.Failed)
                     $roleFail = [string] (Get-SafeProperty -InputObject $outcome -Name 'RoleFailure' -Default '')
@@ -304,16 +300,8 @@ if ($LegacyCandidateTermination) {
                 }
             }
 
-            if ($hasExplicitDuration) {
-                $memberOperationParameters.RoleActivationDurationMinutes = $RoleActivationDurationMinutes
-            }
-
             Invoke-MemberGovernanceOperation @memberOperationParameters
         }
-    }
-
-    if ($hasExplicitDuration) {
-        $masterOperationParameters.RoleActivationDurationMinutes = $RoleActivationDurationMinutes
     }
 
     $terminationResult = Invoke-MasterGovernanceOperation @masterOperationParameters
@@ -373,7 +361,6 @@ $cleanupRelationshipFilter = @(
 )
 $cleanupTimeoutSeconds = $TimeoutMinutes * 60
 $prefetchedAssessmentWasSupplied = $PSBoundParameters.ContainsKey('PrefetchedAssessment')
-$explicitDurationWasSupplied = $PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')
 $operationParameters = @{
     GoverningTenantFqdn         = $GoverningTenantFqdn
     EngineModulePath            = $EngineModulePath
@@ -408,16 +395,8 @@ $operationParameters = @{
             $cleanupParameters.PrefetchedAssessment = $PrefetchedAssessment
         }
 
-        if ($explicitDurationWasSupplied) {
-            $cleanupParameters.RoleActivationDurationMinutes = $RoleActivationDurationMinutes
-        }
-
         @(Invoke-GovernanceRelationshipCleanup @cleanupParameters)
     }
-}
-
-if ($explicitDurationWasSupplied) {
-    $operationParameters.RoleActivationDurationMinutes = $RoleActivationDurationMinutes
 }
 
 $cleanupResults = @(Invoke-MasterGovernanceOperation @operationParameters)

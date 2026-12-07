@@ -187,12 +187,11 @@
     Sind beide Rollen nur berechtigt, wird 'Tenant Governance Administrator' aktiviert. Die Rollen-IDs werden zur
     Laufzeit über den Anzeigenamen ermittelt.
 
-    Aktivierungsdauer: Das Skript liest die PIM-Richtlinie einer Rolle nie. Ohne -RoleActivationDurationMinutes sendet
-    selfActivate keine eigene Dauer (kein scheduleInfo); die Dauer legt der Tenant fest, und das Ende der entstehenden
-    aktiven Zuweisung ergibt die Restlaufzeit. Verlangt der Tenant eine Dauer (HTTP 400 wegen der Dauer), stoppt der
-    Tenant mit "Das Tenant verlangt eine Aktivierungsdauer; -RoleActivationDurationMinutes angeben"; das Skript rät
-    keinen Wert und wiederholt den Request nicht. Mit -RoleActivationDurationMinutes sendet es genau diese Dauer. Lehnt
-    der Tenant sie mit ExpirationRule ab, nennt die Meldung die Antwort des Tenants, und der Tenant ist Failed.
+    Aktivierungsdauer: Atruvia konfiguriert alle vom Toolkit verwendeten PIM-Rollen für höchstens zwei Stunden. Das
+    Skript fordert daher bei jeder initialen Aktivierung und jeder ausdrücklich erlaubten Erneuerung genau 120 Minuten
+    beziehungsweise PT2H an. Es gibt keine Operatorauswahl und keinen zweiten Versuch mit einer anderen Dauer. Lehnt die
+    PIM-Richtlinie des Tenants zwei Stunden ab, enthält die strukturiere Fehlermeldung die Graph-Antwort; der Tenant ist
+    Failed. Der angezeigte reale Aktivierungszeitraum stammt weiterhin aus der von Entra PIM zurückgegebenen Zuweisung.
 
     Restlaufzeit einer aktiven Rolle (Master und Member gleich): Das Log nennt die fachliche Begrenzung ("bereits aktiv,
     Restlaufzeit N Minuten"). Die Konsole trennt danach den Rollenstatus, das PIM-Fenster ("Rollenaktivierung:
@@ -208,9 +207,9 @@
         Admin Center zu deaktivieren und das Skript erneut zu starten (es aktiviert die Rolle dann selbst), oder
         -RenewExpiringRole anzugeben.
       - Mit -RenewExpiringRole sendet es selfDeactivate, wartet, bis die aktive Zuweisung verschwunden ist, und sendet
-        dann selfActivate (ohne eigene Dauer oder mit -RoleActivationDurationMinutes), mit der Begründung und den
-        Ticketangaben. Eine Ablehnung durch die Richtlinie des Tenants (ExpirationRule, MfaRule, Genehmigung), eine
-        verlangte Dauer oder eine fehlende Berechtigung (eligible) zeigt sich erst hier. selfExtend wird nicht
+        dann selfActivate für genau 120 Minuten, mit der Begründung und den Ticketangaben. Eine Ablehnung durch die
+        Richtlinie des Tenants (ExpirationRule, MfaRule, Genehmigung) oder eine fehlende Berechtigung (eligible) zeigt
+        sich erst hier; es wird keine andere Dauer ausprobiert. selfExtend wird nicht
         verwendet: Das Verlängern einer aktivierten Rolle braucht einen Administrator.
       - Danach folgt die zweite Anmeldung mit demselben Konto; die Rolle muss im Claim wids des neuen Tokens stehen.
         Das Log nennt "Rolle erneuert: Restlaufzeit vorher N Minuten, aktiviert für M Minuten" (M ergibt sich aus der
@@ -305,17 +304,8 @@
     nichts herunter. Heruntergeladene Dateien vorher mit Unblock-File freigeben.
 
 .PARAMETER RoleActivationDurationMinutes
-    Optional (Bereich 1 bis 1440), kein Standardwert. Ohne Angabe sendet das Skript beim Aktivieren oder Erneuern einer
-    Rolle keine eigene Dauer (selfActivate ohne scheduleInfo): Die Dauer legt der Tenant fest, und das Ende der
-    entstehenden aktiven Zuweisung bestimmt die Restlaufzeit (Log: "Aktivierungsdauer: keine Vorgabe ..."). Verlangt der
-    Tenant eine Dauer (HTTP 400 wegen der Dauer), stoppt er mit "Das Tenant verlangt eine Aktivierungsdauer;
-    -RoleActivationDurationMinutes angeben"; das Skript rät keinen Wert. Mit Angabe sendet es genau diese Dauer
-    (scheduleInfo mit expiration AfterDuration; Log: "Aktivierungsdauer: N Minuten (Vorgabe des Operators)"). Lehnt der
-    Tenant sie mit ExpirationRule ab (Höchstdauer der PIM-Richtlinie oder Ende der Berechtigung), nennt die Meldung die
-    Antwort des Tenants, und der Tenant ist Failed; das Skript wiederholt den Request nicht und kürzt die Dauer nicht.
-    Das Skript liest die PIM-Richtlinie nie. Je Tenant müssen nach Anmeldung und Rolle mindestens 15 Minuten bleiben;
-    eine Vorgabe von höchstens 15 Minuten stoppt den Tenant, bevor etwas aktiviert oder deaktiviert wird, weil sie die
-    Prüfung nach der Anmeldung nie bestehen würde. Ohne Wirkung, wenn die Rolle aktiv ist und genügend Zeit hat.
+    Veralteter Kompatibilitätsparameter. Bei expliziter Übergabe wird ausschließlich 120 Minuten akzeptiert;
+    die PIM-Aktivierung verwendet immer den zentralen Atruvia-Standard von genau zwei Stunden.
 
 .PARAMETER RoleActivationJustification
     Optional. Begründungstext für die PIM-Aktivierung (Pflichtfeld bei aktivierter Justification-Regel).
@@ -330,10 +320,9 @@
     Optional (Schalter, Standard: aus). Erlaubt dem Skript, eine aktive, per PIM aktivierte Rolle mit weniger als
     15 Minuten Restlaufzeit selbst zu erneuern: selfDeactivate, warten, selfActivate (siehe Restlaufzeit einer aktiven
     Rolle). Ohne den Schalter deaktiviert das Skript nie eine Rolle; es stoppt mit dem Hinweis, die Rolle im Entra
-    Admin Center zu deaktivieren und das Skript erneut zu starten. Die Neuaktivierung nutzt -RoleActivationDurationMinutes,
-    falls angegeben, sonst keine eigene Dauer; verlangt der Tenant eine Dauer, scheitert sie erst nach dem Deaktivieren
-    ("Rolle deaktiviert, Neuaktivierung fehlgeschlagen"). Wer das vermeiden will, gibt -RoleActivationDurationMinutes
-    mit an. Ohne Wirkung, wenn die Rolle nicht oder noch lange aktiv ist.
+    Admin Center zu deaktivieren und das Skript erneut zu starten. Die Neuaktivierung fordert unverändert genau
+    120 Minuten an; lehnt die PIM-Richtlinie diese Dauer ab, scheitert die Erneuerung erst nach dem Deaktivieren
+    ("Rolle deaktiviert, Neuaktivierung fehlgeschlagen"). Ohne Wirkung, wenn die Rolle nicht oder noch lange aktiv ist.
 
 .PARAMETER TimeoutMinutes
     Optional (Standard 10). Wartezeit je Wartevorgang in Minuten: auf die Sichtbarkeit der Einladung im Master, in Phase 2
@@ -394,25 +383,23 @@
         GoverningTenantFqdn           = 'master001.onmicrosoft.com'
         GovernedTenantFqdn            = 'member001.onmicrosoft.com', 'member002.onmicrosoft.com'
         EngineModulePath              = 'C:\Tools\AzureApiEngine'
-        RoleActivationDurationMinutes = 120
         RoleActivationJustification   = 'Governance-Handshake CID-2606'
     }
     .\governanceRelationships\Invoke-GovernanceHandshake.ps1 @params
 
-    Zwei Member, ein Modulordner an anderer Stelle und eine Vorgabe von 120 Minuten für die PIM-Aktivierung. Ohne die
-    Angabe sendet das Skript keine Dauer, und der Tenant legt sie fest.
+    Zwei Member und ein Modulordner an anderer Stelle. Jede erforderliche PIM-Aktivierung fordert unverändert den
+    Atruvia-Standard von genau 120 Minuten an.
 
 .EXAMPLE
     $params = @{
         GoverningTenantFqdn           = 'master001.onmicrosoft.com'
         GovernedTenantFqdn            = 'member001.onmicrosoft.com'
         RenewExpiringRole             = $true
-        RoleActivationDurationMinutes = 60
     }
     .\governanceRelationships\Invoke-GovernanceHandshake.ps1 @params
 
     Läuft eine per PIM aktivierte Rolle in weniger als 15 Minuten ab, deaktiviert das Skript sie und aktiviert sie für
-    60 Minuten neu. Ohne -RenewExpiringRole stoppt es stattdessen mit dem Hinweis, die Rolle im Entra Admin Center zu
+    genau 120 Minuten neu. Ohne -RenewExpiringRole stoppt es stattdessen mit dem Hinweis, die Rolle im Entra Admin Center zu
     deaktivieren und das Skript erneut zu starten.
 
 .EXAMPLE
@@ -553,10 +540,10 @@
         (PendingApproval) oder einen zusätzlichen Authentifizierungskontext, bricht das Skript mit einem Hinweis
         ab. Am Ende des Laufs deaktiviert das Skript keine Rolle; deaktiviert wird nur im Rahmen der Erneuerung einer bald
         ablaufenden, per PIM aktivierten Rolle mit -RenewExpiringRole (selfDeactivate, danach selfActivate).
-      - Das Skript liest die PIM-Richtlinie nie (weder die maximale Aktivierungsdauer noch Genehmigung, Ticket oder
-        Authentifizierungskontext). Ohne -RoleActivationDurationMinutes sendet selfActivate keine Dauer (kein
-        scheduleInfo); ob der Tenant das annimmt, ist nur live zu klären. Lehnt er es wegen der Dauer ab, stoppt der
-        Tenant mit einem Hinweis, und das Skript rät keine Dauer.
+      - Das Skript liest die PIM-Richtlinie nie (weder Genehmigung, Ticket noch Authentifizierungskontext). Jede
+        selfActivate-Anforderung sendet den zentralen Atruvia-Standard von genau 120 Minuten (PT2H). Lehnt Entra PIM
+        diese Dauer ab, stoppt der Tenant mit der Graph-Diagnose; eine andere Dauer wird weder gefragt noch erneut
+        versucht.
       - Wiederholt werden nur HTTP 429, "Group <id> does not exist", HTTP 404 beim Lesen von Einladungen und
         Requests (Propagation) und einmalig HTTP 403 nach einer Rollenaktivierung (Backoff 4, 8, 16, danach
         30 Sekunden, höchstens 7 Versuche). HTTP 502, 503 und 504 werden nicht wiederholt; Retry-After wird nicht
@@ -599,7 +586,7 @@ param(
     [string] $EngineModulePath = (Join-Path -Path $PSScriptRoot -ChildPath 'AzureApiEngine'),
 
     [Parameter()]
-    [ValidateRange(1, 1440)]
+    [ValidateRange(120, 120)]
     [int] $RoleActivationDurationMinutes,
 
     [Parameter()]
@@ -680,11 +667,6 @@ $batchParameters = @{
     RoleActivationTicketSystem  = $RoleActivationTicketSystem
     RenewExpiringRole           = [bool] $RenewExpiringRole
     TimeoutMinutes              = $TimeoutMinutes
-}
-
-# Die Aktivierungsdauer hat keinen Standardwert: Nur eine Angabe des Operators geht weiter (selfActivate sendet sie; ohne sie sendet es keine Dauer).
-if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {
-    $batchParameters.RoleActivationDurationMinutes = $RoleActivationDurationMinutes
 }
 
 $handshakeResults = @(Invoke-HandshakeBatch @batchParameters)

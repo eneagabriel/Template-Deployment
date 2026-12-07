@@ -918,9 +918,6 @@ function Get-PimFailureMessage {
     .PARAMETER RoleEntry
     Optionaler Rolleneintrag zur Nennung des exakten Rollennamens in der Meldung.
 
-    .PARAMETER DurationMinutes
-    Optional angeforderte Aktivierungsdauer in Minuten für präzise Hinweise bei ExpirationRule.
-
     .OUTPUTS
     System.String. Die fachlich aufbereitete deutsche Fehlermeldung.
 
@@ -932,14 +929,12 @@ function Get-PimFailureMessage {
         [System.Management.Automation.ErrorRecord] $ErrorRecord,
 
         [AllowNull()]
-        [object] $RoleEntry = $null,
-
-        [int] $DurationMinutes = 0
+        [object] $RoleEntry = $null
     )
 
     $roleText = if ($null -ne $RoleEntry -and $RoleEntry.RoleName) { [string] $RoleEntry.RoleName } else { 'Governance-Rolle' }
     $text = (Get-GraphErrorText -ErrorRecord $ErrorRecord).Trim()
-    $requested = if ($DurationMinutes -gt 0) { "Die angeforderte Dauer von $DurationMinutes Minuten" } else { 'Die angeforderte Dauer' }
+    $requested = "Die angeforderte Atruvia-Standarddauer von $($script:GovernanceRoleActivationDurationMinutes) Minuten"
 
     # Bekannte PIM-Regelverstöße gezielt in klare Parameterhinweise übersetzen.
     if ($text -match '(?i)ExpirationRule|maximum\s+allowed\s+duration|maximal\s+zulässige\s+Dauer') {
@@ -948,7 +943,7 @@ function Get-PimFailureMessage {
             "Die PIM-Aktivierung der Rolle '$roleText' wurde abgelehnt (ExpirationRule): $requested ist nach der " +
             'PIM-Richtlinie des Tenants nicht zulässig (Höchstdauer der Richtlinie oder Ende der Berechtigung). ' +
             "Meldung des Tenants: error.code='$($errorInfo.Code)', error.message='$($errorInfo.Message)'. " +
-            'Bitte -RoleActivationDurationMinutes verringern oder weglassen.'
+            'Das Toolkit fragt keine abweichende Dauer an und wiederholt den PIM-Request nicht.'
         )
     }
 
@@ -1001,19 +996,16 @@ function Enable-GovernancePimRole {
 
     .DESCRIPTION
     Diese zustandsändernde PIM-Funktion sendet in Master001 oder einem Member-Tenant einen POST-Aufruf an
-    /v1.0/roleManagement/directory/roleAssignmentScheduleRequests mit action = selfActivate. Ohne -DurationMinutes wird
-    kein scheduleInfo gesendet, sodass der Tenant die Dauer bestimmt; verlangt der Tenant eine explizite Dauer, meldet
-    die Funktion dies eindeutig, ohne einen Wert zu raten. Wurde die Rolle parallel bereits aktiviert
-    (RoleAssignmentExists), liefert sie AlreadyActive = $true; bei Genehmigungspflicht bricht sie klar ab.
+    /v1.0/roleManagement/directory/roleAssignmentScheduleRequests mit action = selfActivate. Jede Aktivierung enthält
+    scheduleInfo mit der zentralen Atruvia-Dauer von genau 120 Minuten. Ein abweichender Wert wird weder gefragt noch
+    nach einem PIM-Fehler erneut versucht. Wurde die Rolle parallel bereits aktiviert (RoleAssignmentExists), liefert
+    sie AlreadyActive = $true; bei Genehmigungspflicht bricht sie klar ab.
 
     .PARAMETER PrincipalId
     Die Benutzer-Objekt-ID des angemeldeten Kontos aus Get-SignedInPrincipalId.
 
     .PARAMETER RoleEntry
     Der aufgelöste berechtigte Rolleneintrag mit RoleName, RoleDefinitionId und DirectoryScopeId.
-
-    .PARAMETER DurationMinutes
-    Optionale Aktivierungsdauer in Minuten (1 bis 1440); ohne Angabe sendet selfActivate keine eigene Dauer.
 
     .PARAMETER Justification
     Begründungstext für die PIM-Rollenaktivierung.
@@ -1037,9 +1029,6 @@ function Enable-GovernancePimRole {
         [Parameter(Mandatory)]
         [object] $RoleEntry,
 
-        [ValidateRange(1, 1440)]
-        [int] $DurationMinutes,
-
         [Parameter(Mandatory)]
         [ValidateNotNullOrEmpty()]
         [string] $Justification,
@@ -1052,7 +1041,6 @@ function Enable-GovernancePimRole {
     # Eingabe-GUIDs prüfen und Anfragekörper für selfActivate zusammenstellen.
     $roleText = [string] $RoleEntry.RoleName
     $roleDefinitionId = [string] $RoleEntry.RoleDefinitionId
-    $hasDuration = $PSBoundParameters.ContainsKey('DurationMinutes')
 
     if ($PrincipalId -notmatch $script:GuidPattern) {
         throw "Ungültige Principal-ID für die PIM-Aktivierung: $PrincipalId"
@@ -1072,13 +1060,13 @@ function Enable-GovernancePimRole {
         justification    = $Justification
     }
 
-    if ($hasDuration) {
-        $body['scheduleInfo'] = [ordered]@{
-            startDateTime = [DateTime]::UtcNow.ToString('o')
-            expiration    = [ordered]@{
-                type     = 'AfterDuration'
-                duration = [System.Xml.XmlConvert]::ToString([TimeSpan]::FromMinutes($DurationMinutes))
-            }
+    $body['scheduleInfo'] = [ordered]@{
+        startDateTime = [DateTime]::UtcNow.ToString('o')
+        expiration    = [ordered]@{
+            type     = 'AfterDuration'
+            duration = [System.Xml.XmlConvert]::ToString(
+                [TimeSpan]::FromMinutes($script:GovernanceRoleActivationDurationMinutes)
+            )
         }
     }
 
@@ -1089,7 +1077,7 @@ function Enable-GovernancePimRole {
         }
     }
 
-    # Aktivierungsantrag absenden und Sonderfälle (bereits aktiv, fehlende Pflichtdauer) gezielt auswerten.
+    # Aktivierungsantrag absenden und den Sonderfall einer parallel bereits aktiven Rolle gezielt auswerten.
     try {
         $response = Invoke-Graph -Method POST -Uri $script:RoleAssignmentRequestsEndpoint -Body $body
     }
@@ -1104,19 +1092,7 @@ function Enable-GovernancePimRole {
             }
         }
 
-        if (-not $hasDuration -and (Get-GraphStatusCode -ErrorRecord $_) -eq 400 -and $errorText -match $script:DurationRefusalPattern) {
-            $errorInfo = Get-GraphErrorInfo -Value $_ -FallbackMessage $errorText
-
-            throw (
-                'Das Tenant verlangt eine Aktivierungsdauer; -RoleActivationDurationMinutes angeben. ' +
-                "Die PIM-Aktivierung der Rolle '$roleText' wurde ohne eigene Dauer angefordert (kein scheduleInfo) und " +
-                "mit HTTP 400 abgelehnt: error.code='$($errorInfo.Code)', error.message='$($errorInfo.Message)'. Das " +
-                'Skript rät keinen Wert und sendet den Request nicht erneut; die Rolle wurde nicht aktiviert.'
-            )
-        }
-
-        $requestedMinutes = if ($hasDuration) { $DurationMinutes } else { 0 }
-        $failure = Get-PimFailureMessage -ErrorRecord $_ -RoleEntry $RoleEntry -DurationMinutes $requestedMinutes
+        $failure = Get-PimFailureMessage -ErrorRecord $_ -RoleEntry $RoleEntry
         throw $failure
     }
 
@@ -1367,13 +1343,13 @@ function Wait-GovernanceRoleDeactivation {
 function Resolve-ActivationDuration {
     <#
     .SYNOPSIS
-    Prüft eine vom Operator vorgegebene PIM-Aktivierungsdauer oder überlässt die Dauer ohne Vorgabe dem Ziel-Tenant.
+    Liefert die verbindliche Atruvia-Aktivierungsdauer für jede PIM-Aktivierung und -Erneuerung.
 
     .DESCRIPTION
-    Diese Vorprüfungsfunktion wird vor jeder PIM-Aktivierung oder -Erneuerung in Master001 und Member-Tenants
-    aufgerufen. Wurde keine Dauer übergeben ($null), liefert sie Source = Tenant und Minutes = $null. Wurde eine Dauer
-    übergeben, muss sie strikt größer als die Mindestrestlaufzeit (15 Minuten) sein, damit die anschließende
-    Laufzeitprüfung nach der Zweitanmeldung erfüllbar ist. Sie ruft Microsoft Graph nicht auf.
+    Diese Vorprüfungsfunktion wird vor jeder PIM-Aktivierung oder -Erneuerung in Master001 und Member-Tenants aufgerufen.
+    Sie liest ausschließlich $script:GovernanceRoleActivationDurationMinutes, protokolliert den Atruvia-Standard und
+    liefert Minuten sowie einen kompakten deutschen Anzeigetext. Operatorwerte, PIM-Provider und lokale Zeitberechnungen
+    werden nicht verwendet. Die Funktion ruft Microsoft Graph nicht auf.
 
     .PARAMETER RoleEntry
     Der zu aktivierende Rolleneintrag für die Fehlermeldung.
@@ -1381,52 +1357,32 @@ function Resolve-ActivationDuration {
     .PARAMETER TenantFqdn
     Der FQDN des Ziel-Tenants.
 
-    .PARAMETER OperatorMinutes
-    Vom Operator übergebene Dauer in Minuten oder $null.
-
     .OUTPUTS
-    PSCustomObject mit Minutes (int oder $null) und Source (Operator oder Tenant).
+    PSCustomObject mit Minutes, Source und DisplayText.
 
     .NOTES
-    Es existiert bewusst kein fester Standardwert für die Aktivierungsdauer im Toolkit.
+    Die einzige fachliche Dauerquelle ist $script:GovernanceRoleActivationDurationMinutes in Diagnostics.ps1.
     #>
     param(
         [Parameter(Mandatory)]
         [object] $RoleEntry,
 
         [Parameter(Mandatory)]
-        [string] $TenantFqdn,
-
-        [Nullable[int]] $OperatorMinutes = $null
+        [string] $TenantFqdn
     )
 
-    if ($null -eq $OperatorMinutes) {
-        Write-Log -Detail -Message 'Aktivierungsdauer: keine Vorgabe; der Tenant legt sie fest (die aktive Zuweisung nennt das Ende)'
-
-        return [pscustomobject]@{
-            Minutes = $null
-            Source  = 'Tenant'
-        }
-    }
-
-    $minutes = [int] $OperatorMinutes
-    $roleText = [string] $RoleEntry.RoleName
-    Write-Log -Detail -Message "Aktivierungsdauer: $minutes Minuten (Vorgabe des Operators)"
-
-    # Vorgaben bis einschließlich 15 Minuten vor jeder Schreibaktion abweisen, da danach mindestens 15 Minuten bleiben müssen.
-    if ($minutes -le $script:MinimumRemainingMinutes) {
-        throw (
-            "Die vorgegebene Aktivierungsdauer von $minutes Minuten (-RoleActivationDurationMinutes) genügt nicht: Je " +
-            "Tenant müssen nach Anmeldung und Rolle mindestens $($script:MinimumRemainingMinutes) Minuten Laufzeit " +
-            "bleiben, die Dauer muss also länger als $($script:MinimumRemainingMinutes) Minuten sein (die Anmeldung " +
-            "braucht Zeit). Die Rolle '$roleText' in '$TenantFqdn' wurde weder aktiviert noch deaktiviert. Bitte " +
-            '-RoleActivationDurationMinutes erhöhen oder weglassen.'
-        )
-    }
+    $minutes = [int] $script:GovernanceRoleActivationDurationMinutes
+    $hours = [int] ($minutes / 60)
+    $displayText = "$hours Stunden"
+    Write-Log -Detail -Message (
+        "Atruvia-Standard für die PIM-Rolle '$($RoleEntry.RoleName)' in '$TenantFqdn': " +
+        "$displayText ($minutes Minuten)."
+    )
 
     return [pscustomobject]@{
-        Minutes = $minutes
-        Source  = 'Operator'
+        Minutes     = $minutes
+        Source      = 'Atruvia'
+        DisplayText = $displayText
     }
 }
 
@@ -1449,9 +1405,6 @@ function Invoke-GovernanceRoleRenewal {
 
     .PARAMETER TenantFqdn
     Der FQDN des betroffenen Tenants.
-
-    .PARAMETER DurationMinutes
-    Optionale Aktivierungsdauer (1 bis 1440 Minuten); ohne Angabe legt der Tenant die Dauer fest.
 
     .PARAMETER Justification
     Begründungstext für Deaktivierung und Neuaktivierung.
@@ -1481,9 +1434,6 @@ function Invoke-GovernanceRoleRenewal {
         [Parameter(Mandatory)]
         [string] $TenantFqdn,
 
-        [ValidateRange(1, 1440)]
-        [int] $DurationMinutes,
-
         [Parameter(Mandatory)]
         [ValidateNotNullOrEmpty()]
         [string] $Justification,
@@ -1496,8 +1446,8 @@ function Invoke-GovernanceRoleRenewal {
     )
 
     $roleText = [string] $RoleEntry.RoleName
-    $hasDuration = $PSBoundParameters.ContainsKey('DurationMinutes')
-    $durationText = if ($hasDuration) { "für $DurationMinutes Minuten" } else { 'ohne eigene Dauer (der Tenant legt sie fest)' }
+    $duration = Resolve-ActivationDuration -RoleEntry $RoleEntry -TenantFqdn $TenantFqdn
+    $durationText = "für $($duration.DisplayText)"
 
     # Schritt 1: bestehende PIM-Aktivierung aufheben und ihr Verschwinden abwarten.
     Write-Log -Symbol Action -Message "Deaktiviere die Rolle '$roleText' in $TenantFqdn über PIM (selfDeactivate); danach folgt die Neuaktivierung."
@@ -1512,10 +1462,6 @@ function Invoke-GovernanceRoleRenewal {
         Justification = $Justification
         TicketNumber  = $TicketNumber
         TicketSystem  = $TicketSystem
-    }
-
-    if ($hasDuration) {
-        $enableParameters.DurationMinutes = $DurationMinutes
     }
 
     try {
@@ -1968,15 +1914,6 @@ function Initialize-GovernanceRole {
     .PARAMETER Session
     Die angemeldete, aktuell über Use-GovernanceSession aktive Master- oder Member-Sitzung.
 
-    .PARAMETER DurationMinutes
-    Optionale PIM-Aktivierungsdauer (1 bis 1440 Minuten); ohne Angabe legt der Tenant die Dauer fest.
-
-    .PARAMETER DurationProvider
-    Optionaler, vom Launcher explizit übergebener ScriptBlock. Er bindet die Konsoleneingabe und alle Status-Hilfen
-    außerhalb von Pim.ps1 als konkrete Befehle, liefert erst bei einer tatsächlich notwendigen PIM-Aktivierung oder
-    -Erneuerung Minuten und wird nicht als versteckte Namensabhängigkeit aus dem PIM-Modul gesucht. Er wird nur
-    verwendet, wenn DurationMinutes nicht direkt übergeben wurde.
-
     .PARAMETER AccessCapability
     Fachliche Zugriffskategorie der Rollenprüfung. RequestAcceptance verwendet den Request-Endpunkt und hält PIM-/
     Rollenauswahl für das Annehmen von Governance Requests getrennt von Beziehungsterminierung. Bei RequestAcceptance
@@ -2011,11 +1948,6 @@ function Initialize-GovernanceRole {
     param(
         [Parameter(Mandatory)]
         [object] $Session,
-
-        [ValidateRange(1, 1440)]
-        [int] $DurationMinutes,
-
-        [scriptblock] $DurationProvider,
 
         [ValidateSet('RequestAcceptance', 'MaintenanceRequestAcceptance', 'RelationshipRead', 'ComparisonRead', 'MaintenanceUpdate', 'InvitationManagement', 'GeneralGovernanceRead', 'TemplateManagement', 'TokenValidationOnly')]
         [string] $AccessCapability = 'GeneralGovernanceRead',
@@ -2132,7 +2064,6 @@ function Initialize-GovernanceRole {
     $Session.RoleName = $role.RoleName
     $Session.RoleDefinitionId = $role.RoleDefinitionId
 
-    $operatorMinutes = if ($PSBoundParameters.ContainsKey('DurationMinutes')) { $DurationMinutes } else { $null }
     $activeEntries = @($role.ActiveEntries | Where-Object { $null -ne $_ })
     $lifetime = $null
     $renew = $false
@@ -2214,39 +2145,15 @@ function Initialize-GovernanceRole {
             Assert-RenewalRequested @requestParameters
         }
 
-        # Erst nach erfolgreicher Authentifizierung, Rollenauswahl und bestätigtem Erneuerungsbedarf die Dauer ermitteln.
-        # Bereits aktive oder ohne -RenewExpiringRole nicht zu erneuernde Rollen fragen den Operator daher nicht.
-        if ($null -eq $operatorMinutes -and -not $WhatIfPreference) {
-            $resolvedProvider = if ($PSBoundParameters.ContainsKey('DurationProvider')) {
-                $DurationProvider
-            }
-            else {
-                $toolkitContext = Get-GovernanceToolkitSessionContext
-                Get-SafeProperty -InputObject $toolkitContext -Name 'RoleActivationDurationProvider'
-            }
-
-            if ($null -ne $resolvedProvider) {
-                if ($role.Decision -eq 'Activate') {
-                    Write-Log -Message "Die Rolle '$($role.RoleName)' ist über PIM verfügbar, aber noch nicht aktiv."
-                }
-
-                $operatorMinutes = [int] (& $resolvedProvider $Session $role.Entry)
-
-                if ($operatorMinutes -lt 1 -or $operatorMinutes -gt 1440) {
-                    throw "Der PIM-Dauerresolver lieferte '$operatorMinutes' Minuten; zulässig sind 1 bis 1440 Minuten."
-                }
-            }
-        }
-
+        # Die fachliche Dauer ist unabhängig von Operator, Rolle und Tenant genau der Atruvia-Standard.
         $durationParameters = @{
             RoleEntry       = $role.Entry
             TenantFqdn      = $fqdn
-            OperatorMinutes = $operatorMinutes
         }
         $duration = Resolve-ActivationDuration @durationParameters
         $minutes = $duration.Minutes
-        $durationText = if ($null -ne $minutes) { "für $minutes Minuten" } else { 'ohne eigene Dauer (der Tenant legt sie fest)' }
-        $durationAction = if ($null -ne $minutes) { "Dauer: $minutes Minuten" } else { 'ohne eigene Dauer' }
+        $durationText = "für $($duration.DisplayText)"
+        $durationAction = "Dauer: $minutes Minuten ($($duration.DisplayText))"
 
         if ($renew) {
             $plan = "ist aktiv, hat aber nur noch $remainingText Restlaufzeit, und würde deaktiviert und $durationText neu aktiviert"
@@ -2274,10 +2181,6 @@ function Initialize-GovernanceRole {
                 TicketNumber   = $TicketNumber
                 TicketSystem   = $TicketSystem
                 TimeoutSeconds = $ActivationTimeoutSeconds
-            }
-
-            if ($null -ne $minutes) {
-                $renewalParameters.DurationMinutes = $minutes
             }
 
             $renewedAssignments = @(Invoke-GovernanceRoleRenewal @renewalParameters)
@@ -2308,10 +2211,6 @@ function Initialize-GovernanceRole {
                 TicketSystem  = $TicketSystem
             }
 
-            if ($null -ne $minutes) {
-                $enableParameters.DurationMinutes = $minutes
-            }
-
             $activation = Enable-GovernancePimRole @enableParameters
             $activationResult = $activation
             $activatedAssignments = @(Wait-GovernanceRoleActivation -RoleEntry $role.Entry -TimeoutSeconds $ActivationTimeoutSeconds)
@@ -2322,8 +2221,8 @@ function Initialize-GovernanceRole {
             $untilText = if ($null -ne $untilUtc) { ", gültig bis $(Format-UtcAndLocalTime -Utc $untilUtc)" } else { '' }
 
             if ($activated) {
-                $grantedMinutes = if ($null -eq $minutes) { Get-RoleActivatedMinutes -Entries $activeEntries } else { $null }
-                $tenantText = if ($null -ne $grantedMinutes) { ", vom Tenant festgelegte Dauer: $grantedMinutes Minuten" } else { '' }
+                $grantedMinutes = Get-RoleActivatedMinutes -Entries $activeEntries
+                $tenantText = if ($null -ne $grantedMinutes) { ", tatsächlich gewährte Dauer: $grantedMinutes Minuten" } else { '' }
                 Write-Log -Symbol Done -Message "PIM-Rolle '$($role.RoleName)' in $fqdn aktiviert (Status: $($activation.Status)$untilText$tenantText)."
                 $Session.ForbiddenRetryRemaining = 1
             }

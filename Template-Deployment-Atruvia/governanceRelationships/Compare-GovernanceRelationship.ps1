@@ -37,7 +37,8 @@
     Pfad zum bereitgestellten Modulordner der AzureApiEngine (Standard: Unterordner AzureApiEngine neben dem Skript).
 
 .PARAMETER RoleActivationDurationMinutes
-    Optionale PIM-Aktivierungsdauer (1 bis 1440 Minuten); ohne Angabe legt Master001 die Dauer fest.
+    Veralteter Kompatibilitätsparameter. Bei expliziter Übergabe wird ausschließlich 120 Minuten akzeptiert;
+    die PIM-Aktivierung verwendet immer den zentralen Atruvia-Standard von genau zwei Stunden.
 
 .PARAMETER RoleActivationJustification
     Begründungstext für eine eventuell erforderliche PIM-Selbstaktivierung in Master001.
@@ -97,7 +98,7 @@ param(
     [string] $EngineModulePath = (Join-Path -Path $PSScriptRoot -ChildPath 'AzureApiEngine'),
 
     [Parameter()]
-    [ValidateRange(1, 1440)]
+    [ValidateRange(120, 120)]
     [int] $RoleActivationDurationMinutes,
 
     [Parameter()]
@@ -200,10 +201,6 @@ $operationParameters = @{
 
         @(Invoke-GovernanceRelationshipComparison @comparisonParameters)
     }
-}
-
-if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {
-    $operationParameters.RoleActivationDurationMinutes = $RoleActivationDurationMinutes
 }
 
 $comparisonResults = @(Invoke-MasterGovernanceOperation @operationParameters)

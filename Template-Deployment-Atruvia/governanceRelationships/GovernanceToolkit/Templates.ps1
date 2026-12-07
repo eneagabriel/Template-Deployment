@@ -19,6 +19,58 @@ $ErrorActionPreference = 'Stop'
 # Konfigurationsdatei, Tenant-Gruppen und Member-Listenbildung
 # ---------------------------------------------------------------------------
 
+function Resolve-ToolkitDefaultConfigurationPath {
+    <#
+    .SYNOPSIS
+    Ermittelt den vorhandenen Standardpfad einer Konfigurationsdatei zum angegebenen Master001-FQDN oder leer.
+
+    .DESCRIPTION
+    Diese reine Hilfsfunktion prüft, ob unterhalb von governanceRelationships\<MasterFqdn>\governanceRelationships.json
+    bereits eine Konfigurationsdatei liegt, um sie in interaktiven Eingabeaufforderungen als Vorschlagswert anzubieten.
+    Sie ist im gemeinsam geladenen Templates-Modul verfügbar, damit interaktive fokussierte Skripte denselben Vorschlag
+    wie Start-GovernanceToolkit.ps1 auch bei einem direkten Aufruf außerhalb des Launchers erhalten. Die Funktion arbeitet
+    rein lokal ohne Microsoft-Graph-Aufruf und verändert keinen Zustand.
+
+    .PARAMETER MasterFqdn
+    Der primäre Domänenname des Master001-Tenants.
+
+    .PARAMETER CurrentPath
+    Bereits vom Aufrufer übergebener Pfad; hat stets Vorrang.
+
+    .OUTPUTS
+    System.String. Der übergebene Pfad, der gefundene Standardpfad oder eine leere Zeichenfolge.
+
+    .NOTES
+    Der Basisordner ist der übergeordnete Ordner von GovernanceToolkit, also der Ordner governanceRelationships.
+    #>
+    param(
+        [AllowEmptyString()]
+        [string] $MasterFqdn = '',
+
+        [AllowEmptyString()]
+        [string] $CurrentPath = ''
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($CurrentPath)) {
+        return $CurrentPath.Trim()
+    }
+
+    if ([string]::IsNullOrWhiteSpace($MasterFqdn)) {
+        return ''
+    }
+
+    $governanceRelationshipsRoot = Split-Path -Parent $PSScriptRoot
+    $candidate = Join-Path -Path $governanceRelationshipsRoot -ChildPath (
+        Join-Path -Path $MasterFqdn.Trim() -ChildPath 'governanceRelationships.json'
+    )
+
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+        return $candidate
+    }
+
+    return ''
+}
+
 function Resolve-GovernanceConfigurationFilePath {
     <#
     .SYNOPSIS

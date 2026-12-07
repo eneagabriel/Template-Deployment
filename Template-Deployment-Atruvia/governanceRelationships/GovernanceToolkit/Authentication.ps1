@@ -26,11 +26,11 @@ function ConvertFrom-AccessToken {
 
     .DESCRIPTION
     Diese Prüffunktion liest nach einer Anmeldung über die AzureApiEngine das Base64Url-kodierte Payload-Segment eines
-    Zugriffstokens für Master001 oder einen Member-Tenant aus. Sie ermittelt TenantId (tid), HomeTenantId (aus idp,
-    ersatzweise tid für die GDAP-Delegationserkennung), Konto, Scopes (scp), Rollen-IDs (wids), Delegationskennzeichen
-    sowie IssuedAt und Expires in UTC. Sie arbeitet rein im Arbeitsspeicher, speichert oder protokolliert niemals den
-    Tokenwert, verändert keinen Tenant-Zustand und ruft Microsoft Graph nicht auf. Bei fehlerhaftem JWT-Format löst sie
-    eine Ausnahme ohne Tokeninhalt aus.
+    Zugriffstokens für Master001 oder einen Member-Tenant aus. Sie ermittelt TenantId (tid), HomeTenantId (zuerst aus
+    idp, dann aus iss, ersatzweise tid für die GDAP-Delegationserkennung), Konto, Scopes (scp), Rollen-IDs (wids),
+    Delegationskennzeichen sowie IssuedAt und Expires in UTC. Sie arbeitet rein im Arbeitsspeicher, speichert oder
+    protokolliert niemals den Tokenwert, verändert keinen Tenant-Zustand und ruft Microsoft Graph nicht auf. Bei
+    fehlerhaftem JWT-Format löst sie eine Ausnahme ohne Tokeninhalt aus.
 
     .PARAMETER AccessToken
     Das vollständige dreiteilige JWT-Zugriffstoken im Arbeitsspeicher.
@@ -77,26 +77,38 @@ function ConvertFrom-AccessToken {
         }
     }
 
-    # Berechtigungen, Heimat-Tenant (Claim idp für GDAP-Erkennung), Rollen-IDs und Laufzeiten auslesen.
+    # Berechtigungen, Heimat-Tenant (idp, ersatzweise iss für föderierte Konten), Rollen-IDs und Laufzeiten auslesen.
     $scopes = @(([string] (Get-SafeProperty -InputObject $payload -Name 'scp')) -split ' ' | Where-Object { $_ })
     $idType = [string] (Get-SafeProperty -InputObject $payload -Name 'idtyp')
     $tenantId = [string] (Get-SafeProperty -InputObject $payload -Name 'tid')
     $identityProvider = [string] (Get-SafeProperty -InputObject $payload -Name 'idp')
-    $homeTenantId = $tenantId
+    $issuer = [string] (Get-SafeProperty -InputObject $payload -Name 'iss')
+    $homeTenantId = if ([string]::IsNullOrWhiteSpace($identityProvider)) { $tenantId } else { '' }
+    $homeTenantClaimPresent = $false
     $clientAppId = [string] (Get-SafeProperty -InputObject $payload -Name 'azp')
 
     if ([string]::IsNullOrWhiteSpace($clientAppId)) {
         $clientAppId = [string] (Get-SafeProperty -InputObject $payload -Name 'appid')
     }
 
-    if (-not [string]::IsNullOrWhiteSpace($identityProvider)) {
-        $homeMatch = [regex]::Match($identityProvider, '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}')
-        $homeTenantId = if ($homeMatch.Success) { $homeMatch.Value.ToLowerInvariant() } else { '' }
+    foreach ($homeTenantClaim in @($identityProvider, $issuer)) {
+        if ([string]::IsNullOrWhiteSpace($homeTenantClaim)) {
+            continue
+        }
+
+        $homeMatch = [regex]::Match($homeTenantClaim, '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}')
+
+        if ($homeMatch.Success) {
+            $homeTenantId = $homeMatch.Value.ToLowerInvariant()
+            $homeTenantClaimPresent = $true
+            break
+        }
     }
 
     return [pscustomobject]@{
         TenantId     = $tenantId
         HomeTenantId = $homeTenantId
+        HomeTenantClaimPresent = $homeTenantClaimPresent
         Account      = $account
         PreferredUsername = $preferredUsername
         ObjectId     = [string] (Get-SafeProperty -InputObject $payload -Name 'oid')
@@ -297,14 +309,16 @@ function Get-EngineTokenClaims {
 function Assert-TokenIdentity {
     <#
     .SYNOPSIS
-    Prüft nach jeder Anmeldung Tenant-Zugehörigkeit, delegierte Anmeldeart, Kontogleichheit und Pflicht-Scopes.
+    Prüft nach jeder Anmeldung Tenant-Zugehörigkeit, delegierte Anmeldeart, stabile Token-Identität und Pflicht-Scopes.
 
     .DESCRIPTION
     Diese Sicherheitsprüfung schützt Master001- und Member-Sitzungen vor dem ersten Microsoft-Graph-Aufruf gegen
     Anmeldungen im falschen Tenant (insbesondere versehentliche Anmeldung am Master001 während einer Member-Anmeldung),
-    gegen Anwendungstokens, gegen Kontowechsel bei Zweitanmeldungen sowie gegen fehlende Administratoreinwilligungen.
-    Sie arbeitet rein auf den im Speicher gelesenen Claims ohne Microsoft-Graph-Aufruf und verändert keinen Zustand.
-    Bei jeder Abweichung bricht sie mit Tenant, Konto und fehlender Voraussetzung ab.
+    gegen Anwendungstokens, gegen Identitätswechsel bei Zweitanmeldungen sowie gegen fehlende Administratoreinwilligungen.
+    Eine Zweitanmeldung wird ausschließlich über oid und, wenn idp oder iss eine Tenant-GUID liefern, über den
+    Heimat-Tenant verglichen; UPN, preferred_username und Anzeigenamen werden dafür nicht verwendet. Fehlt oid in
+    einem der beiden Token, wird nur gewarnt und die stabile Identitätsbindung übersprungen. Sie arbeitet rein auf den
+    im Speicher gelesenen Claims ohne Microsoft-Graph-Aufruf und verändert keinen Zustand.
 
     .PARAMETER Claims
     Die dekodierten Token-Claims aus ConvertFrom-AccessToken.
@@ -322,13 +336,26 @@ function Assert-TokenIdentity {
     Bei Member-Sitzungen die Tenant-ID von Master001, um eine Verwechslung im Browser sofort abzufangen.
 
     .PARAMETER ExpectedAccount
-    Bei einer zweiten Anmeldung derselben Sitzung der Kontoname der Erstanmeldung.
+    Kompatibilitätsparameter für vorhandene Aufrufer. Der Wert wird ausschließlich als Kennzeichen eines vorhandenen
+    Kontokontexts behandelt und nie mit einem UPN, preferred_username oder Anzeigenamen des neuen Tokens verglichen.
 
     .PARAMETER ExpectedObjectId
     Optionale Benutzerobjekt-ID der Erstanmeldung. Sie wird bei einer Zweitanmeldung gegen den oid-Claim verglichen.
 
+    .PARAMETER ExpectedHomeTenantId
+    Optionale Heimat-Tenant-ID der Erstanmeldung aus idp beziehungsweise iss. Ist sie in beiden Tokens vorhanden, wird
+    sie zusammen mit oid verglichen.
+
+    .PARAMETER ExpectedHomeTenantClaimPresent
+    Kennzeichnet, ob die Erstanmeldung idp oder iss mit einer Tenant-GUID enthalten hat. So wird ein ersatzweise aus
+    tid übernommener HomeTenantId nicht fälschlich als expliziter Heimat-Tenant-Claim verglichen.
+
     .PARAMETER ExpectedClientAppId
     Optionale azp-/appid-Kennung der Erstanmeldung. Sie bindet die Zweitanmeldung an dieselbe Graph-Clientanwendung.
+
+    .PARAMETER Reauthentication
+    Kennzeichnet ausdrücklich eine zweite Anmeldung derselben Tenant-Sitzung. Fehlende stabile Identitätsclaims werden
+    dabei nur gewarnt; andere Tenant-, Client- und Scope-Prüfungen bleiben unverändert blockierend.
 
     .OUTPUTS
     Kein Rückgabewert. Löst bei verletzter Identitäts- oder Scope-Bedingung eine Ausnahme aus.
@@ -355,7 +382,14 @@ function Assert-TokenIdentity {
 
         [string] $ExpectedObjectId = '',
 
-        [string] $ExpectedClientAppId = ''
+        [string] $ExpectedHomeTenantId = '',
+
+        [AllowNull()]
+        [object] $ExpectedHomeTenantClaimPresent = $null,
+
+        [string] $ExpectedClientAppId = '',
+
+        [switch] $Reauthentication
     )
 
     $comparison = [System.StringComparison]::OrdinalIgnoreCase
@@ -394,22 +428,60 @@ function Assert-TokenIdentity {
         )
     }
 
-    if (-not [string]::IsNullOrWhiteSpace($ExpectedAccount) -and
-        -not [string]::Equals($account, $ExpectedAccount, $comparison)) {
-        throw (
-            "Die erneute Anmeldung im Tenant '$TenantFqdn' ($ExpectedTenantId) erfolgte als '$account'; erwartet " +
-            "wird dasselbe Konto '$ExpectedAccount' wie bei der ersten Anmeldung. Der Tenant wird nicht " +
-            'weiterverarbeitet.'
-        )
+    # Zweitanmeldungen ausschließlich über die stabile Objektidentität und den Heimat-Tenant binden. ExpectedAccount
+    # wird nur als Kompatibilitätskennzeichen für vorhandene Kontokontexte ausgewertet, nie mit einem Anzeigenamen oder
+    # Login-Namen verglichen.
+    $isReauthentication = (
+        $Reauthentication -or
+        -not [string]::IsNullOrWhiteSpace($ExpectedAccount) -or
+        -not [string]::IsNullOrWhiteSpace($ExpectedObjectId) -or
+        -not [string]::IsNullOrWhiteSpace($ExpectedHomeTenantId)
+    )
+    $currentObjectId = [string] (Get-SafeProperty -InputObject $Claims -Name 'ObjectId')
+    $currentHomeTenantId = [string] (Get-SafeProperty -InputObject $Claims -Name 'HomeTenantId')
+    $currentHomeTenantClaim = Get-SafeProperty -InputObject $Claims -Name 'HomeTenantClaimPresent'
+    $currentHomeTenantWasClaimed = if ($currentHomeTenantClaim -is [bool]) {
+        [bool] $currentHomeTenantClaim
+    }
+    else {
+        -not [string]::IsNullOrWhiteSpace($currentHomeTenantId)
+    }
+    $expectedHomeTenantWasClaimed = if ($ExpectedHomeTenantClaimPresent -is [bool]) {
+        [bool] $ExpectedHomeTenantClaimPresent
+    }
+    else {
+        -not [string]::IsNullOrWhiteSpace($ExpectedHomeTenantId)
     }
 
-    # Bei einer Zweitanmeldung zusätzlich die nicht geheimen Objekt- und Clientkennungen vergleichen.
-    if (-not [string]::IsNullOrWhiteSpace($ExpectedObjectId) -and
-        -not [string]::Equals([string] $Claims.ObjectId, $ExpectedObjectId, $comparison)) {
-        throw (
-            "Die erneute Anmeldung im Tenant '$TenantFqdn' ($ExpectedTenantId) besitzt eine andere Benutzerobjekt-ID. " +
-            'Das Konto der Erstanmeldung wurde nicht zuverlässig bestätigt; der Tenant wird nicht weiterverarbeitet.'
-        )
+    if ($isReauthentication) {
+        if ([string]::IsNullOrWhiteSpace($ExpectedObjectId) -or [string]::IsNullOrWhiteSpace($currentObjectId)) {
+            Write-Log -Level WARN -Message (
+                "Für die erneute Anmeldung im Tenant '$TenantFqdn' fehlt in mindestens einem Token der oid-Claim. " +
+                'Die stabile Identitätsbindung wird für diesen Versuch nicht geprüft; Tenant-, Scope-, Client- und ' +
+                'Rollenvalidierung bleiben unverändert aktiv.'
+            )
+        }
+        else {
+            if (-not [string]::Equals($currentObjectId, $ExpectedObjectId, $comparison)) {
+                throw (
+                    "Die erneute Anmeldung im Tenant '$TenantFqdn' ($ExpectedTenantId) besitzt eine andere Benutzerobjekt-ID. " +
+                    'Das Konto der Erstanmeldung wurde nicht zuverlässig bestätigt; der Tenant wird nicht weiterverarbeitet.'
+                )
+            }
+
+            if (
+                $expectedHomeTenantWasClaimed -and
+                $currentHomeTenantWasClaimed -and
+                -not [string]::IsNullOrWhiteSpace($ExpectedHomeTenantId) -and
+                -not [string]::IsNullOrWhiteSpace($currentHomeTenantId) -and
+                -not [string]::Equals($currentHomeTenantId, $ExpectedHomeTenantId, $comparison)
+            ) {
+                throw (
+                    "Die erneute Anmeldung im Tenant '$TenantFqdn' ($ExpectedTenantId) stammt aus einem anderen " +
+                    'Heimat-Tenant (idp/iss). Der Tenant wird nicht weiterverarbeitet.'
+                )
+            }
+        }
     }
 
     if (-not [string]::IsNullOrWhiteSpace($ExpectedClientAppId) -and
@@ -476,27 +548,54 @@ function Connect-GovernanceTenant {
 
     # Interaktive Anmeldung über die AzureApiEngine ausführen und anschließend die gecachten Token-Claims lesen.
     try {
+        $connectCommand = Get-GovernanceEngineCommand -Name 'Connect-AzureApiEngine'
         $connectParameters = @{
             Engine   = $Session.Engine
             TenantId = $Session.TenantId
             ClientId = $script:GraphCliClientId
         }
 
-        # Nur ein Konto aus exakt demselben Tenant-Kontext als Hint weitergeben. Für neue Member-Tenants bleibt
-        # LoginHint vollständig leer, damit der Browser Kontenauswahl statt Vererbung aus dem vorherigen Member erlaubt.
-        if (-not [string]::IsNullOrWhiteSpace([string] $Session.LoginHint)) {
-            $connectParameters.LoginHint = [string] $Session.LoginHint
+        # Nur einen LoginHint aus dem zuvor gespeicherten Kontext exakt dieses Tenant-Schlüssels weitergeben. Auch ein
+        # capability-safe Fallback eines älteren Engine-Builds darf keinen Kontohinweis eines anderen Members übernehmen.
+        $previousContext = Get-SafeProperty -InputObject $Session -Name 'PreviousAuthenticationContext'
+        $loginHint = [string] (Get-SafeProperty -InputObject $Session -Name 'LoginHint')
+        $loginHintIsTenantLocal = (
+            -not [string]::IsNullOrWhiteSpace($loginHint) -and
+            $null -ne $previousContext -and
+            [string]::Equals(
+                [string] (Get-SafeProperty -InputObject $previousContext -Name 'SessionKey'),
+                [string] $Session.SessionKey,
+                [System.StringComparison]::Ordinal
+            ) -and
+            [string]::Equals(
+                [string] (Get-SafeProperty -InputObject $previousContext -Name 'TenantId'),
+                [string] $Session.TenantId,
+                [System.StringComparison]::OrdinalIgnoreCase
+            )
+        )
+
+        if ($loginHintIsTenantLocal) {
+            $connectParameters.LoginHint = $loginHint
             $Session.AuthenticationHintSupplied = $true
         }
         elseif (
             [string] $Session.Kind -eq 'Member' -and
             [string] (Get-SafeProperty -InputObject $Session -Name 'AuthenticationContextState' -Default 'New') -eq 'New'
         ) {
-            $connectParameters.ForceAccountSelection = $true
-            $Session.ForceAccountSelection = $true
+            if ($connectCommand.Parameters.ContainsKey('ForceAccountSelection')) {
+                $connectParameters.ForceAccountSelection = $true
+                $Session.ForceAccountSelection = $true
+            }
+            else {
+                $Session.ForceAccountSelection = $false
+                Write-Log -Detail -Message (
+                    'Die geladene AzureApiEngine unterstützt den Parameter -ForceAccountSelection nicht; ' +
+                    'es wird ohne diesen Parameter die bestehende interaktive Kontenauswahl verwendet.'
+                )
+            }
         }
 
-        $connection = Invoke-GovernanceEngineCommand -Name 'Connect-AzureApiEngine' -Parameters $connectParameters
+        $connection = Invoke-GovernanceEngineCommand -Name 'Connect-AzureApiEngine' -Parameters $connectParameters -Command $connectCommand
 
         if ($null -ne $connection) {
             $effectiveTenant = [string] (Get-SafeProperty -InputObject $connection -Name 'EffectiveTenant')
@@ -512,16 +611,17 @@ function Connect-GovernanceTenant {
             }
 
             $connectedAccount = [string] (Get-SafeProperty -InputObject $connection -Name 'Account')
+            $tenantLocalLoginHint = if ($loginHintIsTenantLocal) { $loginHint } else { '' }
             $readHint = if (-not [string]::IsNullOrWhiteSpace($connectedAccount)) {
                 $connectedAccount
             }
             else {
-                [string] $Session.LoginHint
+                $tenantLocalLoginHint
             }
 
             if (-not [string]::IsNullOrWhiteSpace($readHint)) {
                 $Session.AuthenticationHintSupplied = $true
-                $Session.AuthenticationHintReason = if ([string]::IsNullOrWhiteSpace([string] $Session.LoginHint)) {
+                $Session.AuthenticationHintReason = if ([string]::IsNullOrWhiteSpace($tenantLocalLoginHint)) {
                     'Nach dem Connect nur das soeben im selben Tenant ausgewählte Konto beim Lesen des Engine-MSAL-Caches verwenden.'
                 }
                 else {
@@ -563,20 +663,25 @@ function Connect-GovernanceTenant {
         TenantFqdn          = $Session.TenantFqdn
         RequiredScopes      = $Session.RequiredScopes
         ForbiddenTenantId   = $Session.ForbiddenTenantId
-        ExpectedAccount     = if (-not [string]::IsNullOrWhiteSpace([string] $Session.ExpectedAccount)) {
-            [string] $Session.ExpectedAccount
-        }
-        else {
-            [string] $connectedAccount
-        }
         ExpectedObjectId    = [string] (Get-SafeProperty -InputObject $Session -Name 'ExpectedObjectId')
+        ExpectedHomeTenantId = [string] (Get-SafeProperty -InputObject $Session -Name 'ExpectedHomeTenantId')
+        ExpectedHomeTenantClaimPresent = Get-SafeProperty -InputObject $Session -Name 'ExpectedHomeTenantClaimPresent'
         ExpectedClientAppId = [string] (Get-SafeProperty -InputObject $Session -Name 'ExpectedClientAppId')
+        Reauthentication   = (
+            [string] (Get-SafeProperty -InputObject $Session -Name 'AuthenticationContextState' -Default 'New') -eq 'Reused'
+        )
     }
     Assert-TokenIdentity @identityParameters
 
     $Session.Account = $claims.Account
     $Session.Claims = $claims
     $Session.ExpectedAccount = [string] $claims.Account
+    $Session.ExpectedObjectId = [string] $claims.ObjectId
+    $Session.ExpectedHomeTenantId = [string] $claims.HomeTenantId
+    $Session.ExpectedHomeTenantClaimPresent = [bool] (Get-SafeProperty -InputObject $claims -Name 'HomeTenantClaimPresent' -Default (
+            -not [string]::IsNullOrWhiteSpace([string] $claims.HomeTenantId)
+        ))
+    $Session.ExpectedClientAppId = [string] $claims.ClientAppId
     Save-GovernanceAuthenticationContext -Session $Session
     Write-Log -Symbol Done -Message "Angemeldet $accountText $($script:ConsoleDot) Tenant geprüft $($script:ConsoleDot) $(@($Session.RequiredScopes).Count) Scopes"
 }
@@ -687,6 +792,7 @@ function Save-GovernanceAuthenticationContext {
         PreferredUsername = [string] (Get-SafeProperty -InputObject $claims -Name 'PreferredUsername')
         ObjectId          = [string] (Get-SafeProperty -InputObject $claims -Name 'ObjectId')
         HomeTenantId      = [string] (Get-SafeProperty -InputObject $claims -Name 'HomeTenantId')
+        HomeTenantClaimPresent = [bool] (Get-SafeProperty -InputObject $claims -Name 'HomeTenantClaimPresent' -Default $false)
         ClientAppId       = [string] (Get-SafeProperty -InputObject $claims -Name 'ClientAppId')
         IssuedAt          = Get-SafeProperty -InputObject $claims -Name 'IssuedAt'
         Expires           = Get-SafeProperty -InputObject $claims -Name 'Expires'
@@ -802,6 +908,15 @@ function New-GovernanceSession {
     }
 
     $expectedObjectId = if ($null -ne $authenticationContext) { [string] $authenticationContext.ObjectId } else { '' }
+    $expectedHomeTenantId = if ($null -ne $authenticationContext) { [string] $authenticationContext.HomeTenantId } else { '' }
+    $expectedHomeTenantClaimPresent = if ($null -ne $authenticationContext) {
+        [bool] (Get-SafeProperty -InputObject $authenticationContext -Name 'HomeTenantClaimPresent' -Default (
+                -not [string]::IsNullOrWhiteSpace($expectedHomeTenantId)
+            ))
+    }
+    else {
+        $false
+    }
     $expectedClientAppId = if ($null -ne $authenticationContext) { [string] $authenticationContext.ClientAppId } else { '' }
 
     return [pscustomobject]@{
@@ -817,6 +932,8 @@ function New-GovernanceSession {
         Account                     = ''
         ExpectedAccount             = $loginHint
         ExpectedObjectId            = $expectedObjectId
+        ExpectedHomeTenantId        = $expectedHomeTenantId
+        ExpectedHomeTenantClaimPresent = $expectedHomeTenantClaimPresent
         ExpectedClientAppId         = $expectedClientAppId
         LoginHint                   = $loginHint
         AuthenticationHintSupplied  = -not [string]::IsNullOrWhiteSpace($loginHint)
@@ -1615,9 +1732,13 @@ function Update-GovernanceSessionToken {
             TenantFqdn          = $fqdn
             RequiredScopes      = $Session.RequiredScopes
             ForbiddenTenantId   = $Session.ForbiddenTenantId
-            ExpectedAccount     = $Session.Account
             ExpectedObjectId    = [string] (Get-SafeProperty -InputObject $Session.Claims -Name 'ObjectId')
+            ExpectedHomeTenantId = [string] (Get-SafeProperty -InputObject $Session.Claims -Name 'HomeTenantId')
+            ExpectedHomeTenantClaimPresent = [bool] (Get-SafeProperty -InputObject $Session.Claims -Name 'HomeTenantClaimPresent' -Default (
+                    -not [string]::IsNullOrWhiteSpace([string] $Session.Claims.HomeTenantId)
+                ))
             ExpectedClientAppId = [string] (Get-SafeProperty -InputObject $Session.Claims -Name 'ClientAppId')
+            Reauthentication     = $true
         }
         Assert-TokenIdentity @identityParameters
 
@@ -1686,6 +1807,12 @@ function Update-GovernanceSessionToken {
     $Session.Engine.SetTokenForTenantAndScope($storeKey, $script:GraphDefaultScope, $result.Entry)
     $Session.Claims = $claims
     $Session.ExpectedAccount = [string] $claims.Account
+    $Session.ExpectedObjectId = [string] $claims.ObjectId
+    $Session.ExpectedHomeTenantId = [string] $claims.HomeTenantId
+    $Session.ExpectedHomeTenantClaimPresent = [bool] (Get-SafeProperty -InputObject $claims -Name 'HomeTenantClaimPresent' -Default (
+            -not [string]::IsNullOrWhiteSpace([string] $claims.HomeTenantId)
+        ))
+    $Session.ExpectedClientAppId = [string] $claims.ClientAppId
     Save-GovernanceAuthenticationContext -Session $Session
 
     Write-Log -Detail -Message "Das neue Token für '$fqdn' enthält die Rolle '$roleText' (Claim wids)."
@@ -1980,8 +2107,8 @@ function Invoke-MasterGovernanceOperation {
     Scope-Union.
 
     .PARAMETER RoleActivationDurationMinutes
-    Optionale PIM-Aktivierungsdauer (1 bis 1440 Minuten); wird nur weitergegeben, wenn der Operator sie angegeben hat.
-
+    Veralteter Kompatibilitätsparameter. Bei expliziter Übergabe wird ausschließlich 120 Minuten akzeptiert;
+    die PIM-Aktivierung verwendet immer den zentralen Atruvia-Standard von genau zwei Stunden.
     .PARAMETER RoleActivationJustification
     Begründung für eine eventuell erforderliche PIM-Selbstaktivierung.
 
@@ -2022,7 +2149,7 @@ function Invoke-MasterGovernanceOperation {
         [ValidateSet('GeneralGovernanceRead', 'TemplateManagement', 'RelationshipRead', 'ComparisonRead', 'MaintenanceUpdate')]
         [string] $AccessCapability = 'GeneralGovernanceRead',
 
-        [ValidateRange(1, 1440)]
+        [ValidateRange(120, 120)]
         [int] $RoleActivationDurationMinutes,
 
         [ValidateNotNullOrEmpty()]
@@ -2115,10 +2242,6 @@ function Invoke-MasterGovernanceOperation {
             AccessCapability         = $AccessCapability
         }
 
-        if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {
-            $roleParameters.DurationMinutes = $RoleActivationDurationMinutes
-        }
-
         Write-Phase -Title 'MASTER'
 
         return (
@@ -2177,8 +2300,8 @@ function Invoke-MemberGovernanceOperation {
     Einzelbestätigung über Resolve-TerminationPrerequisite und Complete-TerminationRole bereitgestellt.
 
     .PARAMETER RoleActivationDurationMinutes
-    Optionale PIM-Aktivierungsdauer (1 bis 1440 Minuten); wird nur bei expliziter Angabe weitergegeben.
-
+    Veralteter Kompatibilitätsparameter. Bei expliziter Übergabe wird ausschließlich 120 Minuten akzeptiert;
+    die PIM-Aktivierung verwendet immer den zentralen Atruvia-Standard von genau zwei Stunden.
     .PARAMETER RoleActivationJustification
     Begründung für eine eventuell erforderliche PIM-Selbstaktivierung im Member.
 
@@ -2217,7 +2340,7 @@ function Invoke-MemberGovernanceOperation {
         [ValidateSet('RequestAcceptance', 'MaintenanceRequestAcceptance', 'RelationshipManagement', 'InvitationManagement', 'GeneralGovernanceRead', 'TokenValidationOnly')]
         [string] $AccessCapability = 'GeneralGovernanceRead',
 
-        [ValidateRange(1, 1440)]
+        [ValidateRange(120, 120)]
         [int] $RoleActivationDurationMinutes,
 
         [ValidateNotNullOrEmpty()]
@@ -2277,10 +2400,6 @@ function Invoke-MemberGovernanceOperation {
         TicketSystem             = $RoleActivationTicketSystem
         RenewExpiringRole        = [bool] $RenewExpiringRole
         ActivationTimeoutSeconds = [Math]::Min(120, $TimeoutSeconds)
-    }
-
-    if ($PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')) {
-        $roleParameters.DurationMinutes = $RoleActivationDurationMinutes
     }
 
     $phaseTitle = if ($AccessCapability -eq 'RelationshipManagement') {

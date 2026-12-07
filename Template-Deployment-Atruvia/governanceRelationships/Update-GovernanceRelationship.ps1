@@ -28,7 +28,8 @@
     Pfad zum bereitgestellten AzureApiEngine-Modulordner.
 
 .PARAMETER RoleActivationDurationMinutes
-    Optionale PIM-Aktivierungsdauer (1 bis 1440 Minuten).
+    Veralteter Kompatibilitätsparameter. Bei expliziter Übergabe wird ausschließlich 120 Minuten akzeptiert;
+    die PIM-Aktivierung verwendet immer den zentralen Atruvia-Standard von genau zwei Stunden.
 
 .PARAMETER RoleActivationJustification
     Begründung für eine erforderliche PIM-Aktivierung.
@@ -74,7 +75,7 @@ param(
     [ValidateNotNullOrEmpty()]
     [string] $EngineModulePath = (Join-Path -Path $PSScriptRoot -ChildPath 'AzureApiEngine'),
 
-    [ValidateRange(1, 1440)]
+    [ValidateRange(120, 120)]
     [int] $RoleActivationDurationMinutes,
 
     [ValidateNotNullOrEmpty()]
@@ -148,7 +149,6 @@ $confirmationSuppressed = (
     -not [bool] $PSBoundParameters['Confirm']
 )
 $prefetchedRelationshipWasSupplied = $PSBoundParameters.ContainsKey('PrefetchedRelationship')
-$explicitDurationWasSupplied = $PSBoundParameters.ContainsKey('RoleActivationDurationMinutes')
 $operationParameters = @{
     GoverningTenantFqdn         = $GoverningTenantFqdn
     EngineModulePath            = $EngineModulePath
@@ -180,20 +180,12 @@ $operationParameters = @{
             $updateParameters.PrefetchedRelationship = $PrefetchedRelationship
         }
 
-        if ($explicitDurationWasSupplied) {
-            $updateParameters.RoleActivationDurationMinutes = $RoleActivationDurationMinutes
-        }
-
         if ($WhatIfPreference) {
             $updateParameters.WhatIf = $true
         }
 
         @(Invoke-GovernanceMaintenanceUpdate @updateParameters)
     }
-}
-
-if ($explicitDurationWasSupplied) {
-    $operationParameters.RoleActivationDurationMinutes = $RoleActivationDurationMinutes
 }
 
 $updateResults = @(Invoke-MasterGovernanceOperation @operationParameters)

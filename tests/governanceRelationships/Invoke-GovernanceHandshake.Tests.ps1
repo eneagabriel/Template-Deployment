@@ -1,7 +1,10 @@
 #Requires -Modules Pester
 
 BeforeAll {
-    $script:HandshakePath = Join-Path -Path $PSScriptRoot -ChildPath 'Invoke-GovernanceHandshake.ps1'
+    # Diese Entwicklungstests liegen außerhalb des Lieferordners; die Laufzeit wird aus
+    # Template-Deployment-Atruvia\governanceRelationships geladen.
+    $script:RuntimeRoot = [System.IO.Path]::GetFullPath((Join-Path -Path $PSScriptRoot -ChildPath '..\..\Template-Deployment-Atruvia\governanceRelationships'))
+    $script:HandshakePath = Join-Path -Path $script:RuntimeRoot -ChildPath 'Invoke-GovernanceHandshake.ps1'
     . $script:HandshakePath -GoverningTenantFqdn 'governing.example.com'
 
     $script:ConfigFolders = [System.Collections.Generic.List[string]]::new()
@@ -336,8 +339,9 @@ namespace GovernanceHandshakeTests {
 
     # Zustand der Tenant-Rollen für die Graph-Attrappe unten; jeder Aufruf der Engine wird in $script:Calls vermerkt.
     # Aktivierung: ActiveAfterActivation sind die Zuweisungen, die nach selfActivate sichtbar werden. Ist TenantDefaultMinutes
-    # größer als 0, legt der Tenant sie selbst an: Beginn jetzt, Ende nach der angeforderten Dauer oder, wenn der Request keine
-    # Dauer enthält (kein scheduleInfo), nach TenantDefaultMinutes. DurationRefusal: Der Tenant lehnt einen Request ohne Dauer
+    # größer als 0, legt der Tenant sie selbst an: Beginn jetzt, Ende nach der angeforderten Dauer (die Laufzeit fordert immer
+    # 120 Minuten an), höchstens aber nach TenantDefaultMinutes (etwa weil die Berechtigung früher endet); ein Request ohne
+    # Dauer (kein scheduleInfo) erhält TenantDefaultMinutes. DurationRefusal: Der Tenant lehnt einen Request ohne Dauer
     # mit diesem Text ab (HTTP 400; DurationRefusalStatus ändert den Status). MaximumMinutes: Der Tenant lehnt eine längere
     # angeforderte Dauer mit HTTP 400 (ExpirationRule) ab. DeactivationError und ActivationError lassen selfDeactivate
     # bzw. selfActivate mit HTTP 400 scheitern. DeactivationLagReads: so viele Leseprobes sehen die Zuweisung nach
@@ -491,7 +495,8 @@ namespace GovernanceHandshakeTests {
             }
 
             if ($script:Scenario.TenantDefaultMinutes -gt 0) {
-                $grant = if ($null -ne $requested) { $requested } else { [TimeSpan]::FromMinutes($script:Scenario.TenantDefaultMinutes) }
+                $cap = [TimeSpan]::FromMinutes($script:Scenario.TenantDefaultMinutes)
+                $grant = if ($null -ne $requested -and $requested -le $cap) { $requested } else { $cap }
                 $roleName = switch ($request.roleDefinitionId) {
                     $script:TgaId { $script:TgaName }
                     $script:RaId { $script:RaName }
@@ -589,6 +594,12 @@ namespace GovernanceHandshakeTests {
         }
 
         $account = if ($mode -eq 'OtherAccount') { "other@$($Tenant.Fqdn)" } else { $Tenant.Account }
+        $objectId = if ($mode -eq 'OtherObjectId') {
+            '00000000-0000-0000-0000-0000000000bb'
+        }
+        else {
+            '00000000-0000-0000-0000-0000000000aa'
+        }
         $tokenTenantId = if ($mode -eq 'OtherTenant') {
             '00000000-0000-0000-0000-0000000000c3'
         }
@@ -605,6 +616,7 @@ namespace GovernanceHandshakeTests {
             Wids         = $wids
             ValidMinutes = $Tenant.TokenMinutes
             HomeTenantId = $homeTenantId
+            ObjectId     = $objectId
         }
 
         return [pscustomobject]@{
@@ -720,9 +732,10 @@ namespace GovernanceHandshakeTests {
             RefuseWhenRelationshipExists = $false
             RequestsRejectV1      = $false
             RequestVisibilityReads = 0
-            # Aktivierung ohne eigene Dauer (kein scheduleInfo): Der Tenant legt ActivationDefaultMinutes fest, oder er lehnt
-            # den Request mit HTTP 400 und dem Text in DurationRefusal ab. MaximumActivationMinutes (0: ohne Grenze):
-            # Eine längere angeforderte Dauer lehnt er mit HTTP 400 (ExpirationRule) ab.
+            # Aktivierung: Der Tenant gewährt die angeforderte Dauer (die Laufzeit fordert immer 120 Minuten an), höchstens aber
+            # ActivationDefaultMinutes (etwa weil die Berechtigung früher endet). Einen Request ohne Dauer (kein scheduleInfo)
+            # lehnt er mit HTTP 400 und dem Text in DurationRefusal ab, sonst erhält er ActivationDefaultMinutes.
+            # MaximumActivationMinutes (0: ohne Grenze): Eine längere angeforderte Dauer lehnt er mit HTTP 400 (ExpirationRule) ab.
             ActivationDefaultMinutes = 480
             DurationRefusal       = ''
             MaximumActivationMinutes = 0
@@ -1295,7 +1308,8 @@ namespace GovernanceHandshakeTests {
                 return New-WorldError -StatusCode 400 -Code 'RoleAssignmentRequestPolicyValidationFailed' -Message 'The following policy rules failed: ["ExpirationRule"]'
             }
 
-            $duration = if ($null -ne $requested) { $requested } else { [TimeSpan]::FromMinutes($tenant.ActivationDefaultMinutes) }
+            $cap = [TimeSpan]::FromMinutes($tenant.ActivationDefaultMinutes)
+            $duration = if ($null -ne $requested -and $requested -le $cap) { $requested } else { $cap }
             $roleName = switch ($request.roleDefinitionId) {
                 $global:HandshakeTest.TgaId { $global:HandshakeTest.TgaName }
                 $global:HandshakeTest.RaId { $global:HandshakeTest.RaName }
@@ -1734,7 +1748,7 @@ AfterAll {
 
 Describe 'Script structure' {
     BeforeAll {
-        $toolkitDir = Join-Path -Path $PSScriptRoot -ChildPath 'GovernanceToolkit'
+        $toolkitDir = Join-Path -Path $script:RuntimeRoot -ChildPath 'GovernanceToolkit'
         $moduleFiles = @(
             'Diagnostics.ps1', 'Console.ps1', 'Engine.ps1', 'Authentication.ps1',
             'Pim.ps1', 'Templates.ps1', 'Relationships.ps1', 'Termination.ps1'
@@ -1941,7 +1955,7 @@ Describe 'Script structure' {
         $script:ScriptText | Should -Not -Match 'Connect-MgGraph|Disconnect-MgGraph|Get-MgContext|Set-MgGraphOption|Microsoft\.Graph'
         $script:DefinedFunctions | Should -Contain 'Invoke-MgGraphRequest'
         $script:ScriptText | Should -Not -Match 'UseDeviceCode|\bWAM\b'
-        $script:ScriptText | Should -Match '\$connectParameters\.LoginHint\s*=\s*\[string\] \$Session\.LoginHint'
+        $script:ScriptText | Should -Match '\$connectParameters\.LoginHint\s*=\s*\$loginHint'
         $script:ScriptText | Should -Match 'only same|nur.*denselben Tenant|identischer Tenant-ID'
         $script:ScriptText | Should -Not -Match 'Start-Process|Start-Job|Start-ThreadJob|Runspace|master-context|member-status'
         $script:ScriptText | Should -Not -Match 'Wait-AzureApiResult|Add-AzureApiRequest|Invoke-RestMethod|Invoke-WebRequest'
@@ -2025,35 +2039,28 @@ Describe 'Script structure' {
         $names | Should -Contain 'Assert-SessionLifetime'
     }
 
-    It 'accepts 1 to 1440 minutes for the role activation in the script and in every function that takes it, with no default value' {
+    It 'accepts only the 120-minute compatibility value and has no duration parameter on PIM helpers' {
         $targets = @(
             , @($script:HandshakePath, 'RoleActivationDurationMinutes')
             , @('Invoke-HandshakeBatch', 'RoleActivationDurationMinutes')
             , @('Initialize-MasterPhase', 'RoleActivationDurationMinutes')
             , @('Invoke-MemberWorkflow', 'RoleActivationDurationMinutes')
             , @('Invoke-MemberPhase1', 'RoleActivationDurationMinutes')
-            , @('Initialize-GovernanceRole', 'DurationMinutes')
-            , @('Enable-GovernancePimRole', 'DurationMinutes')
-            , @('Invoke-GovernanceRoleRenewal', 'DurationMinutes')
         )
 
         foreach ($target in $targets) {
             $range = (Get-Command -Name $target[0]).Parameters[$target[1]].Attributes |
                 Where-Object { $_ -is [System.Management.Automation.ValidateRangeAttribute] }
 
-            "$($target[0]) $($target[1]) $($range.MinRange)-$($range.MaxRange)" | Should -Be "$($target[0]) $($target[1]) 1-1440"
+            "$($target[0]) $($target[1]) $($range.MinRange)-$($range.MaxRange)" | Should -Be "$($target[0]) $($target[1]) 120-120"
         }
 
-        # Ohne Angabe des Operators hat die Dauer keinen Wert; die Stufen reichen sie nur weiter, wenn sie gesetzt ist.
         $optional = @(
             , @($null, 'RoleActivationDurationMinutes')
             , @('Invoke-HandshakeBatch', 'RoleActivationDurationMinutes')
             , @('Initialize-MasterPhase', 'RoleActivationDurationMinutes')
             , @('Invoke-MemberWorkflow', 'RoleActivationDurationMinutes')
             , @('Invoke-MemberPhase1', 'RoleActivationDurationMinutes')
-            , @('Initialize-GovernanceRole', 'DurationMinutes')
-            , @('Enable-GovernancePimRole', 'DurationMinutes')
-            , @('Invoke-GovernanceRoleRenewal', 'DurationMinutes')
         )
 
         foreach ($target in $optional) {
@@ -2070,19 +2077,25 @@ Describe 'Script structure' {
             "$($target[0]) $($target[1]) has a default value: $($null -ne $parameter.DefaultValue)" | Should -Be "$($target[0]) $($target[1]) has a default value: False"
         }
 
-        $script:ScriptText | Should -Not -Match 'DefaultActivationDurationMinutes'
+        foreach ($name in 'Initialize-GovernanceRole', 'Enable-GovernancePimRole', 'Invoke-GovernanceRoleRenewal') {
+            (Get-Command $name).Parameters.ContainsKey('DurationMinutes') | Should -BeFalse
+        }
     }
 
-    It 'refuses an activation duration of 0 or more than 1440 minutes when the script is called, but not 29' {
-        { & $script:HandshakePath -GoverningTenantFqdn 'governing.example.com' -GovernedTenantFqdn 'member.example.com' -RoleActivationDurationMinutes 0 } |
-            Should -Throw
-        { & $script:HandshakePath -GoverningTenantFqdn 'governing.example.com' -GovernedTenantFqdn 'member.example.com' -RoleActivationDurationMinutes 1441 } |
-            Should -Throw
+    It 'binds no public activation duration other than 120 minutes' -ForEach @(0, 1, 3, 29, 119, 121, 1441) {
+        $parameters = @{
+            GoverningTenantFqdn          = 'governing.example.com'
+            GovernedTenantFqdn           = 'member.example.com'
+            RoleActivationDurationMinutes = $_
+        }
+        { & $script:HandshakePath @parameters } |
+            Should -Throw -ExpectedMessage '*RoleActivationDurationMinutes*'
 
         $range = (Get-Command -Name $script:HandshakePath).Parameters['RoleActivationDurationMinutes'].Attributes |
             Where-Object { $_ -is [System.Management.Automation.ValidateRangeAttribute] }
 
-        $range.MinRange | Should -BeLessThan 29
+        $range.MinRange | Should -Be 120
+        $range.MaxRange | Should -Be 120
     }
 
     It 'gives the batch the same role and timeout options as the script' {
@@ -2185,20 +2198,17 @@ Describe 'Script structure' {
         $parent.Extent.Text | Should -Match '-Session \$memberSession'
     }
 
-    It 'documents DurationSeconds in the OUTPUTS help and the activation without a duration of its own, and the renewal switch, without the old fixed default' {
+    It 'documents the fixed two-hour activation and explicit renewal control' {
         $outputs = [regex]::Match($script:ScriptText, '(?s)\.OUTPUTS(.*?)\.NOTES').Groups[1].Value
         $help = [regex]::Match($script:ScriptText, '(?s)^.*?#>').Value
 
         $outputs | Should -Match 'Duration, DurationSeconds und Message'
-        $help | Should -Match 'Bereich 1 bis 1440'
-        $help | Should -Match 'sendet\s+selfActivate\s+keine\s+eigene\s+Dauer'
-        $help | Should -Match 'Das\s+Tenant\s+verlangt\s+eine\s+Aktivierungsdauer;\s+-RoleActivationDurationMinutes\s+angeben'
+        $help | Should -Match '120 Minuten'
+        $help | Should -Match 'PT2H'
         $help | Should -Match '\.PARAMETER RenewExpiringRole'
         $help | Should -Match 'Ohne\s+den\s+Schalter\s+deaktiviert\s+das\s+Skript\s+nie\s+eine\s+Rolle'
         $help | Should -Match 'Das\s+Skript\s+liest\s+die\s+PIM-Richtlinie\s+nie'
-        $script:ScriptText | Should -Not -Match 'Bereich 30 bis 1440|Standard 60|Das Minimum von 30 Minuten'
-        $script:ScriptText | Should -Not -Match 'Maximum laut Rolleneinstellung|Maximale Aktivierungsdauer nicht lesbar'
-        $script:ScriptText | Should -Not -Match 'und wird verwendet'
+        $script:ScriptText | Should -Not -Match 'Maximum:\s*8|Bereich 1 bis 1440|ohne eigene Dauer'
     }
 
     It 'documents the sign-in of a Master account in a Member (delegation, GDAP) in the help, with the agreed texts' {
@@ -2378,8 +2388,9 @@ Describe 'Script structure' {
     # Absichtlich bedingt übersprungen: Der Test lässt das Skript ohne Engine laufen und ist nur aussagekräftig, wenn neben
     # dem Skript kein Ordner AzureApiEngine liegt. Liegt er dort (Arbeitsplatz mit Engine), würde der Lauf die echte Engine
     # laden; den Ordner für den Test zu verschieben oder zu löschen, verbietet sich. Ohne den Ordner (etwa in einer
-    # Pipeline) läuft der Test.
-    It 'reports a missing engine module with the source, the required files and the default folder when the script runs' -Skip:(Test-Path -LiteralPath (Join-Path -Path $PSScriptRoot -ChildPath 'AzureApiEngine')) {
+    # Pipeline) läuft der Test. Die Bedingung wird schon bei der Testerkennung ausgewertet, bevor $script:RuntimeRoot
+    # gesetzt ist; sie nennt den Engine-Ordner der Laufzeit deshalb relativ zu dieser Datei.
+    It 'reports a missing engine module with the source, the required files and the default folder when the script runs' -Skip:(Test-Path -LiteralPath (Join-Path -Path $PSScriptRoot -ChildPath '..\..\Template-Deployment-Atruvia\governanceRelationships\AzureApiEngine')) {
         $failure = $null
 
         try {
@@ -2391,7 +2402,7 @@ Describe 'Script structure' {
 
         $failure | Should -Match 'existiert nicht'
         $failure | Should -Match 'stellt Lennart bereit'
-        $failure | Should -Match ([regex]::Escape((Join-Path -Path $PSScriptRoot -ChildPath 'AzureApiEngine')))
+        $failure | Should -Match ([regex]::Escape((Join-Path -Path $script:RuntimeRoot -ChildPath 'AzureApiEngine')))
     }
 
     It 'reports a missing engine module with the hint where to get it when the script runs' {
@@ -2501,7 +2512,7 @@ Describe 'Import-GovernanceEngine' {
 
         $failure | Should -Match ([regex]::Escape("Die Datei '$missing' fehlt"))
         $failure | Should -Match 'stellt Lennart bereit'
-        $failure | Should -Match ([regex]::Escape((Join-Path -Path $PSScriptRoot -ChildPath 'AzureApiEngine')))
+        $failure | Should -Match ([regex]::Escape((Join-Path -Path $script:RuntimeRoot -ChildPath 'AzureApiEngine')))
         $failure | Should -Match '-EngineModulePath'
         $failure | Should -Match 'Unblock-File'
         $failure | Should -Match 'baut oder lädt nichts herunter'
@@ -2523,7 +2534,7 @@ Describe 'Import-GovernanceEngine' {
         }
 
         # Der Standardordner neben dem Skript ist das Ziel der Ablage; er darf in der Meldung stehen.
-        $defaultFolder = Join-Path -Path $PSScriptRoot -ChildPath 'AzureApiEngine'
+        $defaultFolder = Join-Path -Path $script:RuntimeRoot -ChildPath 'AzureApiEngine'
         $remaining = $failure.Replace($defaultFolder, '<Standardordner>').Replace($script:ModuleFolder, '<Ordner>')
 
         $remaining | Should -Match 'Lennart'
@@ -2704,7 +2715,7 @@ finally {
         )
         $childScript = $childScript.Replace(
             '__ENGINE_MODULE_PATH__',
-            (Join-Path -Path $PSScriptRoot -ChildPath 'AzureApiEngine').Replace("'", "''")
+            (Join-Path -Path $script:RuntimeRoot -ChildPath 'AzureApiEngine').Replace("'", "''")
         )
         $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childScript))
         $output = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -EncodedCommand $encoded
@@ -2934,9 +2945,21 @@ Describe 'Assert-TokenIdentity' {
         { Assert-TokenIdentity @script:Identity } | Should -Not -Throw
     }
 
-    It 'compares tenant IDs and accounts without regard to case' {
+    It 'compares tenant and oid identities without using the account name' {
+        $script:Identity.Claims.TenantId = $script:MemberId.ToUpperInvariant()
+        $script:Identity.Claims.Account = 'different-upn@federated.example.net'
+        $script:Identity.ExpectedAccount = 'admin@member.example.com'
+        $script:Identity.ExpectedObjectId = $script:Identity.Claims.ObjectId
+
+        { Assert-TokenIdentity @script:Identity } | Should -Not -Throw
+    }
+
+    It 'compares tenant IDs without relying on account display values' {
         $script:Identity.Claims.TenantId = $script:MemberId.ToUpperInvariant()
         $script:Identity.ExpectedAccount = 'ADMIN@MEMBER.EXAMPLE.COM'
+        $script:Identity.ExpectedObjectId = [string] $script:Identity.Claims.ObjectId
+        $script:Identity.ExpectedHomeTenantId = [string] $script:Identity.Claims.HomeTenantId
+        $script:Identity.Reauthentication = $true
 
         { Assert-TokenIdentity @script:Identity } | Should -Not -Throw
     }
@@ -2974,11 +2997,33 @@ Describe 'Assert-TokenIdentity' {
         { Assert-TokenIdentity @script:Identity } | Should -Throw -ExpectedMessage '*keine Kontokennung*'
     }
 
-    It 'stops when the second sign-in uses another account' {
+    It 'stops when the second sign-in uses another oid' {
         $script:Identity.ExpectedAccount = 'first@member.example.com'
+        $script:Identity.ExpectedObjectId = '00000000-0000-0000-0000-0000000000bb'
 
         { Assert-TokenIdentity @script:Identity } |
-            Should -Throw -ExpectedMessage "*als 'admin@member.example.com'*dasselbe Konto 'first@member.example.com'*"
+            Should -Throw -ExpectedMessage '*andere Benutzerobjekt-ID*'
+    }
+
+    It 'accepts a different UPN or display value when the stable oid and home tenant match' {
+        $script:Identity.ExpectedAccount = 'first@member.example.com'
+        $script:Identity.ExpectedObjectId = [string] $script:Identity.Claims.ObjectId
+        $script:Identity.ExpectedHomeTenantId = [string] $script:Identity.Claims.HomeTenantId
+        $script:Identity.Reauthentication = $true
+
+        { Assert-TokenIdentity @script:Identity } | Should -Not -Throw
+    }
+
+    It 'warns and continues when oid is missing during reauthentication' {
+        Mock Write-Log {}
+        $script:Identity.ExpectedAccount = 'admin@member.example.com'
+        $script:Identity.ExpectedObjectId = '00000000-0000-0000-0000-0000000000bb'
+        $script:Identity.Claims.ObjectId = ''
+
+        { Assert-TokenIdentity @script:Identity } | Should -Not -Throw
+        Should -Invoke Write-Log -Times 1 -Exactly -ParameterFilter {
+            $Level -eq 'WARN' -and $Message -like '*oid-Claim*'
+        }
     }
 
     It 'names tenant, account and every missing scope as a prerequisite' {
@@ -3405,7 +3450,7 @@ Describe 'Invoke-Graph' {
 
             $transport.CommandType | Should -Be ([System.Management.Automation.CommandTypes]::Function)
             [System.IO.Path]::GetFullPath($transport.ScriptBlock.File) |
-                Should -Be ([System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'GovernanceToolkit\Engine.ps1')))
+                Should -Be ([System.IO.Path]::GetFullPath((Join-Path $script:RuntimeRoot 'GovernanceToolkit\Engine.ps1')))
             $transport.ModuleName | Should -BeNullOrEmpty
         }
 
@@ -3752,7 +3797,7 @@ Describe 'Invoke-Graph' {
 
             $roleEntry = [pscustomobject]@{ RoleName = 'Global Administrator' }
 
-            Get-PimFailureMessage -ErrorRecord $record -RoleEntry $roleEntry -DurationMinutes 480 |
+            Get-PimFailureMessage -ErrorRecord $record -RoleEntry $roleEntry |
                 Should -Match "ExpirationRule.*'Global Administrator'|'Global Administrator'.*ExpirationRule"
             Should -Invoke Invoke-AzureApiRequest -Times 1 -Exactly
         }
@@ -5393,49 +5438,21 @@ Describe 'Resolve-ActivationDuration' {
         $script:Entry = ConvertTo-ScheduleRoleEntry -Instance (New-TestInstance -RoleName $script:TgaName -RoleId $script:TgaId)
     }
 
-    It 'sends no duration when the operator gave none, says so, and does not read anything' {
+    It 'always resolves the Atruvia 120-minute duration' {
         $result = Resolve-ActivationDuration -RoleEntry $script:Entry -TenantFqdn 'member.example.com'
 
-        $result.Minutes | Should -BeNullOrEmpty
-        $result.Source | Should -Be 'Tenant'
-        @($script:Logged.Message) | Should -Be @('Aktivierungsdauer: keine Vorgabe; der Tenant legt sie fest (die aktive Zuweisung nennt das Ende)')
-        Should -Invoke Write-Log -Times 1 -Exactly
+        $result.Minutes | Should -Be 120
+        $result.Source | Should -BeExactly 'Atruvia'
+        $result.DisplayText | Should -BeExactly '2 Stunden'
+        @($script:Logged.Message) | Should -Be @("Atruvia-Standard für die PIM-Rolle '$script:TgaName' in 'member.example.com': 2 Stunden (120 Minuten).")
     }
 
-    It 'sends the operator value as it is, even a long one, and logs the source' -ForEach @(
-        @{ Minutes = 16 }
-        @{ Minutes = 90 }
-        @{ Minutes = 480 }
-        @{ Minutes = 1440 }
-    ) {
-        $result = Resolve-ActivationDuration -RoleEntry $script:Entry -TenantFqdn 'member.example.com' -OperatorMinutes $Minutes
+    It 'has no operator-duration or policy parameter' {
+        $parameters = (Get-Command -Name Resolve-ActivationDuration).Parameters.Keys
 
-        $result.Minutes | Should -Be $Minutes
-        $result.Source | Should -Be 'Operator'
-        @($script:Logged.Message) | Should -Be @("Aktivierungsdauer: $Minutes Minuten (Vorgabe des Operators)")
-        @($script:Logged | Where-Object { $_.Level -eq 'WARN' }).Count | Should -Be 0
-    }
-
-    It 'stops when the operator value is not longer than the 15 minutes every tenant needs: <Minutes>' -ForEach @(
-        @{ Minutes = 1 }
-        @{ Minutes = 10 }
-        @{ Minutes = 15 }
-    ) {
-        $failure = $null
-
-        try {
-            Resolve-ActivationDuration -RoleEntry $script:Entry -TenantFqdn 'member.example.com' -OperatorMinutes $Minutes
-        }
-        catch {
-            $failure = $_.Exception.Message
-        }
-
-        $failure | Should -BeLike "Die vorgegebene Aktivierungsdauer von $Minutes Minuten (-RoleActivationDurationMinutes) genügt nicht*mindestens 15 Minuten*länger als 15 Minuten*"
-        $failure | Should -BeLike "*Die Rolle 'Tenant Governance Administrator' in 'member.example.com' wurde weder aktiviert noch deaktiviert*erhöhen oder weglassen*"
-    }
-
-    It 'accepts 16 minutes: after the sign-in the 15 minutes can still be met, with exactly 15 they never could' {
-        (Resolve-ActivationDuration -RoleEntry $script:Entry -TenantFqdn 'member.example.com' -OperatorMinutes 16).Minutes | Should -Be 16
+        $parameters | Should -Not -Contain 'OperatorMinutes'
+        $parameters | Should -Not -Contain 'Policy'
+        $parameters | Should -Not -Contain 'PolicyMaximum'
     }
 
     It 'has no policy to read and no maximum to cap against' {
@@ -5457,21 +5474,16 @@ Describe 'Get-PimFailureMessage' {
         Get-PimFailureMessage -ErrorRecord $record | Should -Match 'HTTP 403.*RoleEligibilitySchedule\.Read\.Directory'
     }
 
-    It 'reports the ExpirationRule refusal with the requested duration and the answer of the tenant' {
+    It 'reports an ExpirationRule refusal of the fixed two-hour request and never suggests another duration' {
         $record = New-TestGraphError -StatusCode 400 -Code 'RoleAssignmentRequestPolicyValidationFailed' -Message 'The following policy rules failed: ["ExpirationRule"]'
         $entry = ConvertTo-ScheduleRoleEntry -Instance (New-TestInstance -RoleName $script:TgaName -RoleId $script:TgaId)
 
-        $message = Get-PimFailureMessage -ErrorRecord $record -RoleEntry $entry -DurationMinutes 600
+        $message = Get-PimFailureMessage -ErrorRecord $record -RoleEntry $entry
 
-        $message | Should -BeLike "Die PIM-Aktivierung der Rolle 'Tenant Governance Administrator' wurde abgelehnt (ExpirationRule): Die angeforderte Dauer von 600 Minuten ist nach der PIM-Richtlinie des Tenants nicht zulässig (Höchstdauer der Richtlinie oder Ende der Berechtigung). *"
-        $message.Contains("Meldung des Tenants: error.code='RoleAssignmentRequestPolicyValidationFailed', error.message='The following policy rules failed: [""ExpirationRule""]'.") | Should -BeTrue
-        $message | Should -BeLike '*Bitte -RoleActivationDurationMinutes verringern oder weglassen.'
-    }
-
-    It 'does not name a duration when none was requested' {
-        $record = New-TestGraphError -StatusCode 400 -Code 'RoleAssignmentRequestPolicyValidationFailed' -Message 'ExpirationRule'
-
-        Get-PimFailureMessage -ErrorRecord $record | Should -BeLike '*(ExpirationRule): Die angeforderte Dauer ist nach der PIM-Richtlinie*'
+        $message | Should -BeLike "*Rolle '$script:TgaName'*ExpirationRule*Atruvia-Standarddauer von 120 Minuten*nicht zulässig*"
+        $message | Should -Match 'error\.code=.RoleAssignmentRequestPolicyValidationFailed.'
+        $message | Should -Match 'fragt keine abweichende Dauer an und wiederholt den PIM-Request nicht'
+        $message | Should -Not -Match 'verringern|erhöhen|weglassen'
     }
 }
 
@@ -5491,21 +5503,92 @@ Describe 'Enable-GovernancePimRole' {
         }
         $script:Entry = ConvertTo-ScheduleRoleEntry -Instance (New-TestInstance -RoleName $script:GaName -RoleId $script:GaId)
         $script:PimParameters = @{
-            PrincipalId     = $script:PrincipalId
-            RoleEntry       = $script:Entry
-            DurationMinutes = 60
-            Justification   = 'Test'
-        }
-        $script:NoDurationParameters = @{
             PrincipalId   = $script:PrincipalId
             RoleEntry     = $script:Entry
             Justification = 'Test'
         }
     }
 
-    It 'posts selfActivate for the resolved role entry' {
-        $script:PimParameters.DurationMinutes = 90
+    It 'posts selfActivate with exactly PT2H' {
+        $result = Enable-GovernancePimRole @script:PimParameters
 
+        $result.AlreadyActive | Should -BeFalse
+        $result.Status | Should -Be 'Provisioned'
+        $script:Posted.Method | Should -Be 'POST'
+        $script:Posted.Uri | Should -Be $script:RoleAssignmentRequestsEndpoint
+        $script:Posted.Body.action | Should -Be 'selfActivate'
+        $script:Posted.Body.principalId | Should -Be $script:PrincipalId
+        $script:Posted.Body.roleDefinitionId | Should -Be $script:GaId
+        $script:Posted.Body.scheduleInfo.expiration.type | Should -Be 'AfterDuration'
+        $script:Posted.Body.scheduleInfo.expiration.duration | Should -BeExactly 'PT2H'
+        Should -Invoke Invoke-Graph -Times 1 -Exactly
+    }
+
+    It 'has no public duration parameter' {
+        $parameters = (Get-Command -Name Enable-GovernancePimRole).Parameters.Keys
+
+        $parameters | Should -Not -Contain 'DurationMinutes'
+    }
+
+    It 'sends ticket information without changing PT2H' {
+        Enable-GovernancePimRole @script:PimParameters -TicketNumber 'CHG-1' -TicketSystem 'ITSM' | Out-Null
+
+        $script:Posted.Body.ticketInfo.ticketNumber | Should -Be 'CHG-1'
+        $script:Posted.Body.ticketInfo.ticketSystem | Should -Be 'ITSM'
+        $script:Posted.Body.scheduleInfo.expiration.duration | Should -BeExactly 'PT2H'
+    }
+
+    It 'treats an existing assignment as success without sending another duration' {
+        $script:PimFailure = New-TestGraphError -StatusCode 400 -Code 'RoleAssignmentExists' -Message 'The Role assignment already exists.'
+
+        $result = Enable-GovernancePimRole @script:PimParameters
+
+        $result.AlreadyActive | Should -BeTrue
+        $script:Posted.Body.scheduleInfo.expiration.duration | Should -BeExactly 'PT2H'
+    }
+
+    It 'does not retry a rejected PT2H request with another duration' {
+        $script:PimFailure = New-TestGraphError -StatusCode 400 -Code 'RoleAssignmentRequestPolicyValidationFailed' -Message 'ExpirationRule: maximum allowed duration exceeded'
+
+        { Enable-GovernancePimRole @script:PimParameters } |
+            Should -Throw -ExpectedMessage '*Atruvia-Standarddauer von 120 Minuten*fragt keine abweichende Dauer an und wiederholt den PIM-Request nicht*'
+
+        Should -Invoke Invoke-Graph -Times 1 -Exactly
+        $script:Posted.Body.scheduleInfo.expiration.duration | Should -BeExactly 'PT2H'
+    }
+
+    It 'reports MfaRule, TicketingRule and JustificationRule without changing the duration' -ForEach @(
+        @{ Name = 'MfaRule'; Text = 'MfaRule: multi-factor authentication is required'; Expected = "*'Global Administrator'*verlangt MFA*" }
+        @{ Name = 'TicketingRule'; Text = 'TicketingRule: a ticket is required'; Expected = "*'Global Administrator'*TicketingRule*-RoleActivationTicketNumber*" }
+        @{ Name = 'JustificationRule'; Text = 'JustificationRule: a justification is required'; Expected = "*'Global Administrator'*JustificationRule*-RoleActivationJustification*" }
+    ) {
+        $script:PimFailure = New-TestGraphError -StatusCode 400 -Code 'RoleAssignmentRequestPolicyValidationFailed' -Message $Text
+
+        { Enable-GovernancePimRole @script:PimParameters } | Should -Throw -ExpectedMessage $Expected
+        $script:Posted.Body.scheduleInfo.expiration.duration | Should -BeExactly 'PT2H'
+    }
+
+    It 'stops with a clear approval or denial message' {
+        $script:PimResponse = [pscustomobject]@{ id = 'request-9'; status = 'PendingApproval' }
+        { Enable-GovernancePimRole @script:PimParameters } | Should -Throw -ExpectedMessage "*'Global Administrator'*Genehmigung*request-9*"
+
+        $script:PimResponse = [pscustomobject]@{ id = 'request-8'; status = 'Denied' }
+        { Enable-GovernancePimRole @script:PimParameters } | Should -Throw -ExpectedMessage "*'Global Administrator'*nicht gewährt*Denied*"
+    }
+
+    It 'rejects invalid identities before any Graph call' {
+        { Enable-GovernancePimRole -PrincipalId 'x' -RoleEntry $script:Entry -Justification 'Test' } |
+            Should -Throw -ExpectedMessage '*Principal-ID*'
+
+        $badEntry = [pscustomobject]@{ RoleName = 'Global Administrator'; RoleDefinitionId = 'kaputt'; DirectoryScopeId = '/' }
+        { Enable-GovernancePimRole -PrincipalId $script:PrincipalId -RoleEntry $badEntry -Justification 'Test' } |
+            Should -Throw -ExpectedMessage '*Rollendefinitions-ID*'
+
+        Should -Invoke Invoke-Graph -Times 0 -Exactly
+    }
+
+    # Wiederhergestellte Fälle aus dem Stand vor der festen PIM-Dauer; auch sie senden jetzt genau PT2H.
+    It 'posts selfActivate for the resolved role entry' {
         $result = Enable-GovernancePimRole @script:PimParameters
 
         $result.AlreadyActive | Should -BeFalse
@@ -5518,79 +5601,17 @@ Describe 'Enable-GovernancePimRole' {
         $script:Posted.Body.directoryScopeId | Should -Be '/'
         $script:Posted.Body.justification | Should -Be 'Test'
         $script:Posted.Body.scheduleInfo.expiration.type | Should -Be 'AfterDuration'
-        $script:Posted.Body.scheduleInfo.expiration.duration | Should -Be 'PT1H30M'
+        $script:Posted.Body.scheduleInfo.expiration.duration | Should -Be 'PT2H'
         $script:Posted.Body.Contains('ticketInfo') | Should -BeFalse
     }
 
-    It 'sends no duration of its own when none is given: no scheduleInfo at all' {
-        $result = Enable-GovernancePimRole @script:NoDurationParameters
-
-        $result.AlreadyActive | Should -BeFalse
-        $script:Posted.Body.action | Should -Be 'selfActivate'
-        $script:Posted.Body.Contains('scheduleInfo') | Should -BeFalse
-        @($script:Posted.Body.Keys) | Should -Be @('action', 'principalId', 'roleDefinitionId', 'directoryScopeId', 'justification')
-        Should -Invoke Invoke-Graph -Times 1 -Exactly
-    }
-
-    It 'requests exactly the duration it is given: <Minutes> minutes as <Duration>' -ForEach @(
-        @{ Minutes = 30; Duration = 'PT30M' }
-        @{ Minutes = 120; Duration = 'PT2H' }
-        @{ Minutes = 480; Duration = 'PT8H' }
-        @{ Minutes = 1440; Duration = 'P1D' }
-    ) {
-        $script:PimParameters.DurationMinutes = $Minutes
-
-        Enable-GovernancePimRole @script:PimParameters | Out-Null
-
-        $script:Posted.Body.scheduleInfo.expiration.duration | Should -Be $Duration
-    }
-
-    It 'has no default duration: it is optional and refuses 0 and more than 1440 minutes' {
-        $parameter = (Get-Command -Name Enable-GovernancePimRole).Parameters['DurationMinutes']
-        $mandatory = @($parameter.Attributes | Where-Object { $_ -is [System.Management.Automation.ParameterAttribute] } | ForEach-Object { $_.Mandatory })
-
-        $mandatory | Should -Not -Contain $true
-
-        foreach ($minutes in 0, 1441) {
-            $parameters = $script:PimParameters.Clone()
-            $parameters.DurationMinutes = $minutes
-
-            { Enable-GovernancePimRole @parameters } | Should -Throw -ExpectedMessage '*DurationMinutes*'
-        }
-
-        Should -Invoke Invoke-Graph -Times 0 -Exactly
-    }
-
-    It 'sends the ticket information when it is given, with and without a duration' {
-        Enable-GovernancePimRole @script:PimParameters -TicketNumber 'CHG-1' -TicketSystem 'ITSM' | Out-Null
-
-        $script:Posted.Body.ticketInfo.ticketNumber | Should -Be 'CHG-1'
-        $script:Posted.Body.ticketInfo.ticketSystem | Should -Be 'ITSM'
-        $script:Posted.Body.Contains('scheduleInfo') | Should -BeTrue
-
-        Enable-GovernancePimRole @script:NoDurationParameters -TicketNumber 'CHG-2' -TicketSystem 'ITSM' | Out-Null
-
-        $script:Posted.Body.ticketInfo.ticketNumber | Should -Be 'CHG-2'
-        $script:Posted.Body.Contains('scheduleInfo') | Should -BeFalse
-    }
-
-    It 'treats an existing assignment (RoleAssignmentExists) as success, with and without a duration' -ForEach @('with', 'without') {
+    It 'treats an existing assignment (RoleAssignmentExists) as success, with and without a duration' {
         $script:PimFailure = New-TestGraphError -StatusCode 400 -Code 'RoleAssignmentExists' -Message 'The Role assignment already exists.'
-        $parameters = if ($_ -eq 'with') { $script:PimParameters } else { $script:NoDurationParameters }
+        $parameters = $script:PimParameters
 
         $result = Enable-GovernancePimRole @parameters
 
         $result.AlreadyActive | Should -BeTrue
-    }
-
-    It 'explains the policy failure <Name> with the role and the parameter to change' -ForEach @(
-        @{ Name = 'ExpirationRule'; Text = 'ExpirationRule: the maximum allowed duration is exceeded'; Expected = "*'Global Administrator'*ExpirationRule*Die angeforderte Dauer von 60 Minuten ist nach der PIM-Richtlinie des Tenants nicht zulässig*Meldung des Tenants: error.code='RoleAssignmentRequestPolicyValidationFailed', error.message='ExpirationRule: the maximum allowed duration is exceeded'*-RoleActivationDurationMinutes verringern oder weglassen*" }
-        @{ Name = 'MfaRule'; Text = 'MfaRule: multi-factor authentication is required'; Expected = "*'Global Administrator'*verlangt MFA*" }
-        @{ Name = 'TicketingRule'; Text = 'TicketingRule: a ticket is required'; Expected = "*'Global Administrator'*TicketingRule*-RoleActivationTicketNumber*" }
-    ) {
-        $script:PimFailure = New-TestGraphError -StatusCode 400 -Code 'RoleAssignmentRequestPolicyValidationFailed' -Message $Text
-
-        { Enable-GovernancePimRole @script:PimParameters } | Should -Throw -ExpectedMessage $Expected
     }
 
     It 'explains a policy failure that has nothing to do with the duration just the same without a duration: <Name>' -ForEach @(
@@ -5603,7 +5624,7 @@ Describe 'Enable-GovernancePimRole' {
         $failure = $null
 
         try {
-            Enable-GovernancePimRole @script:NoDurationParameters
+            Enable-GovernancePimRole @script:PimParameters
         }
         catch {
             $failure = $_.Exception.Message
@@ -5613,54 +5634,9 @@ Describe 'Enable-GovernancePimRole' {
         $failure | Should -Not -BeLike 'Das Tenant verlangt*'
     }
 
+    # Kontexttitel aus dem früheren Stand (Rückverfolgbarkeit): Jeder Request trägt jetzt PT2H; der Fall belegt nur noch,
+    # dass derselbe Text mit einem anderen HTTP-Status als gewöhnlicher PIM-Fehler gemeldet wird.
     Context 'the tenant refuses a request without a duration (HTTP 400 about the duration)' {
-        It 'stops with the message "Das Tenant verlangt eine Aktivierungsdauer; -RoleActivationDurationMinutes angeben" and sends nothing again: <Name>' -ForEach @(
-            @{ Name = 'ExpirationRule'; Code = 'RoleAssignmentRequestPolicyValidationFailed'; Text = 'The following policy rules failed: ["ExpirationRule"]' }
-            @{ Name = 'scheduleInfo'; Code = 'InvalidRequest'; Text = 'The scheduleInfo property is required for the selfActivate action.' }
-            @{ Name = 'expiration'; Code = 'InvalidRequest'; Text = 'The expiration of the request is missing.' }
-            @{ Name = 'duration'; Code = 'RoleAssignmentRequestInvalid'; Text = 'An activation duration is required.' }
-        ) {
-            $script:PimFailure = New-TestGraphError -StatusCode 400 -Code $Code -Message $Text
-
-            $failure = $null
-
-            try {
-                Enable-GovernancePimRole @script:NoDurationParameters
-            }
-            catch {
-                $failure = $_.Exception.Message
-            }
-
-            $failure | Should -BeLike 'Das Tenant verlangt eine Aktivierungsdauer; -RoleActivationDurationMinutes angeben. *'
-            $failure | Should -BeLike "*Die PIM-Aktivierung der Rolle 'Global Administrator' wurde ohne eigene Dauer angefordert (kein scheduleInfo) und mit HTTP 400 abgelehnt: *"
-            $failure.Contains("error.code='$Code', error.message='$Text'.") | Should -BeTrue
-            $failure | Should -BeLike '*Das Skript rät keinen Wert und sendet den Request nicht erneut; die Rolle wurde nicht aktiviert.'
-            $failure | Should -Not -Match '403|Forbidden|Insufficient privileges|Authorization_RequestDenied'
-            Should -Invoke Invoke-Graph -Times 1 -Exactly
-            $script:Posted.Body.Contains('scheduleInfo') | Should -BeFalse
-        }
-
-        It 'does not turn the same refusal into that message when the operator gave a duration: it is an ExpirationRule refusal of that duration' {
-            $script:PimFailure = New-TestGraphError -StatusCode 400 -Code 'RoleAssignmentRequestPolicyValidationFailed' -Message 'The following policy rules failed: ["ExpirationRule"]'
-            $parameters = $script:PimParameters.Clone()
-            $parameters.DurationMinutes = 600
-
-            $failure = $null
-
-            try {
-                Enable-GovernancePimRole @parameters
-            }
-            catch {
-                $failure = $_.Exception.Message
-            }
-
-            $failure | Should -BeLike '*(ExpirationRule): Die angeforderte Dauer von 600 Minuten ist nach der PIM-Richtlinie des Tenants nicht zulässig*'
-            $failure.Contains("error.code='RoleAssignmentRequestPolicyValidationFailed', error.message='The following policy rules failed: [""ExpirationRule""]'") | Should -BeTrue
-            $failure | Should -Not -BeLike 'Das Tenant verlangt*'
-            Should -Invoke Invoke-Graph -Times 1 -Exactly
-            $script:Posted.Body.scheduleInfo.expiration.duration | Should -Be 'PT10H'
-        }
-
         It 'counts only HTTP 400 as that refusal: the same text with HTTP <Status> is explained as an ordinary PIM failure' -ForEach @(
             @{ Status = 403 }
             @{ Status = 409 }
@@ -5671,7 +5647,7 @@ Describe 'Enable-GovernancePimRole' {
             $failure = $null
 
             try {
-                Enable-GovernancePimRole @script:NoDurationParameters
+                Enable-GovernancePimRole @script:PimParameters
             }
             catch {
                 $failure = $_.Exception.Message
@@ -5679,14 +5655,6 @@ Describe 'Enable-GovernancePimRole' {
 
             $failure | Should -Not -BeNullOrEmpty
             $failure | Should -Not -BeLike 'Das Tenant verlangt*'
-        }
-
-        It 'does not guess: no value is sent in a second request, whatever the tenant says' {
-            $script:PimFailure = New-TestGraphError -StatusCode 400 -Code 'RoleAssignmentRequestPolicyValidationFailed' -Message 'ExpirationRule'
-
-            { Enable-GovernancePimRole @script:NoDurationParameters } | Should -Throw -ExpectedMessage 'Das Tenant verlangt eine Aktivierungsdauer*'
-
-            Should -Invoke Invoke-Graph -Times 1 -Exactly
         }
     }
 
@@ -5704,18 +5672,17 @@ Describe 'Enable-GovernancePimRole' {
     }
 
     It 'rejects an invalid principal ID or role definition ID before any call' {
-        { Enable-GovernancePimRole -PrincipalId 'x' -RoleEntry $script:Entry -DurationMinutes 60 -Justification 'Test' } |
+        { Enable-GovernancePimRole -PrincipalId 'x' -RoleEntry $script:Entry -Justification 'Test' } |
             Should -Throw -ExpectedMessage '*Principal-ID*'
 
         $badEntry = [pscustomobject]@{ RoleName = 'Global Administrator'; RoleDefinitionId = 'kaputt'; DirectoryScopeId = '/' }
 
-        { Enable-GovernancePimRole -PrincipalId $script:PrincipalId -RoleEntry $badEntry -DurationMinutes 60 -Justification 'Test' } |
+        { Enable-GovernancePimRole -PrincipalId $script:PrincipalId -RoleEntry $badEntry -Justification 'Test' } |
             Should -Throw -ExpectedMessage '*Rollendefinitions-ID*'
 
         Should -Invoke Invoke-Graph -Times 0 -Exactly
     }
 }
-
 Describe 'Disable-GovernancePimRole' {
     BeforeEach {
         $script:Posted = $null
@@ -5912,9 +5879,7 @@ Describe 'Invoke-GovernanceRoleRenewal' {
         }
         Mock Wait-GovernanceRoleDeactivation { $script:Steps.Add("gone $TimeoutSeconds") }
         Mock Enable-GovernancePimRole {
-            # Unter Pester enthält $PSBoundParameters im Mock nicht die Parameter des Aufrufs; ohne Angabe ist $DurationMinutes 0.
-            $durationText = if ($DurationMinutes -gt 0) { "$DurationMinutes" } else { 'none' }
-            $script:Steps.Add("activate $durationText '$Justification' '$TicketNumber' '$TicketSystem'")
+            $script:Steps.Add("activate 120 '$Justification' '$TicketNumber' '$TicketSystem'")
 
             if ($null -ne $script:EnableFailure) {
                 throw $script:EnableFailure
@@ -5932,7 +5897,6 @@ Describe 'Invoke-GovernanceRoleRenewal' {
             PrincipalId     = $script:PrincipalId
             RoleEntry       = $script:Entry
             TenantFqdn      = 'member.example.com'
-            DurationMinutes = 480
             Justification   = 'CID-2606'
             TicketNumber    = 'CHG-1'
             TicketSystem    = 'ITSM'
@@ -5940,33 +5904,30 @@ Describe 'Invoke-GovernanceRoleRenewal' {
         }
     }
 
-    It 'deactivates, waits until the role is gone, activates with the duration, the justification and the ticket values, and waits for the new assignment' {
+    It 'deactivates, waits until the role is gone, activates for 120 minutes with the justification and ticket values, and waits for the new assignment' {
         $result = @(Invoke-GovernanceRoleRenewal @script:RenewalParameters)
 
         $script:Steps | Should -Be @(
             "deactivate $script:PrincipalId $script:TgaId CID-2606"
             'gone 45'
-            "activate 480 'CID-2606' 'CHG-1' 'ITSM'"
+            "activate 120 'CID-2606' 'CHG-1' 'ITSM'"
             'visible 45'
         )
         $result.Count | Should -Be 1
         $result[0] | Should -Be $script:Renewed
     }
 
-    It 'activates without a duration of its own when none is given: the tenant decides' {
-        $parameters = $script:RenewalParameters.Clone()
-        $parameters.Remove('DurationMinutes')
-
-        $result = @(Invoke-GovernanceRoleRenewal @parameters)
+    It 'always activates the renewal for the fixed 120-minute duration' {
+        $result = @(Invoke-GovernanceRoleRenewal @script:RenewalParameters)
 
         $script:Steps | Should -Be @(
             "deactivate $script:PrincipalId $script:TgaId CID-2606"
             'gone 45'
-            "activate none 'CID-2606' 'CHG-1' 'ITSM'"
+            "activate 120 'CID-2606' 'CHG-1' 'ITSM'"
             'visible 45'
         )
         $result[0] | Should -Be $script:Renewed
-        Should -Invoke Write-Log -Times 1 -Exactly -ParameterFilter { $Message -like "*deaktiviert. Aktiviere sie über PIM ohne eigene Dauer (der Tenant legt sie fest)..." }
+        Should -Invoke Write-Log -Times 1 -Exactly -ParameterFilter { $Message -like "*deaktiviert. Aktiviere sie über PIM für 2 Stunden..." }
     }
 
     It 'normalizes <Count> renewed active assignment(s) without changing their values' -ForEach @(
@@ -5997,10 +5958,10 @@ Describe 'Invoke-GovernanceRoleRenewal' {
         }
     }
 
-    It 'says how long it activates when a duration is given' {
+    It 'says that the fixed two-hour renewal duration is requested' {
         Invoke-GovernanceRoleRenewal @script:RenewalParameters | Out-Null
 
-        Should -Invoke Write-Log -Times 1 -Exactly -ParameterFilter { $Message -like "*deaktiviert. Aktiviere sie über PIM für 480 Minuten..." }
+        Should -Invoke Write-Log -Times 1 -Exactly -ParameterFilter { $Message -like "*deaktiviert. Aktiviere sie über PIM für 2 Stunden..." }
     }
 
     It 'stops after a failed deactivation and never activates' {
@@ -6023,7 +5984,7 @@ Describe 'Invoke-GovernanceRoleRenewal' {
     It 'reports a deactivated role when the re-activation fails: <Name>' -ForEach @(
         @{ Name = 'policy refusal'; Failure = 'Die PIM-Aktivierung der Rolle ''Tenant Governance Administrator'' wurde abgelehnt (ExpirationRule): Dauer zu lang.'; Expected = "*ExpirationRule*" }
         @{ Name = 'approval needed'; Failure = 'Die PIM-Aktivierung der Rolle erfordert eine Genehmigung (Status: PendingApproval)'; Expected = '*Genehmigung*PendingApproval*' }
-        @{ Name = 'the tenant requires a duration'; Failure = 'Das Tenant verlangt eine Aktivierungsdauer; -RoleActivationDurationMinutes angeben. Die PIM-Aktivierung wurde abgelehnt.'; Expected = '*scheiterte aber: Das Tenant verlangt eine Aktivierungsdauer; -RoleActivationDurationMinutes angeben. Die PIM-Aktivierung wurde abgelehnt.*' }
+        @{ Name = 'fixed duration rejected'; Failure = 'Die angeforderte Atruvia-Standarddauer von 120 Minuten wurde abgelehnt. Die PIM-Richtlinie des Tenants hat die feste Zweistundenanforderung zurückgewiesen.'; Expected = '*scheiterte aber:*Atruvia-Standarddauer von 120 Minuten*abgelehnt*' }
     ) {
         $script:EnableFailure = $Failure
 
@@ -6282,12 +6243,13 @@ Describe 'Update-GovernanceSessionToken' {
         Should -Invoke Write-Log -Times 0 -Exactly -ParameterFilter { $Message -like '*enthält die Rolle*nicht (Claim wids)*' }
     }
 
-    It 'requires the role in the claim wids and the same account after a renewal as well' {
+    It 'requires the role in wids but accepts a different UPN for the same oid after a renewal' {
         $other = New-FakeEngine -Token (New-SignInToken -Account 'other@member.example.com' -Wids @($script:TgaId))
         $session = New-ConnectedSession -Kind Member -Engine $other -Wids @($script:TgaId)
 
         { Update-GovernanceSessionToken -Session $session -RoleEntry $script:RoleEntry -AfterRenewal } |
-            Should -Throw -ExpectedMessage "*als 'other@member.example.com'*dasselbe Konto 'admin@member.example.com'*"
+            Should -Not -Throw
+        $other.Stored.Count | Should -Be 1
 
         $withoutRole = New-FakeEngine -Token (New-SignInToken -Wids @($script:GaId))
         $session = New-ConnectedSession -Kind Member -Engine $withoutRole -Wids @($script:TgaId)
@@ -6295,20 +6257,48 @@ Describe 'Update-GovernanceSessionToken' {
         { Update-GovernanceSessionToken -Session $session -RoleEntry $script:RoleEntry -AfterRenewal } |
             Should -Throw -ExpectedMessage "*'Tenant Governance Administrator' fehlt auch nach der zweiten Anmeldung*"
 
-        $other.Stored.Count | Should -Be 0
         $withoutRole.Stored.Count | Should -Be 0
     }
 
-    It 'stops and stores nothing when the second sign-in is with another account' {
-        $engine = New-FakeEngine -Token (New-SignInToken -Account 'other@member.example.com' -Wids @($script:TgaId))
+    It 'requires the role in wids after renewal but accepts a changed account label with the same stable identity' {
+        $other = New-FakeEngine -Token (New-SignInToken -Account 'other@member.example.com' -Wids @($script:TgaId))
+        $session = New-ConnectedSession -Kind Member -Engine $other -Wids @($script:TgaId)
+
+        Update-GovernanceSessionToken -Session $session -RoleEntry $script:RoleEntry -AfterRenewal
+
+        $withoutRole = New-FakeEngine -Token (New-SignInToken -Wids @($script:GaId))
+        $session = New-ConnectedSession -Kind Member -Engine $withoutRole -Wids @($script:TgaId)
+
+        { Update-GovernanceSessionToken -Session $session -RoleEntry $script:RoleEntry -AfterRenewal } |
+            Should -Throw -ExpectedMessage "*'Tenant Governance Administrator' fehlt auch nach der zweiten Anmeldung*"
+
+        $other.Stored.Count | Should -Be 1
+        $withoutRole.Stored.Count | Should -Be 0
+    }
+
+    It 'stops and stores nothing when the second sign-in has another oid' {
+        $engine = New-FakeEngine -Token (
+            New-SignInToken -Account 'other@member.example.com' -ObjectId '00000000-0000-0000-0000-0000000000bb' -Wids @($script:TgaId)
+        )
         $session = New-ConnectedSession -Kind Member -Engine $engine
         $heldClaims = $session.Claims
 
         { Update-GovernanceSessionToken -Session $session -RoleEntry $script:RoleEntry } |
-            Should -Throw -ExpectedMessage "*als 'other@member.example.com'*dasselbe Konto 'admin@member.example.com'*"
+            Should -Throw -ExpectedMessage '*andere Benutzerobjekt-ID*'
 
         $engine.Stored.Count | Should -Be 0
         $session.Claims | Should -Be $heldClaims
+        $session.Account | Should -Be 'admin@member.example.com'
+    }
+
+    It 'stores a second sign-in with another account label when oid and home tenant are unchanged' {
+        $engine = New-FakeEngine -Token (New-SignInToken -Account 'other@member.example.com' -Wids @($script:TgaId))
+        $session = New-ConnectedSession -Kind Member -Engine $engine
+
+        Update-GovernanceSessionToken -Session $session -RoleEntry $script:RoleEntry
+
+        $engine.Stored.Count | Should -Be 1
+        $session.Claims.Account | Should -Be 'other@member.example.com'
         $session.Account | Should -Be 'admin@member.example.com'
     }
 
@@ -6487,7 +6477,40 @@ Describe 'Update-GovernanceSessionToken' {
         Should -Invoke Start-Sleep -Times 1 -Exactly -ParameterFilter { $Seconds -eq 10 }
     }
 
-    It 'rejects an account change that occurs on the second propagation attempt' {
+    It 'rejects an oid change that occurs on the second propagation attempt' {
+        $engine = New-FakeEngine
+        $session = New-ConnectedSession -Kind Member -Engine $engine
+        $session.RoleActivationId = 'activation-account-retry'
+        $session.RoleActivationStatus = 'Provisioned'
+        $session.RoleActivationRoleDefinitionId = $script:TgaId
+        $session.RoleActivationStartUtc = [DateTime]::UtcNow.AddMinutes(-2)
+        $session.RoleActivationEndUtc = [DateTime]::UtcNow.AddHours(2)
+        $script:PropagationTokens = [System.Collections.Generic.Queue[object]]::new()
+        $script:PropagationTokens.Enqueue(
+            [pscustomobject]@{
+                Entry  = [pscustomobject]@{ TenantId = $script:MemberId; Token = 'safe-test-token-1' }
+                Claims = New-TestClaims -TenantId $script:MemberId -Account $session.Account -Scopes $session.RequiredScopes -Wids @($script:GaId)
+            }
+        )
+        $script:PropagationTokens.Enqueue(
+            [pscustomobject]@{
+                Entry  = [pscustomobject]@{ TenantId = $script:MemberId; Token = 'safe-test-token-2' }
+                Claims = New-TestClaims -TenantId $script:MemberId -Account 'other@member.example.com' -ObjectId '00000000-0000-0000-0000-0000000000bb' -Scopes $session.RequiredScopes -Wids @($script:TgaId)
+            }
+        )
+        Mock Request-EngineToken { $script:PropagationTokens.Dequeue() }
+        Mock Read-GovernanceRolePropagationDecision { 'Retry' }
+
+        {
+            Update-GovernanceSessionToken -Session $session -RoleEntry $script:RoleEntry -HostUi ([pscustomobject]@{})
+        } | Should -Throw -ExpectedMessage '*andere Benutzerobjekt-ID*'
+
+        Should -Invoke Request-EngineToken -Times 2 -Exactly
+        Should -Invoke Read-GovernanceRolePropagationDecision -Times 1 -Exactly
+        $engine.Stored.Count | Should -Be 0
+    }
+
+    It 'accepts an account-label change on the second propagation attempt when oid and home tenant stay equal' {
         $engine = New-FakeEngine
         $session = New-ConnectedSession -Kind Member -Engine $engine
         $session.RoleActivationId = 'activation-account-retry'
@@ -6511,13 +6534,11 @@ Describe 'Update-GovernanceSessionToken' {
         Mock Request-EngineToken { $script:PropagationTokens.Dequeue() }
         Mock Read-GovernanceRolePropagationDecision { 'Retry' }
 
-        {
-            Update-GovernanceSessionToken -Session $session -RoleEntry $script:RoleEntry -HostUi ([pscustomobject]@{})
-        } | Should -Throw -ExpectedMessage "*dasselbe Konto 'admin@member.example.com'*"
+        Update-GovernanceSessionToken -Session $session -RoleEntry $script:RoleEntry -HostUi ([pscustomobject]@{})
 
         Should -Invoke Request-EngineToken -Times 2 -Exactly
         Should -Invoke Read-GovernanceRolePropagationDecision -Times 1 -Exactly
-        $engine.Stored.Count | Should -Be 0
+        $engine.Stored.Count | Should -Be 1
     }
 
     It 'rejects a tenant change that occurs on the second propagation attempt' {
@@ -6657,9 +6678,9 @@ Describe 'Update-GovernanceSessionToken' {
     }
 
     It 'rejects <Case> before any propagation prompt' -ForEach @(
-        @{ Case = 'wrong tenant'; NewTenantId = '00000000-0000-0000-0000-0000000000c3'; NewAccount = 'admin@member.example.com'; NewScopes = $null }
-        @{ Case = 'wrong account'; NewTenantId = $script:MemberId; NewAccount = 'other@member.example.com'; NewScopes = $null }
-        @{ Case = 'missing scopes'; NewTenantId = $script:MemberId; NewAccount = 'admin@member.example.com'; NewScopes = @('User.Read') }
+        @{ Case = 'wrong tenant'; NewTenantId = '00000000-0000-0000-0000-0000000000c3'; NewAccount = 'admin@member.example.com'; NewObjectId = '00000000-0000-0000-0000-0000000000aa'; NewScopes = $null }
+        @{ Case = 'wrong oid'; NewTenantId = $script:MemberId; NewAccount = 'other@member.example.com'; NewObjectId = '00000000-0000-0000-0000-0000000000bb'; NewScopes = $null }
+        @{ Case = 'missing scopes'; NewTenantId = $script:MemberId; NewAccount = 'admin@member.example.com'; NewObjectId = '00000000-0000-0000-0000-0000000000aa'; NewScopes = @('User.Read') }
     ) {
         $session = New-ConnectedSession -Kind Member -Engine (New-FakeEngine)
         $session.RoleActivationId = 'activation-08'
@@ -6671,7 +6692,7 @@ Describe 'Update-GovernanceSessionToken' {
         Mock Request-EngineToken {
             [pscustomobject]@{
                 Entry  = [pscustomobject]@{ TenantId = $script:MemberId; Token = 'safe-test-token' }
-                Claims = New-TestClaims -TenantId $NewTenantId -Account $NewAccount -Scopes $tokenScopes -Wids @($script:TgaId)
+                Claims = New-TestClaims -TenantId $NewTenantId -Account $NewAccount -ObjectId $NewObjectId -Scopes $tokenScopes -Wids @($script:TgaId)
             }
         }
         Mock Read-GovernanceRolePropagationDecision { throw 'Identity failures must not prompt' }
@@ -6804,7 +6825,7 @@ Describe 'Assert-SessionLifetime' {
 
 Describe 'Initialize-GovernanceRole' {
     BeforeAll {
-        # -DurationMinutes ist die Vorgabe des Operators (-RoleActivationDurationMinutes); ohne Angabe wird sie gar nicht übergeben.
+        # Die Aktivierungsdauer ist fest (120 Minuten, PT2H); Invoke-RoleFlow übergibt deshalb keine Dauer.
         # -Parameters reicht weitere Parameter von Initialize-GovernanceRole durch (Justification, TicketNumber, TicketSystem).
         # -RenewExpiringRole ist im Kontext der Erneuerung eingeschaltet ($script:AutoRenew); -NoRenew schaltet es für einen Aufruf aus.
         function Invoke-RoleFlow {
@@ -6816,8 +6837,6 @@ Describe 'Initialize-GovernanceRole' {
 
                 [switch] $NoRenew,
 
-                [object] $DurationMinutes = $null,
-
                 [int] $ActivationTimeoutSeconds = 5,
 
                 [hashtable] $Parameters = @{}
@@ -6826,7 +6845,6 @@ Describe 'Initialize-GovernanceRole' {
             $script:FlowSession = $Session
             $script:FlowWhatIf = [bool] $WhatIf
             $script:FlowRenew = [bool] ($script:AutoRenew -and -not $NoRenew)
-            $script:FlowDuration = $DurationMinutes
             $script:FlowTimeout = $ActivationTimeoutSeconds
             $script:FlowParameters = $Parameters
 
@@ -6840,10 +6858,6 @@ Describe 'Initialize-GovernanceRole' {
 
                 foreach ($key in $script:FlowParameters.Keys) {
                     $flowParameters[$key] = $script:FlowParameters[$key]
-                }
-
-                if ($null -ne $script:FlowDuration) {
-                    $flowParameters.DurationMinutes = $script:FlowDuration
                 }
 
                 Initialize-GovernanceRole @flowParameters
@@ -6962,6 +6976,7 @@ Describe 'Initialize-GovernanceRole' {
                 [string[]] $Held = @(),
                 [string[]] $SecondTokenRoles = @(),
                 [string] $SecondTokenAccount = '',
+                [string] $SecondTokenObjectId = '',
                 [string] $SecondTokenTenantId = '',
                 [switch] $NoSecondToken,
                 [object] $IssuedAt = [datetime]::UtcNow.AddMinutes(-5),
@@ -6984,7 +6999,13 @@ Describe 'Initialize-GovernanceRole' {
 
             if (-not $NoSecondToken) {
                 $secondWids = @($SecondTokenRoles | ForEach-Object { (Get-TestRole -Key $_).Id })
-                $secondToken = New-SignInToken -TenantId $tokenTenantId -Account $tokenAccount -Scopes $scopes -Wids $secondWids
+                $secondObjectId = if ($SecondTokenObjectId) {
+                    $SecondTokenObjectId
+                }
+                else {
+                    '00000000-0000-0000-0000-0000000000aa'
+                }
+                $secondToken = New-SignInToken -TenantId $tokenTenantId -Account $tokenAccount -ObjectId $secondObjectId -Scopes $scopes -Wids $secondWids
             }
 
             $engine = New-FakeEngine -Token $secondToken -EntryTenantId $tokenTenantId
@@ -7109,6 +7130,7 @@ Describe 'Initialize-GovernanceRole' {
                 $posted.roleDefinitionId | Should -Be $expectedRole.Id
                 $posted.principalId | Should -Be $script:PrincipalId
                 $posted.action | Should -Be 'selfActivate'
+                $posted.scheduleInfo.expiration.duration | Should -BeExactly 'PT2H'
             }
 
             @($script:Calls | Where-Object { $_.Url -match 'roleEligibilityScheduleInstances' }).Count | Should -Be $expectedEligibleReads
@@ -7230,7 +7252,7 @@ Describe 'Initialize-GovernanceRole' {
         It 'checks the primary PIM role count only through explicit array semantics' {
             $tokens = $null
             $errors = $null
-            $pimPath = Join-Path -Path $PSScriptRoot -ChildPath 'GovernanceToolkit\Pim.ps1'
+            $pimPath = Join-Path -Path $script:RuntimeRoot -ChildPath 'GovernanceToolkit\Pim.ps1'
             $pimAst = [System.Management.Automation.Language.Parser]::ParseFile($pimPath, [ref] $tokens, [ref] $errors)
             @($errors).Count | Should -Be 0
             $function = $pimAst.Find({
@@ -7341,46 +7363,32 @@ Describe 'Initialize-GovernanceRole' {
             [object]::ReferenceEquals($caught.Exception, $script:OriginalPimCountException) | Should -BeTrue
         }
 
-        It 'does not resolve a duration for an active required PIM role or an active permanent required role' -ForEach @(
+        It 'does not activate an active required PIM role or an active permanent required role' -ForEach @(
             @{ AssignmentType = 'Activated'; End = ([datetime]::UtcNow.AddHours(1)) }
             @{ AssignmentType = 'Assigned'; End = $null }
         ) {
             $flow = New-RoleFlow -Kind Master -Held @('TGA')
             $active = New-TestInstance -RoleName $script:TgaName -RoleId $script:TgaId -End $End -AssignmentType $AssignmentType
             Set-RoleScenario -Active @($active) -GovernanceStatus @(200)
-            $global:DurationProviderCalls = 0
-            $provider = {
-                $global:DurationProviderCalls++
-                return 120
-            }
 
-            { Invoke-RoleFlow -Session $flow.Session -Parameters @{ DurationProvider = $provider } } |
-                Should -Not -Throw
-
-            $global:DurationProviderCalls | Should -Be 0
-            Remove-Variable -Name DurationProviderCalls -Scope Global -ErrorAction SilentlyContinue
+            { Invoke-RoleFlow -Session $flow.Session } | Should -Not -Throw
+            @($script:Calls | Where-Object { $_.Method -eq 'POST' }).Count | Should -Be 0
         }
 
-        It 'invokes the shared Console duration reader only when the required role is eligible but inactive' {
+        It 'activates an eligible inactive role immediately for the fixed two hours without a reader' {
             $flow = New-RoleFlow -Kind Master -SecondTokenRoles @('TGA')
             Set-RoleScenario -Eligible @(New-TestRoleInstances -Role @('TGA')) -ActiveAfterActivation @(New-TestRoleInstances -Role @('TGA')) -GovernanceStatus @(403, 200)
-            $global:DurationProviderCalls = 0
-            $provider = {
-                $global:DurationProviderCalls++
-                return [int] (Read-GovernanceToolkitPimDurationHours -RequestedHours 4 -WasSupplied) * 60
-            }
 
-            Invoke-RoleFlow -Session $flow.Session -Parameters @{ DurationProvider = $provider }
+            Invoke-RoleFlow -Session $flow.Session
 
-            $global:DurationProviderCalls | Should -Be 1
             $flow.Session.RoleActivated | Should -BeTrue
-            Remove-Variable -Name DurationProviderCalls -Scope Global -ErrorAction SilentlyContinue
+            Get-Command Read-GovernanceToolkitPimDurationHours -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
             Should -Invoke Write-Log -Times 1 -Exactly -ParameterFilter {
-                $Message -eq "Die Rolle '$($script:TgaName)' ist über PIM verfügbar, aber noch nicht aktiv."
+                $Symbol -eq 'Action' -and $Message -like "*noch nicht aktiv. Aktiviere sie über PIM für 2 Stunden*"
             }
             Should -Invoke Invoke-AzureApiRequest -Times 1 -Exactly -ParameterFilter {
                 $Method -eq 'POST' -and
-                $Body -like '*PT4H*'
+                $Body -like '*PT2H*'
             }
         }
 
@@ -7389,7 +7397,6 @@ Describe 'Initialize-GovernanceRole' {
             Set-EligibleScenario -Role TGA -Extra @{ GovernanceStatus = @(403, 200) }
 
             Invoke-RoleFlow -Session $flow.Session -Parameters @{
-                DurationProvider  = { 120 }
                 AccessCapability  = 'RequestAcceptance'
             }
 
@@ -7403,84 +7410,46 @@ Describe 'Initialize-GovernanceRole' {
                 }).Count | Should -Be 0
         }
 
-        It 'does not resolve a duration for an active permanent fallback Global Administrator' {
+        It 'does not activate an active permanent fallback Global Administrator' {
             $flow = New-RoleFlow -Kind Master -Held @('GA')
             $activeGa = New-TestInstance -RoleName $script:GaName -RoleId $script:GaId -End $null -AssignmentType 'Assigned'
             Set-RoleScenario -Active @($activeGa) -GovernanceStatus @(200)
-            $global:DurationProviderCalls = 0
-            $provider = {
-                $global:DurationProviderCalls++
-                return 120
-            }
-
-            Invoke-RoleFlow -Session $flow.Session -Parameters @{ DurationProvider = $provider }
+            Invoke-RoleFlow -Session $flow.Session
 
             $flow.Session.RoleName | Should -Be $script:GaName
-            $global:DurationProviderCalls | Should -Be 0
-            Remove-Variable -Name DurationProviderCalls -Scope Global -ErrorAction SilentlyContinue
+            @($script:Calls | Where-Object { $_.Method -eq 'POST' }).Count | Should -Be 0
         }
 
-        It 'resolves the duration for an eligible but inactive fallback Global Administrator' {
+        It 'activates an eligible but inactive fallback Global Administrator for the fixed two hours' {
             $flow = New-RoleFlow -Kind Master -SecondTokenRoles @('GA')
             Set-RoleScenario -Eligible @(New-TestRoleInstances -Role @('GA')) -ActiveAfterActivation @(New-TestRoleInstances -Role @('GA')) -GovernanceStatus @(403, 200)
-            $global:DurationProviderCalls = 0
-            $provider = {
-                $global:DurationProviderCalls++
-                return 120
-            }
-
-            Invoke-RoleFlow -Session $flow.Session -Parameters @{ DurationProvider = $provider }
+            Invoke-RoleFlow -Session $flow.Session
 
             $flow.Session.RoleName | Should -Be $script:GaName
             $flow.Session.RoleActivated | Should -BeTrue
-            $global:DurationProviderCalls | Should -Be 1
-            Remove-Variable -Name DurationProviderCalls -Scope Global -ErrorAction SilentlyContinue
+            Should -Invoke Invoke-AzureApiRequest -Times 1 -Exactly -ParameterFilter {
+                $Method -eq 'POST' -and $Body -like '*PT2H*'
+            }
         }
 
-        It 'uses the toolkit context resolver when a later Member activation needs a duration' {
+        It 'uses the central fixed duration for a later Member activation without toolkit context data' {
             $flow = New-RoleFlow -Kind Member -SecondTokenRoles @('TGA')
             Set-RoleScenario -Eligible @(New-TestRoleInstances -Role @('TGA')) -ActiveAfterActivation @(New-TestRoleInstances -Role @('TGA')) -GovernanceStatus @(403, 200)
-            $global:DurationProviderCalls = 0
-            $provider = {
-                $global:DurationProviderCalls++
-                return 180
-            }
-            $global:GovernanceToolkitSessionContext = [pscustomobject]@{
-                GoverningTenantFqdn            = 'master.example.com'
-                MasterSession                  = [pscustomobject]@{}
-                RoleActivationDurationProvider = $provider
-            }
-
-            try {
-                Invoke-RoleFlow -Session $flow.Session
-            }
-            finally {
-                Remove-Variable -Name GovernanceToolkitSessionContext -Scope Global -ErrorAction SilentlyContinue
-            }
+            Invoke-RoleFlow -Session $flow.Session
 
             $flow.Session.RoleActivated | Should -BeTrue
-            $global:DurationProviderCalls | Should -Be 1
-            Remove-Variable -Name DurationProviderCalls -Scope Global -ErrorAction SilentlyContinue
             Should -Invoke Invoke-AzureApiRequest -Times 1 -Exactly -ParameterFilter {
-                $Method -eq 'POST' -and $Body -like '*PT3H*'
+                $Method -eq 'POST' -and $Body -like '*PT2H*'
             }
         }
 
-        It 'fails without requesting a duration when neither supported role is active or eligible' {
+        It 'fails without activating when neither supported role is active or eligible' {
             $flow = New-RoleFlow -Kind Master
             Set-RoleScenario -Active @() -Eligible @() -GovernanceStatus @(403)
-            $global:DurationProviderCalls = 0
-            $provider = {
-                $global:DurationProviderCalls++
-                return 120
-            }
 
-            {
-                Invoke-RoleFlow -Session $flow.Session -Parameters @{ DurationProvider = $provider }
-            } | Should -Throw -ExpectedMessage '*weder eine aktive noch eine in PIM aktivierbare Zuweisung*'
-
-            $global:DurationProviderCalls | Should -Be 0
-            Remove-Variable -Name DurationProviderCalls -Scope Global -ErrorAction SilentlyContinue
+            { Invoke-RoleFlow -Session $flow.Session } |
+                Should -Throw -ExpectedMessage '*weder eine aktive noch eine in PIM aktivierbare Zuweisung*'
+            @($script:Calls | Where-Object { $_.Method -eq 'POST' }).Count | Should -Be 0
         }
 
         It 'suppresses the inner PIM short error while an outer toolkit diagnostic prompt is active' {
@@ -7595,17 +7564,29 @@ Describe 'Initialize-GovernanceRole' {
             $flow.Engine.Stored.Count | Should -Be 1
         }
 
-        It 'stops the tenant when the second sign-in is with another account and stores nothing' {
-            $flow = New-RoleFlow -Kind Member -SecondTokenRoles @('TGA') -SecondTokenAccount 'other@member.example.com'
+        It 'stops the tenant when the second sign-in has another oid and stores nothing' {
+            $flow = New-RoleFlow -Kind Member -SecondTokenRoles @('TGA') -SecondTokenAccount 'other@member.example.com' -SecondTokenObjectId '00000000-0000-0000-0000-0000000000bb'
             Set-RoleScenario -Active @(New-TestRoleInstances -Role @('TGA')) -GovernanceStatus @(403, 200)
 
             { Invoke-RoleFlow -Session $flow.Session } |
-                Should -Throw -ExpectedMessage "*als 'other@member.example.com'*dasselbe Konto 'admin@member.example.com'*"
+                Should -Throw -ExpectedMessage '*andere Benutzerobjekt-ID*'
 
             $flow.Engine.Stored.Count | Should -Be 0
             $flow.Session.RoleReady | Should -BeFalse
             $flow.Session.Claims.Wids | Should -Not -Contain $script:TgaId
             @(Get-GovernanceCall).Count | Should -Be 1
+        }
+
+        It 'accepts another account label when the second sign-in keeps the stable oid' {
+            $flow = New-RoleFlow -Kind Member -SecondTokenRoles @('TGA') -SecondTokenAccount 'other@member.example.com'
+            Set-RoleScenario -Active @(New-TestRoleInstances -Role @('TGA')) -GovernanceStatus @(403, 200)
+
+            Invoke-RoleFlow -Session $flow.Session
+
+            $flow.Engine.Stored.Count | Should -Be 1
+            $flow.Session.RoleReady | Should -BeTrue
+            $flow.Session.Claims.Wids | Should -Contain $script:TgaId
+            @(Get-GovernanceCall).Count | Should -Be 2
         }
 
         It 'stops the tenant when the role is still missing after the second sign-in' {
@@ -7750,13 +7731,23 @@ Describe 'Initialize-GovernanceRole' {
         }
 
         It 'remembers the activation on the session when a later step fails' {
-            $flow = New-RoleFlow -Kind Member -SecondTokenRoles @('TGA') -SecondTokenAccount 'other@member.example.com'
+            $flow = New-RoleFlow -Kind Member -SecondTokenRoles @('TGA') -SecondTokenAccount 'other@member.example.com' -SecondTokenObjectId '00000000-0000-0000-0000-0000000000bb'
             Set-RoleScenario -Eligible @(New-TestRoleInstances -Role @('TGA')) -ActiveAfterActivation @(New-TestRoleInstances -Role @('TGA')) -GovernanceStatus @(403, 200)
 
-            { Invoke-RoleFlow -Session $flow.Session } | Should -Throw -ExpectedMessage '*dasselbe Konto*'
+            { Invoke-RoleFlow -Session $flow.Session } | Should -Throw -ExpectedMessage '*andere Benutzerobjekt-ID*'
 
             $flow.Session.RoleActivated | Should -BeTrue
             $flow.Session.RoleReady | Should -BeFalse
+        }
+
+        It 'remembers the activation when a later token uses another account label with the same oid' {
+            $flow = New-RoleFlow -Kind Member -SecondTokenRoles @('TGA') -SecondTokenAccount 'other@member.example.com'
+            Set-RoleScenario -Eligible @(New-TestRoleInstances -Role @('TGA')) -ActiveAfterActivation @(New-TestRoleInstances -Role @('TGA')) -GovernanceStatus @(403, 200)
+
+            Invoke-RoleFlow -Session $flow.Session
+
+            $flow.Session.RoleActivated | Should -BeTrue
+            $flow.Session.RoleReady | Should -BeTrue
         }
     }
 
@@ -7872,54 +7863,12 @@ Describe 'Initialize-GovernanceRole' {
         }
     }
 
+    # Kontexttitel aus dem früheren Stand (Rückverfolgbarkeit); die Laufzeit fordert inzwischen immer genau 120 Minuten
+    # (PT2H) an. Erhalten bleiben die 15-Minuten-Regel für das, was der Tenant gewährt, und der Fall ohne Aktivierung.
     Context 'activation duration: none of its own unless the operator gave one (the PIM policy is never read)' {
         BeforeEach {
             $script:Logged = [System.Collections.Generic.List[object]]::new()
             Mock Write-Log { $script:Logged.Add([pscustomobject]@{ Level = if ($Level) { $Level } else { 'INFO' }; Message = $Message }) }
-        }
-
-        It '<_>: sends no duration of its own when the operator gave none, and takes the remaining time from the end of the resulting assignment' -ForEach @('Master', 'Member') {
-            $flow = New-RoleFlow -Kind $_ -SecondTokenRoles @('TGA')
-            Set-EligibleScenario -Extra @{ TenantDefaultMinutes = 120 }
-
-            Invoke-RoleFlow -Session $flow.Session
-
-            $posted = @(Get-PostedBody)
-            $posted.Count | Should -Be 1
-            $posted[0].action | Should -Be 'selfActivate'
-            @($posted[0].PSObject.Properties.Name) | Should -Be @('action', 'principalId', 'roleDefinitionId', 'directoryScopeId', 'justification')
-            @($script:Calls | Where-Object { $_.Url -match 'policies|roleManagementPolic' }).Count | Should -Be 0
-
-            $flow.Session.RoleActivated | Should -BeTrue
-            $flow.Session.RoleReady | Should -BeTrue
-            ([datetime] $flow.Session.RoleEndUtc).ToUniversalTime() | Should -BeGreaterThan ([datetime]::UtcNow.AddMinutes(115))
-            ([datetime] $flow.Session.RoleEndUtc).ToUniversalTime() | Should -BeLessThan ([datetime]::UtcNow.AddMinutes(121))
-
-            @($script:Logged | Where-Object { $_.Message -eq 'Aktivierungsdauer: keine Vorgabe; der Tenant legt sie fest (die aktive Zuweisung nennt das Ende)' }).Count | Should -Be 1
-            @($script:Logged | Where-Object { $_.Message -like "Die Rolle 'Tenant Governance Administrator' ist in * noch nicht aktiv. Aktiviere sie über PIM ohne eigene Dauer (der Tenant legt sie fest)..." }).Count | Should -Be 1
-            @($script:Logged | Where-Object { $_.Message -like "PIM-Rolle 'Tenant Governance Administrator' in * aktiviert (Status: Provisioned, gültig bis *, vom Tenant festgelegte Dauer: 120 Minuten)." }).Count | Should -Be 1
-            @($script:Logged | Where-Object { $_.Message -like "Rolle 'Tenant Governance Administrator' in *: neu aktiviert; Restlaufzeit * Minuten*" }).Count | Should -Be 1
-            @($script:Logged | Where-Object { $_.Message -eq "Rolle 'Tenant Governance Administrator' aktiviert." }).Count | Should -Be 1
-            @($script:Logged | Where-Object { $_.Message -match '^Rollenaktivierung: \d{2}:\d{2}–\d{2}:\d{2} Uhr$' }).Count | Should -Be 1
-            @($script:Logged | Where-Object { $_.Message -match '^Aktuelles Token gültig für weitere \d+ Minuten\.$' }).Count | Should -Be 1
-            @($script:Logged | Where-Object { $_.Level -eq 'WARN' }).Count | Should -Be 0
-        }
-
-        It 'takes whatever the tenant decides: a duration of <Minutes> minutes ends <Minutes> minutes after the start' -ForEach @(
-            @{ Minutes = 30 }
-            @{ Minutes = 120 }
-            @{ Minutes = 480 }
-            @{ Minutes = 1440 }
-        ) {
-            $flow = New-RoleFlow -Kind Member -SecondTokenRoles @('TGA')
-            Set-EligibleScenario -Extra @{ TenantDefaultMinutes = $Minutes }
-
-            Invoke-RoleFlow -Session $flow.Session
-
-            $flow.Session.RoleReady | Should -BeTrue
-            ([datetime] $flow.Session.RoleEndUtc).ToUniversalTime() | Should -BeGreaterThan ([datetime]::UtcNow.AddMinutes($Minutes - 2))
-            ([datetime] $flow.Session.RoleEndUtc).ToUniversalTime() | Should -BeLessThan ([datetime]::UtcNow.AddMinutes($Minutes + 1))
-            @($script:Logged | Where-Object { $_.Message -like "*vom Tenant festgelegte Dauer: $Minutes Minuten)." }).Count | Should -Be 1
         }
 
         It 'keeps the 15-minute rule: a tenant that grants only 10 minutes activates the role, and the tenant is stopped' {
@@ -7933,219 +7882,14 @@ Describe 'Initialize-GovernanceRole' {
             $flow.Session.RoleReady | Should -BeFalse
         }
 
-        It '<_>: sends the operator value and says that it is the operator value' -ForEach @('Master', 'Member') {
-            $flow = New-RoleFlow -Kind $_ -SecondTokenRoles @('TGA')
-            Set-EligibleScenario -Extra @{ TenantDefaultMinutes = 480 }
-
-            Invoke-RoleFlow -Session $flow.Session -DurationMinutes 90
-
-            $posted = @(Get-PostedBody)
-            $posted.Count | Should -Be 1
-            $posted[0].scheduleInfo.expiration.type | Should -Be 'AfterDuration'
-            $posted[0].scheduleInfo.expiration.duration | Should -Be 'PT1H30M'
-            @($script:Logged | Where-Object { $_.Message -eq 'Aktivierungsdauer: 90 Minuten (Vorgabe des Operators)' }).Count | Should -Be 1
-            @($script:Logged | Where-Object { $_.Message -like "Die Rolle 'Tenant Governance Administrator' ist in * noch nicht aktiv. Aktiviere sie über PIM für 90 Minuten..." }).Count | Should -Be 1
-            @($script:Logged | Where-Object { $_.Level -eq 'WARN' }).Count | Should -Be 0
-            @($script:Logged | Where-Object { $_.Message -like '*vom Tenant festgelegte Dauer*' }).Count | Should -Be 0
-            $flow.Session.RoleReady | Should -BeTrue
-        }
-
-        It '<_>: sends an operator value above what the tenant allows as it is, and the tenant fails with the refusal of the tenant: nothing is capped or retried' -ForEach @('Master', 'Member') {
-            $flow = New-RoleFlow -Kind $_ -SecondTokenRoles @('TGA')
-            Set-EligibleScenario -Extra @{ TenantDefaultMinutes = 120; MaximumMinutes = 120 }
-
-            $failure = $null
-
-            try {
-                Invoke-RoleFlow -Session $flow.Session -DurationMinutes 600
-            }
-            catch {
-                $failure = $_.Exception.Message
-            }
-
-            $failure | Should -BeLike "*Die PIM-Aktivierung der Rolle 'Tenant Governance Administrator' wurde abgelehnt (ExpirationRule): Die angeforderte Dauer von 600 Minuten ist nach der PIM-Richtlinie des Tenants nicht zulässig*"
-            $failure.Contains("error.code='RoleAssignmentRequestPolicyValidationFailed', error.message='The following policy rules failed: [""ExpirationRule""]'") | Should -BeTrue
-            $failure | Should -BeLike '*Bitte -RoleActivationDurationMinutes verringern oder weglassen.'
-
-            $posted = @(Get-PostedBody)
-            $posted.Count | Should -Be 1
-            $posted[0].scheduleInfo.expiration.duration | Should -Be 'PT10H'
-            $flow.Session.RoleActivated | Should -BeFalse
-            $flow.Session.RoleReady | Should -BeFalse
-            $flow.Session.SignInCount | Should -Be 1
-            @($script:Logged | Where-Object { $_.Level -eq 'WARN' }).Count | Should -Be 0
-        }
-
-        It 'accepts an operator value that the tenant allows' {
-            $flow = New-RoleFlow -Kind Member -SecondTokenRoles @('TGA')
-            Set-EligibleScenario -Extra @{ TenantDefaultMinutes = 120; MaximumMinutes = 120 }
-
-            Invoke-RoleFlow -Session $flow.Session -DurationMinutes 120
-
-            @(Get-PostedBody)[0].scheduleInfo.expiration.duration | Should -Be 'PT2H'
-            $flow.Session.RoleReady | Should -BeTrue
-        }
-
-        It '<_>: stops that tenant with "Das Tenant verlangt eine Aktivierungsdauer; -RoleActivationDurationMinutes angeben" when it refuses a request without a duration, and sends nothing else' -ForEach @('Master', 'Member') {
-            $flow = New-RoleFlow -Kind $_ -SecondTokenRoles @('TGA')
-            Set-EligibleScenario -Extra @{ DurationRefusal = 'The following policy rules failed: ["ExpirationRule"]' }
-
-            $failure = $null
-
-            try {
-                Invoke-RoleFlow -Session $flow.Session
-            }
-            catch {
-                $failure = $_.Exception.Message
-            }
-
-            $failure | Should -BeLike 'Das Tenant verlangt eine Aktivierungsdauer; -RoleActivationDurationMinutes angeben. *'
-            $failure | Should -BeLike "*Die PIM-Aktivierung der Rolle 'Tenant Governance Administrator' wurde ohne eigene Dauer angefordert (kein scheduleInfo) und mit HTTP 400 abgelehnt*"
-            $failure | Should -BeLike '*Das Skript rät keinen Wert und sendet den Request nicht erneut; die Rolle wurde nicht aktiviert.'
-
-            $posted = @(Get-PostedBody)
-            $posted.Count | Should -Be 1
-            @($posted[0].PSObject.Properties.Name) | Should -Not -Contain 'scheduleInfo'
-            $flow.Session.RoleActivated | Should -BeFalse
-            $flow.Session.RoleReady | Should -BeFalse
-            $flow.Session.SignInCount | Should -Be 1
-            @($script:Logged | Where-Object { $_.Message -like 'Aktivierungsdauer: * Minuten*' }).Count | Should -Be 0
-        }
-
-        It 'recognizes the refusal by its text, not only by ExpirationRule: <Name>' -ForEach @(
-            @{ Name = 'scheduleInfo'; Text = 'The scheduleInfo property is required.' }
-            @{ Name = 'expiration'; Text = 'The expiration type is required.' }
-            @{ Name = 'duration'; Text = 'An activation duration is required.' }
-            @{ Name = 'Dauer'; Text = 'Die Dauer der Aktivierung ist erforderlich.' }
-        ) {
-            $flow = New-RoleFlow -Kind Member -SecondTokenRoles @('TGA')
-            Set-EligibleScenario -Extra @{ DurationRefusal = $Text }
-
-            { Invoke-RoleFlow -Session $flow.Session } | Should -Throw -ExpectedMessage 'Das Tenant verlangt eine Aktivierungsdauer; -RoleActivationDurationMinutes angeben. *'
-
-            @(Get-PostedBody).Count | Should -Be 1
-        }
-
-        It 'lets the operator out of that stop: with -RoleActivationDurationMinutes the same tenant activates' {
-            $flow = New-RoleFlow -Kind Member -SecondTokenRoles @('TGA')
-            Set-EligibleScenario -Extra @{ DurationRefusal = 'ExpirationRule'; TenantDefaultMinutes = 480 }
-
-            Invoke-RoleFlow -Session $flow.Session -DurationMinutes 90
-
-            $posted = @(Get-PostedBody)
-            $posted.Count | Should -Be 1
-            $posted[0].scheduleInfo.expiration.duration | Should -Be 'PT1H30M'
-            $flow.Session.RoleReady | Should -BeTrue
-        }
-
-        It 'does not call another refusal a missing duration: MfaRule' {
-            $flow = New-RoleFlow -Kind Member -SecondTokenRoles @('TGA')
-            Set-EligibleScenario -Extra @{ DurationRefusal = 'MfaRule: multi-factor authentication is required' }
-
-            $failure = $null
-
-            try {
-                Invoke-RoleFlow -Session $flow.Session
-            }
-            catch {
-                $failure = $_.Exception.Message
-            }
-
-            $failure | Should -BeLike "*Die PIM-Aktivierung der Rolle 'Tenant Governance Administrator' verlangt MFA*"
-            $failure | Should -Not -BeLike 'Das Tenant verlangt*'
-        }
-
-        It 'counts only HTTP 400 as a missing duration' {
-            $flow = New-RoleFlow -Kind Member -SecondTokenRoles @('TGA')
-            Set-EligibleScenario -Extra @{ DurationRefusal = 'ExpirationRule'; DurationRefusalStatus = 500 }
-            $failure = $null
-
-            try {
-                Invoke-RoleFlow -Session $flow.Session
-            }
-            catch {
-                $failure = $_.Exception.Message
-            }
-
-            $failure | Should -Not -BeNullOrEmpty
-            $failure | Should -Not -BeLike 'Das Tenant verlangt*'
-        }
-
-        It 'activates the Global Administrator fallback role without a duration of its own and warns once about the fallback' {
-            $flow = New-RoleFlow -Kind Member -SecondTokenRoles @('GA')
-            Set-EligibleScenario -Role GA -Extra @{ TenantDefaultMinutes = 120 }
-
-            Invoke-RoleFlow -Session $flow.Session
-
-            $posted = @(Get-PostedBody)
-            $posted.Count | Should -Be 1
-            $posted[0].roleDefinitionId | Should -Be $script:GaId
-            @($posted[0].PSObject.Properties.Name) | Should -Not -Contain 'scheduleInfo'
-            $flow.Session.RoleName | Should -Be $script:GaName
-            $flow.Session.RoleReady | Should -BeTrue
-            @($script:Logged | Where-Object { $_.Level -eq 'WARN' -and $_.Message -like "*Rückfall auf 'Global Administrator'*" }).Count | Should -Be 1
-            @($script:Logged | Where-Object { $_.Message -like "*Global Administrator*vom Tenant festgelegte Dauer: 120 Minuten)." }).Count | Should -Be 1
-        }
-
-        It '<_>: under -WhatIf says that the role would be activated without a duration of its own and activates nothing' -ForEach @('Master', 'Member') {
-            $flow = New-RoleFlow -Kind $_ -SecondTokenRoles @('TGA')
-            Set-EligibleScenario
-
-            Invoke-RoleFlow -Session $flow.Session -WhatIf
-
-            @($script:Calls | Where-Object { $_.Method -ne 'GET' }).Count | Should -Be 0
-            $flow.Session.RoleSkippedByWhatIf | Should -BeTrue
-            $flow.Session.RolePlan | Should -Be 'ist berechtigt, aber nicht aktiv, und würde ohne eigene Dauer (der Tenant legt sie fest) aktiviert'
-            @($script:Logged | Where-Object { $_.Message -like "WhatIf: Die Rolle 'Tenant Governance Administrator' in * ist berechtigt, aber nicht aktiv, und würde ohne eigene Dauer (der Tenant legt sie fest) aktiviert." }).Count | Should -Be 1
-        }
-
-        It '<_>: under -WhatIf says how long the role would be activated when the operator gave a duration' -ForEach @('Master', 'Member') {
-            $flow = New-RoleFlow -Kind $_ -SecondTokenRoles @('TGA')
-            Set-EligibleScenario
-
-            Invoke-RoleFlow -Session $flow.Session -WhatIf -DurationMinutes 90
-
-            @($script:Calls | Where-Object { $_.Method -ne 'GET' }).Count | Should -Be 0
-            $flow.Session.RolePlan | Should -Be 'ist berechtigt, aber nicht aktiv, und würde für 90 Minuten aktiviert'
-            @($script:Logged | Where-Object { $_.Message -eq 'Aktivierungsdauer: 90 Minuten (Vorgabe des Operators)' }).Count | Should -Be 1
-        }
-
         It 'does not activate, deactivate or name a duration when the active role has enough time left' {
             $flow = New-RoleFlow -Kind Member -Held @('TGA')
             Set-RoleScenario -Active @(New-ExpiringRole -EndMinutes 60) -GovernanceStatus @(200)
 
-            Invoke-RoleFlow -Session $flow.Session -DurationMinutes 90
+            Invoke-RoleFlow -Session $flow.Session
 
             @(Get-PostedBody).Count | Should -Be 0
-            @($script:Logged | Where-Object { $_.Message -like 'Aktivierungsdauer:*' }).Count | Should -Be 0
-        }
-
-        It 'refuses an operator value that is not longer than the 15 minutes every tenant needs before anything is activated: <Minutes>' -ForEach @(
-            @{ Minutes = 10 }
-            @{ Minutes = 15 }
-        ) {
-            $flow = New-RoleFlow -Kind Member -SecondTokenRoles @('TGA')
-            Set-EligibleScenario
-
-            { Invoke-RoleFlow -Session $flow.Session -DurationMinutes $Minutes } |
-                Should -Throw -ExpectedMessage "*vorgegebene Aktivierungsdauer von $Minutes Minuten*genügt nicht*länger als 15 Minuten*weder aktiviert noch deaktiviert*erhöhen oder weglassen*"
-
-            @(Get-PostedBody).Count | Should -Be 0
-            $flow.Session.RoleActivated | Should -BeFalse
-        }
-
-        It 'sends the justification and the ticket values with the activation, with and without a duration' -ForEach @('with', 'without') {
-            $flow = New-RoleFlow -Kind Member -SecondTokenRoles @('TGA')
-            Set-EligibleScenario
-            $duration = if ($_ -eq 'with') { 90 } else { $null }
-
-            Invoke-RoleFlow -Session $flow.Session -DurationMinutes $duration -Parameters @{ Justification = 'CID-2606'; TicketNumber = 'CHG-1'; TicketSystem = 'ITSM' }
-
-            $posted = @(Get-PostedBody)[0]
-            $posted.justification | Should -Be 'CID-2606'
-            $posted.ticketInfo.ticketNumber | Should -Be 'CHG-1'
-            $posted.ticketInfo.ticketSystem | Should -Be 'ITSM'
-            (@($posted.PSObject.Properties.Name) -contains 'scheduleInfo') | Should -Be ($_ -eq 'with')
+            @($script:Logged | Where-Object { $_.Message -like 'Atruvia-Standard für die PIM-Rolle*' }).Count | Should -Be 0
         }
     }
 
@@ -8172,7 +7916,7 @@ Describe 'Initialize-GovernanceRole' {
             $posted[1].justification | Should -Be 'CID-2606'
             $posted[1].ticketInfo.ticketNumber | Should -Be 'CHG-1'
             $posted[1].ticketInfo.ticketSystem | Should -Be 'ITSM'
-            @($posted[1].PSObject.Properties.Name) | Should -Not -Contain 'scheduleInfo'
+            $posted[1].scheduleInfo.expiration.duration | Should -BeExactly 'PT2H'
 
             # Vor der Erneuerung gibt es keinen Governance-Aufruf, und die PIM-Richtlinie liest das Skript nie.
             $lastPost = Get-MatchingCallIndex -UrlPattern 'roleAssignmentScheduleRequests' -Method POST -Last
@@ -8194,13 +7938,13 @@ Describe 'Initialize-GovernanceRole' {
             $session.RoleReady | Should -BeTrue
             $session.RoleSkippedByWhatIf | Should -BeFalse
             $session.ForbiddenRetryRemaining | Should -Be 0
-            ([datetime] $session.RoleEndUtc).ToUniversalTime() | Should -BeGreaterThan ([datetime]::UtcNow.AddMinutes(470))
+            ([datetime] $session.RoleEndUtc).ToUniversalTime() | Should -BeGreaterThan ([datetime]::UtcNow.AddMinutes(110))
             @($script:Calls | Where-Object { $_.TenantId -ne $flow.TenantId }).Count | Should -Be 0
 
-            @($script:Logged | Where-Object { $_.Message -match '^Rolle erneuert: Restlaufzeit vorher [34] Minuten, aktiviert für 480 Minuten$' }).Count | Should -Be 1
-            @($script:Logged | Where-Object { $_.Message -eq 'Aktivierungsdauer: keine Vorgabe; der Tenant legt sie fest (die aktive Zuweisung nennt das Ende)' }).Count | Should -Be 1
+            @($script:Logged | Where-Object { $_.Message -match '^Rolle erneuert: Restlaufzeit vorher [34] Minuten, aktiviert für 120 Minuten$' }).Count | Should -Be 1
+            @($script:Logged | Where-Object { $_.Message -like "Atruvia-Standard für die PIM-Rolle '*': 2 Stunden (120 Minuten)." }).Count | Should -BeGreaterOrEqual 1
             @($script:Logged | Where-Object { $_.Message -match "bereits aktiv, Restlaufzeit [34] Minuten \(gültig bis .*\); erforderlich sind mindestens 15 Minuten, die Rolle wird erneuert \(-RenewExpiringRole\)\.$" }).Count | Should -Be 1
-            @($script:Logged | Where-Object { $_.Message -like "Die Rolle '*' ist in * deaktiviert. Aktiviere sie über PIM ohne eigene Dauer (der Tenant legt sie fest)..." }).Count | Should -Be 1
+            @($script:Logged | Where-Object { $_.Message -like "Die Rolle '*' ist in * deaktiviert. Aktiviere sie über PIM für 2 Stunden..." }).Count | Should -Be 1
             @($script:Logged | Where-Object { $_.Message -like "Die Rolle * wurde erneuert; das gehaltene Token stammt aus der alten Aktivierung. Zweite Anmeldung:*" }).Count | Should -Be 1
             @($script:Logged | Where-Object { $_.Message -like "Rolle 'Tenant Governance Administrator' in *: erneuert; Restlaufzeit * Minuten*Anmeldungen: 2." }).Count | Should -Be 1
             @($script:Logged | Where-Object { $_.Level -eq 'WARN' }).Count | Should -Be 0
@@ -8231,7 +7975,7 @@ Describe 'Initialize-GovernanceRole' {
             $flow.Session.RoleReady | Should -BeFalse
             $flow.Session.SignInCount | Should -Be 1
             @($script:Logged | Where-Object { $_.Message -like '*ohne -RenewExpiringRole wird sie nicht erneuert.' }).Count | Should -Be 1
-            @($script:Logged | Where-Object { $_.Message -like 'Aktivierungsdauer:*' }).Count | Should -Be 0
+            @($script:Logged | Where-Object { $_.Message -like 'Atruvia-Standard für die PIM-Rolle*' }).Count | Should -Be 0
         }
 
         It 'stops under -WhatIf as well without -RenewExpiringRole: the real run would stop' {
@@ -8372,73 +8116,6 @@ Describe 'Initialize-GovernanceRole' {
             @(Get-GovernanceCall).Count | Should -Be 0
         }
 
-        It 'stops with "Rolle deaktiviert, Neuaktivierung fehlgeschlagen" when selfActivate is rejected by the ExpirationRule for the duration the operator gave' {
-            $flow = New-RoleFlow -Kind Member -Held @('TGA') -SecondTokenRoles @('TGA')
-            Set-RoleScenario -Active @(New-ExpiringRole -EndMinutes 4) -TenantDefaultMinutes 120 -MaximumMinutes 120
-
-            $failure = $null
-
-            try {
-                Invoke-RoleFlow -Session $flow.Session -DurationMinutes 600
-            }
-            catch {
-                $failure = $_.Exception.Message
-            }
-
-            $failure | Should -BeLike 'Rolle deaktiviert, Neuaktivierung fehlgeschlagen: Die Rolle ''Tenant Governance Administrator'' in ''member.example.com'' wurde deaktiviert*'
-            $failure | Should -BeLike '*ExpirationRule*Die angeforderte Dauer von 600 Minuten ist nach der PIM-Richtlinie des Tenants nicht zulässig*'
-            $failure.Contains("error.code='RoleAssignmentRequestPolicyValidationFailed', error.message='The following policy rules failed: [""ExpirationRule""]'") | Should -BeTrue
-            $failure | Should -BeLike '*-RoleActivationDurationMinutes verringern oder weglassen*'
-            $failure | Should -BeLike '*Die Rolle ist jetzt nicht mehr aktiv*Der Tenant wird nicht weiterverarbeitet*'
-            $posted = @(Get-PostedBody)
-            $posted.action | Should -Be @('selfDeactivate', 'selfActivate')
-            $posted[1].scheduleInfo.expiration.duration | Should -Be 'PT10H'
-            $script:Deactivated | Should -BeTrue
-            $script:Activated | Should -BeFalse
-            $flow.Session.RoleActivated | Should -BeFalse
-            $flow.Session.RoleReady | Should -BeFalse
-            $flow.Session.SignInCount | Should -Be 1
-            $flow.Engine.Stored.Count | Should -Be 0
-            @(Get-GovernanceCall).Count | Should -Be 0
-        }
-
-        It 'stops with "Rolle deaktiviert, Neuaktivierung fehlgeschlagen" and the request for a duration when the tenant requires one and the operator gave none' {
-            $flow = New-RoleFlow -Kind Member -Held @('TGA') -SecondTokenRoles @('TGA')
-            Set-RoleScenario -Active @(New-ExpiringRole -EndMinutes 4) -DurationRefusal 'The following policy rules failed: ["ExpirationRule"]'
-
-            $failure = $null
-
-            try {
-                Invoke-RoleFlow -Session $flow.Session
-            }
-            catch {
-                $failure = $_.Exception.Message
-            }
-
-            $failure | Should -BeLike 'Rolle deaktiviert, Neuaktivierung fehlgeschlagen: Die Rolle ''Tenant Governance Administrator'' in ''member.example.com'' wurde deaktiviert, die erneute Aktivierung scheiterte aber: Das Tenant verlangt eine Aktivierungsdauer; -RoleActivationDurationMinutes angeben. *'
-            $failure | Should -BeLike '*Die Rolle ist jetzt nicht mehr aktiv*Der Tenant wird nicht weiterverarbeitet*'
-            $posted = @(Get-PostedBody)
-            $posted.action | Should -Be @('selfDeactivate', 'selfActivate')
-            @($posted[1].PSObject.Properties.Name) | Should -Not -Contain 'scheduleInfo'
-            $script:Deactivated | Should -BeTrue
-            $script:Activated | Should -BeFalse
-            $flow.Session.RoleActivated | Should -BeFalse
-            $flow.Session.RoleReady | Should -BeFalse
-            $flow.Engine.Stored.Count | Should -Be 0
-        }
-
-        It 'renews the same tenant when the operator gave a duration: -RenewExpiringRole with -RoleActivationDurationMinutes avoids that failure' {
-            $flow = New-RoleFlow -Kind Member -Held @('TGA') -SecondTokenRoles @('TGA')
-            Set-RoleScenario -Active @(New-ExpiringRole -EndMinutes 4) -DurationRefusal 'ExpirationRule' -TenantDefaultMinutes 480
-
-            Invoke-RoleFlow -Session $flow.Session -DurationMinutes 90
-
-            $posted = @(Get-PostedBody)
-            $posted.action | Should -Be @('selfDeactivate', 'selfActivate')
-            $posted[1].scheduleInfo.expiration.duration | Should -Be 'PT1H30M'
-            $flow.Session.RoleReady | Should -BeTrue
-        }
-
         It 'waits until the active assignment is gone before it activates' {
             $flow = New-RoleFlow -Kind Member -Held @('TGA') -SecondTokenRoles @('TGA')
             Set-RoleScenario -Active @(New-ExpiringRole -EndMinutes 4) -ActiveAfterActivation @(New-RenewedRole) -DeactivationLagReads 2
@@ -8462,40 +8139,6 @@ Describe 'Initialize-GovernanceRole' {
                 Should -Throw -ExpectedMessage '*Zeitüberschreitung nach der PIM-Deaktivierung*Es wurde nicht neu aktiviert*'
 
             @(Get-PostedBody).action | Should -Be @('selfDeactivate')
-            $flow.Session.RoleReady | Should -BeFalse
-        }
-
-        It 'uses the operator value for the renewal and says so' {
-            $flow = New-RoleFlow -Kind Member -Held @('TGA') -SecondTokenRoles @('TGA')
-            Set-RoleScenario -Active @(New-ExpiringRole -EndMinutes 4) -ActiveAfterActivation @(New-RenewedRole -Minutes 90)
-
-            Invoke-RoleFlow -Session $flow.Session -DurationMinutes 90
-
-            @(Get-PostedBody)[1].scheduleInfo.expiration.duration | Should -Be 'PT1H30M'
-            @($script:Logged | Where-Object { $_.Message -eq 'Aktivierungsdauer: 90 Minuten (Vorgabe des Operators)' }).Count | Should -Be 1
-            @($script:Logged | Where-Object { $_.Message -match '^Rolle erneuert: Restlaufzeit vorher [34] Minuten, aktiviert für 90 Minuten$' }).Count | Should -Be 1
-        }
-
-        It 'sends the operator value for the renewal as it is: the tenant, not the script, decides whether it is too long' {
-            $flow = New-RoleFlow -Kind Member -Held @('TGA') -SecondTokenRoles @('TGA')
-            Set-RoleScenario -Active @(New-ExpiringRole -EndMinutes 4) -TenantDefaultMinutes 120 -MaximumMinutes 120
-
-            Invoke-RoleFlow -Session $flow.Session -DurationMinutes 120
-
-            @(Get-PostedBody)[1].scheduleInfo.expiration.duration | Should -Be 'PT2H'
-            @($script:Logged | Where-Object { $_.Level -eq 'WARN' }).Count | Should -Be 0
-            @($script:Logged | Where-Object { $_.Message -match '^Rolle erneuert: Restlaufzeit vorher [34] Minuten, aktiviert für 120 Minuten$' }).Count | Should -Be 1
-        }
-
-        It 'refuses an operator value of 15 minutes or less before it deactivates anything' {
-            $flow = New-RoleFlow -Kind Member -Held @('TGA') -SecondTokenRoles @('TGA')
-            Set-RoleScenario -Active @(New-ExpiringRole -EndMinutes 4) -ActiveAfterActivation @(New-RenewedRole)
-
-            { Invoke-RoleFlow -Session $flow.Session -DurationMinutes 15 } |
-                Should -Throw -ExpectedMessage '*vorgegebene Aktivierungsdauer von 15 Minuten*genügt nicht*weder aktiviert noch deaktiviert*'
-
-            @(Get-PostedBody).Count | Should -Be 0
-            $script:Deactivated | Should -BeFalse
             $flow.Session.RoleReady | Should -BeFalse
         }
 
@@ -8533,16 +8176,15 @@ Describe 'Initialize-GovernanceRole' {
             $flow.Engine.Stored.Count | Should -Be 0
         }
 
-        It 'stops when the second sign-in after the renewal is with another account, and stores nothing' {
+        It 'accepts another account label after renewal when the stable oid is unchanged' {
             $flow = New-RoleFlow -Kind Member -Held @('TGA') -SecondTokenRoles @('TGA') -SecondTokenAccount 'other@member.example.com'
             Set-RoleScenario -Active @(New-ExpiringRole -EndMinutes 4) -ActiveAfterActivation @(New-RenewedRole)
 
-            { Invoke-RoleFlow -Session $flow.Session } |
-                Should -Throw -ExpectedMessage "*als 'other@member.example.com'*dasselbe Konto 'admin@member.example.com'*"
+            Invoke-RoleFlow -Session $flow.Session
 
-            $flow.Engine.Stored.Count | Should -Be 0
+            $flow.Engine.Stored.Count | Should -Be 1
             $flow.Session.RoleActivated | Should -BeTrue
-            $flow.Session.RoleReady | Should -BeFalse
+            $flow.Session.RoleReady | Should -BeTrue
         }
 
         It 'renews the Global Administrator fallback role and warns once' {
@@ -8559,10 +8201,10 @@ Describe 'Initialize-GovernanceRole' {
             $posted = @(Get-PostedBody)
             $posted.action | Should -Be @('selfDeactivate', 'selfActivate')
             $posted.roleDefinitionId | Should -Be @($script:GaId, $script:GaId)
-            @($posted[1].PSObject.Properties.Name) | Should -Not -Contain 'scheduleInfo'
+            $posted[1].scheduleInfo.expiration.duration | Should -BeExactly 'PT2H'
             @($script:Logged | Where-Object { $_.Level -eq 'WARN' }).Count | Should -Be 1
             @($script:Logged | Where-Object { $_.Level -eq 'WARN' }).Message | Should -BeLike "*Rückfall auf 'Global Administrator'*ist bereits aktiv, Restlaufzeit * Minuten, und wird erneuert; die Rolle ist weitreichender*"
-            @($script:Logged | Where-Object { $_.Message -match '^Rolle erneuert: Restlaufzeit vorher [34] Minuten, aktiviert für 480 Minuten$' }).Count | Should -Be 1
+            @($script:Logged | Where-Object { $_.Message -match '^Rolle erneuert: Restlaufzeit vorher [34] Minuten, aktiviert für 120 Minuten$' }).Count | Should -Be 1
             @($script:Logged | Where-Object { $_.Message -like "Rolle 'Global Administrator' in *: erneuert; Restlaufzeit*" }).Count | Should -Be 1
         }
 
@@ -8594,19 +8236,9 @@ Describe 'Initialize-GovernanceRole' {
             $flow.Session.SignInCount | Should -Be 1
             $flow.Engine.Msal.Calls.Count | Should -Be 0
             $flow.Session.RoleName | Should -Be $script:TgaName
-            $flow.Session.RolePlan | Should -Match '^ist aktiv, hat aber nur noch [34] Minuten Restlaufzeit, und würde deaktiviert und ohne eigene Dauer \(der Tenant legt sie fest\) neu aktiviert$'
-            @($script:Logged | Where-Object { $_.Message -match "^WhatIf: Die Rolle 'Tenant Governance Administrator' in \S+ ist aktiv, hat aber nur noch [34] Minuten Restlaufzeit, und würde deaktiviert und ohne eigene Dauer \(der Tenant legt sie fest\) neu aktiviert\.$" }).Count | Should -Be 1
+            $flow.Session.RolePlan | Should -Match '^ist aktiv, hat aber nur noch [34] Minuten Restlaufzeit, und würde deaktiviert und für 2 Stunden neu aktiviert$'
+            @($script:Logged | Where-Object { $_.Message -match "^WhatIf: Die Rolle 'Tenant Governance Administrator' in \S+ ist aktiv, hat aber nur noch [34] Minuten Restlaufzeit, und würde deaktiviert und für 2 Stunden neu aktiviert\.$" }).Count | Should -Be 1
             @($script:Logged | Where-Object { $_.Message -like 'Rolle erneuert*' }).Count | Should -Be 0
-        }
-
-        It '<_>: under -WhatIf names the duration the operator gave for the re-activation' -ForEach @('Master', 'Member') {
-            $flow = New-RoleFlow -Kind $_ -Held @('TGA') -SecondTokenRoles @('TGA')
-            Set-RoleScenario -Active @(New-ExpiringRole -EndMinutes 4) -TenantDefaultMinutes 480
-
-            Invoke-RoleFlow -Session $flow.Session -WhatIf -DurationMinutes 90
-
-            @($script:Calls | Where-Object { $_.Method -ne 'GET' }).Count | Should -Be 0
-            $flow.Session.RolePlan | Should -Match '^ist aktiv, hat aber nur noch [34] Minuten Restlaufzeit, und würde deaktiviert und für 90 Minuten neu aktiviert$'
         }
     }
 
@@ -9282,6 +8914,8 @@ Describe 'Initialize-GovernanceRole' {
                 $session.TerminationRoleEndUtc | Should -Not -BeNullOrEmpty
                 $session.Claims.Wids | Should -Contain $script:TgaId
                 $session.Claims.Wids | Should -Contain $script:RaId
+                @(@(Get-PostedBody).scheduleInfo.expiration.duration | Where-Object { $_ }) |
+                    Should -Be @('PT2H', 'PT2H')
                 Get-RoleUsedText -Session $session | Should -Be "$script:TgaName; Beenden: $script:RaName"
                 @($script:Logged | Where-Object { $_.Message -like "Das gehaltene Token für 'member.example.com' enthält die Rolle '$script:RaName' nicht (Claim wids). Zweite Anmeldung:*" }).Count | Should -Be 1
                 @($script:Logged | Where-Object { $_.Message -eq "Das neue Token für 'member.example.com' enthält auch die Rolle zum Beenden '$script:RaName' (Claim wids)." }).Count | Should -Be 1
@@ -9488,6 +9122,9 @@ Describe 'Initialize-GovernanceRole' {
                 $posted = @(Get-PostedBody)
                 $posted.action | Should -Be @('selfDeactivate', 'selfActivate')
                 $posted.roleDefinitionId | Should -Be @($script:RaId, $script:RaId)
+                @($posted | Where-Object { $_.action -eq 'selfActivate' } | ForEach-Object {
+                    $_.scheduleInfo.expiration.duration
+                }) | Should -Be @('PT2H')
                 $flow.Engine.Msal.Calls.Count | Should -Be 1
                 $flow.Session.TerminationRoleActivated | Should -BeTrue
                 $flow.Session.TerminationRoleReady | Should -BeTrue
@@ -14462,17 +14099,29 @@ Describe 'Invoke-HandshakeBatch' {
             $results[0].RoleUsed | Should -Be ''
         }
 
-        It 'fails a Member whose second sign-in is with another account, keeps the activation in the result and stores no token' {
-            $first = Add-TestTenant -World $script:World -Kind Member -Fqdn 'member1.example.com' -Id (New-TestMemberId 1) -Eligible @('TGA') -Option @{ SecondSignIn = 'OtherAccount' }
+        It 'fails a Member whose second sign-in has another oid, keeps the activation in the result and stores no token' {
+            $first = Add-TestTenant -World $script:World -Kind Member -Fqdn 'member1.example.com' -Id (New-TestMemberId 1) -Eligible @('TGA') -Option @{ SecondSignIn = 'OtherObjectId' }
             Add-TestTenant -World $script:World -Kind Member -Fqdn 'member2.example.com' -Id (New-TestMemberId 2) -Active @('TGA') | Out-Null
 
             $results = Invoke-TestBatch -Member @('member1.example.com', 'member2.example.com')
 
             $results.Status | Should -Be @('Failed', 'Invited')
-            $results[0].Message | Should -Match "als 'other@member1\.example\.com'.*dasselbe Konto 'admin@member1\.example\.com'"
+            $results[0].Message | Should -Match 'andere Benutzerobjekt-ID'
             $results[0].RoleActivated | Should -BeTrue
             $results[0].RoleUsed | Should -Be $script:TgaName
             @($script:World.Engine.Stored | Where-Object { $_.TenantId -eq $first.Id }).Count | Should -Be 0
+        }
+
+        It 'continues a Member whose second sign-in has another account label but the same stable oid' {
+            $first = Add-TestTenant -World $script:World -Kind Member -Fqdn 'member1.example.com' -Id (New-TestMemberId 1) -Eligible @('TGA') -Option @{ SecondSignIn = 'OtherAccount' }
+            Add-TestTenant -World $script:World -Kind Member -Fqdn 'member2.example.com' -Id (New-TestMemberId 2) -Active @('TGA') | Out-Null
+
+            $results = Invoke-TestBatch -Member @('member1.example.com', 'member2.example.com')
+
+            $results.Status | Should -Be @('Invited', 'Invited')
+            $results[0].RoleActivated | Should -BeTrue
+            $results[0].RoleUsed | Should -Be $script:TgaName
+            @($script:World.Engine.Stored | Where-Object { $_.TenantId -eq $first.Id }).Count | Should -Be 1
         }
 
         It 'fails a Member whose role is still missing after the second sign-in' {
@@ -14640,14 +14289,24 @@ Describe 'Invoke-HandshakeBatch' {
             $script:World.Connects | Should -Be @($script:MasterId)
         }
 
-        It 'stops when the Master second sign-in is with another account' {
+        It 'stops when the Master second sign-in has another oid' {
             Set-TestRoles -Tenant $script:Master -Eligible @('TGA')
-            $script:Master.SecondSignIn = 'OtherAccount'
+            $script:Master.SecondSignIn = 'OtherObjectId'
 
-            { Invoke-TestBatch -Member @('member1.example.com') } | Should -Throw -ExpectedMessage '*dasselbe Konto*'
+            { Invoke-TestBatch -Member @('member1.example.com') } | Should -Throw -ExpectedMessage '*andere Benutzerobjekt-ID*'
 
             $script:World.Connects | Should -Be @($script:MasterId)
             $script:World.Engine.Stored.Count | Should -Be 0
+        }
+
+        It 'accepts a Master second sign-in with another account label and the same stable oid' {
+            Set-TestRoles -Tenant $script:Master -Eligible @('TGA')
+            $script:Master.SecondSignIn = 'OtherAccount'
+
+            Invoke-TestBatch -Member @('member1.example.com')
+
+            $script:World.Connects | Should -Be @($script:MasterId, (New-TestMemberId 1))
+            $script:World.Engine.Stored.Count | Should -Be 1
         }
 
         It 'stops when the Master token has too little lifetime left' {
@@ -14721,7 +14380,7 @@ Describe 'Invoke-HandshakeBatch' {
             $results[0].RoleUsed | Should -Be $script:TgaName
             $results[0].RoleActivated | Should -BeFalse
             $results[0].InvitationId | Should -Be ''
-            $results[0].Message | Should -Match "WhatIf \(Modus onboarding\).*'Tenant Governance Administrator'.*würde ohne eigene Dauer \(der Tenant legt sie fest\) aktiviert"
+            $results[0].Message | Should -Match "WhatIf \(Modus onboarding\).*'Tenant Governance Administrator'.*würde für 2 Stunden aktiviert"
             @(Get-WorldCall -World $script:World | Where-Object { $_.Method -ne 'GET' }).Count | Should -Be 0
             $script:World.Connects | Should -Be @($script:MasterId, $member.Id)
             $script:World.Engine.Stored.Count | Should -Be 0
@@ -14801,7 +14460,7 @@ Describe 'Invoke-HandshakeBatch' {
             $results = Invoke-TestBatch -Member @('member1.example.com', 'unknown.example.com') -PlanOnly
 
             $results.Status | Should -Be @('Planned', 'Failed')
-            $results[0].Message | Should -Match "WhatIf.*Rolle 'Tenant Governance Administrator' im Master.*würde ohne eigene Dauer \(der Tenant legt sie fest\) aktiviert.*nicht angemeldet"
+            $results[0].Message | Should -Match "WhatIf.*Rolle 'Tenant Governance Administrator' im Master.*würde für 2 Stunden aktiviert.*nicht angemeldet"
             $results[1].Message | Should -Match 'konnte nicht ermittelt werden'
             $script:World.Connects | Should -Be @($script:MasterId)
             @(Get-WorldCall -World $script:World | Where-Object { $_.Method -ne 'GET' }).Count | Should -Be 0
@@ -15480,6 +15139,8 @@ Describe 'Invoke-HandshakeBatch' {
         }
     }
 
+    # Kontexttitel aus dem früheren Stand (Rückverfolgbarkeit); jede Aktivierung und Erneuerung fordert inzwischen genau
+    # 120 Minuten (PT2H) an. Ein Master, dessen Richtlinie höchstens 90 Minuten erlaubt, lässt die Neuaktivierung scheitern.
     Context 'role renewal (only with -RenewExpiringRole) and the activation duration (none of its own unless the operator gave one)' {
         BeforeEach {
             $script:BatchAutoRenew = $true
@@ -15499,7 +15160,7 @@ Describe 'Invoke-HandshakeBatch' {
             $posts = @(Get-WorldCall -World $script:World -Method POST -Path '*/roleAssignmentScheduleRequests')
             $posts.TenantId | Should -Be @($first.Id, $first.Id)
             @($posts.Body | ConvertFrom-Json).action | Should -Be @('selfDeactivate', 'selfActivate')
-            @((@($posts.Body | ConvertFrom-Json))[1].PSObject.Properties.Name) | Should -Not -Contain 'scheduleInfo'
+            (@($posts.Body | ConvertFrom-Json))[1].scheduleInfo.expiration.duration | Should -BeExactly 'PT2H'
 
             # Vor der Erneuerung kein Governance-Aufruf im Member, danach die zweite Anmeldung und der Lesezugriff.
             $memberPosts = @(Find-WorldEvent -World $script:World -Like 'POST Member */roleAssignmentScheduleRequests')
@@ -15512,7 +15173,7 @@ Describe 'Invoke-HandshakeBatch' {
             $script:World.Engine.Stored.TenantId | Should -Be @($first.Id)
             @($first.Active | Where-Object { $_.roleDefinitionId -eq $script:TgaId }).Count | Should -Be 1
 
-            @($script:Logged | Where-Object { $_.Message -match '^Rolle erneuert: Restlaufzeit vorher [34] Minuten, aktiviert für 480 Minuten$' }).Count | Should -Be 1
+            @($script:Logged | Where-Object { $_.Message -match '^Rolle erneuert: Restlaufzeit vorher [34] Minuten, aktiviert für 120 Minuten$' }).Count | Should -Be 1
             @($script:Logged | Where-Object { $_.Level -in @('WARN', 'ERROR') }).Count | Should -Be 0
         }
 
@@ -15530,7 +15191,7 @@ Describe 'Invoke-HandshakeBatch' {
             @(Find-WorldEvent -World $script:World -Like 'SIGNIN2 Master').Count | Should -Be 1
             @(Get-WorldCall -World $script:World -Kind Master -Method POST -Path '*/roleAssignmentScheduleRequests' | ForEach-Object { ($_.Body | ConvertFrom-Json).action }) |
                 Should -Be @('selfDeactivate', 'selfActivate')
-            ([datetime] $script:Master.Active[0].endDateTime).ToUniversalTime() | Should -BeGreaterThan ([datetime]::UtcNow.AddMinutes(470))
+            ([datetime] $script:Master.Active[0].endDateTime).ToUniversalTime() | Should -BeGreaterThan ([datetime]::UtcNow.AddMinutes(110))
         }
 
         It 'renews the Global Administrator fallback role of a Member and warns once' {
@@ -15575,37 +15236,6 @@ Describe 'Invoke-HandshakeBatch' {
             $script:World.Connects | Should -Be @($script:MasterId)
         }
 
-        It 'fails a Member whose re-activation is refused for lack of a duration after the deactivation, says so, and goes on with the next Member' {
-            $first = Add-TestTenant -World $script:World -Kind Member -Fqdn 'member1.example.com' -Id (New-TestMemberId 1) -Option @{ DurationRefusal = 'The following policy rules failed: ["ExpirationRule"]' }
-            Set-ExpiringRole -Tenant $first -EndMinutes 4
-            $second = Add-TestTenant -World $script:World -Kind Member -Fqdn 'member2.example.com' -Id (New-TestMemberId 2) -Active @('TGA')
-
-            $results = Invoke-TestBatch -Member @('member1.example.com', 'member2.example.com')
-
-            $results.Status | Should -Be @('Failed', 'Invited')
-            $results[0].Message | Should -Match "^Rolle deaktiviert, Neuaktivierung fehlgeschlagen: Die Rolle 'Tenant Governance Administrator' in 'member1\.example\.com' wurde deaktiviert, die erneute Aktivierung scheiterte aber: Das Tenant verlangt eine Aktivierungsdauer; -RoleActivationDurationMinutes angeben\."
-            $results[0].RoleActivated | Should -BeFalse
-            @($first.Active | Where-Object { $_.roleDefinitionId -eq $script:TgaId }).Count | Should -Be 0
-            $script:World.Connects | Should -Be @($script:MasterId, $first.Id, $second.Id)
-            @(Find-WorldEvent -World $script:World -Like 'SIGNIN2 Member').Count | Should -Be 0
-            Should -Invoke Remove-AzureApiEngine -Times 1 -Exactly
-        }
-
-        It 'fails a Member whose re-activation is refused by the ExpirationRule for the duration the operator gave, reports the tenant message, and goes on' {
-            $first = Add-TestTenant -World $script:World -Kind Member -Fqdn 'member1.example.com' -Id (New-TestMemberId 1) -Option @{ MaximumActivationMinutes = 120 }
-            Set-ExpiringRole -Tenant $first -EndMinutes 4
-            $second = Add-TestTenant -World $script:World -Kind Member -Fqdn 'member2.example.com' -Id (New-TestMemberId 2) -Active @('TGA')
-
-            $results = Invoke-TestBatch -Member @('member1.example.com', 'member2.example.com') -Option @{ RoleActivationDurationMinutes = 600 }
-
-            $results.Status | Should -Be @('Failed', 'Invited')
-            $results[0].Message | Should -Match "^Rolle deaktiviert, Neuaktivierung fehlgeschlagen: Die Rolle 'Tenant Governance Administrator' in 'member1\.example\.com' wurde deaktiviert"
-            $results[0].Message | Should -Match 'ExpirationRule\): Die angeforderte Dauer von 600 Minuten ist nach der PIM-Richtlinie des Tenants nicht zulässig'
-            $results[0].Message | Should -Match 'Meldung des Tenants: error\.code=''RoleAssignmentRequestPolicyValidationFailed'', error\.message=''The following policy rules failed: \["ExpirationRule"\]'''
-            @(Get-WorldCall -World $script:World -Method POST -Kind Member -Path '*/roleAssignmentScheduleRequests').Count | Should -Be 2
-            $script:World.Connects | Should -Be @($script:MasterId, $first.Id, $second.Id)
-        }
-
         It 'fails a Member whose selfDeactivate fails, leaves the role active and goes on with the next Member' {
             $first = Add-TestTenant -World $script:World -Kind Member -Fqdn 'member1.example.com' -Id (New-TestMemberId 1)
             Set-ExpiringRole -Tenant $first -EndMinutes 4
@@ -15623,11 +15253,11 @@ Describe 'Invoke-HandshakeBatch' {
 
         It 'aborts the run before the first Member when the Master re-activation fails after the deactivation' {
             Set-ExpiringRole -Tenant $script:Master -EndMinutes 4
-            $script:Master.DurationRefusal = 'ExpirationRule'
+            $script:Master.MaximumActivationMinutes = 90
             Add-TestTenant -World $script:World -Kind Member -Fqdn 'member1.example.com' -Id (New-TestMemberId 1) -Active @('TGA') | Out-Null
 
             { Invoke-TestBatch -Member @('member1.example.com') } |
-                Should -Throw -ExpectedMessage "*vor dem ersten Member abgebrochen*Master 'master.example.com'*Rolle deaktiviert, Neuaktivierung fehlgeschlagen*Das Tenant verlangt eine Aktivierungsdauer*"
+                Should -Throw -ExpectedMessage "*vor dem ersten Member abgebrochen*Master 'master.example.com'*Rolle deaktiviert, Neuaktivierung fehlgeschlagen*Atruvia-Standarddauer von 120 Minuten*"
 
             $script:World.Connects | Should -Be @($script:MasterId)
             Should -Invoke Remove-AzureApiEngine -Times 1 -Exactly
@@ -15666,22 +15296,11 @@ Describe 'Invoke-HandshakeBatch' {
             $results[0].Status | Should -Be 'Planned'
             $results[0].RoleUsed | Should -Be $script:TgaName
             $results[0].RoleActivated | Should -BeFalse
-            $results[0].Message | Should -Match "^WhatIf \(Modus onboarding\): Die Rolle 'Tenant Governance Administrator' ist aktiv, hat aber nur noch [34] Minuten Restlaufzeit, und würde deaktiviert und ohne eigene Dauer \(der Tenant legt sie fest\) neu aktiviert\. Danach würde die Einladung geprüft"
+            $results[0].Message | Should -Match "^WhatIf \(Modus onboarding\): Die Rolle 'Tenant Governance Administrator' ist aktiv, hat aber nur noch [34] Minuten Restlaufzeit, und würde deaktiviert und für 2 Stunden neu aktiviert\. Danach würde die Einladung geprüft"
             @(Get-WorldCall -World $script:World | Where-Object { $_.Method -ne 'GET' }).Count | Should -Be 0
             @(Find-WorldEvent -World $script:World -Like 'GET Member */tenantGovernance/*').Count | Should -Be 0
             @($member.Active).Count | Should -Be 1
-            @($script:Logged | Where-Object { $_.Message -match "^WhatIf: Die Rolle 'Tenant Governance Administrator' in member1\.example\.com ist aktiv, hat aber nur noch [34] Minuten Restlaufzeit, und würde deaktiviert und ohne eigene Dauer \(der Tenant legt sie fest\) neu aktiviert\.$" }).Count | Should -Be 1
-        }
-
-        It 'plans a renewal with the duration the operator gave under -WhatIf' {
-            $member = Add-TestTenant -World $script:World -Kind Member -Fqdn 'member1.example.com' -Id (New-TestMemberId 1)
-            Set-ExpiringRole -Tenant $member -EndMinutes 4
-
-            $results = Invoke-TestBatch -Member @('member1.example.com') -PlanOnly -Option @{ RoleActivationDurationMinutes = 90 }
-
-            $results[0].Status | Should -Be 'Planned'
-            $results[0].Message | Should -Match 'und würde deaktiviert und für 90 Minuten neu aktiviert\.'
-            @(Get-WorldCall -World $script:World | Where-Object { $_.Method -ne 'GET' }).Count | Should -Be 0
+            @($script:Logged | Where-Object { $_.Message -match "^WhatIf: Die Rolle 'Tenant Governance Administrator' in member1\.example\.com ist aktiv, hat aber nur noch [34] Minuten Restlaufzeit, und würde deaktiviert und für 2 Stunden neu aktiviert\.$" }).Count | Should -Be 1
         }
 
         It 'stops under -WhatIf as well without -RenewExpiringRole: the Member is Failed with the hint, because the real run would stop' {
@@ -15702,90 +15321,9 @@ Describe 'Invoke-HandshakeBatch' {
             $results = Invoke-TestBatch -Member @('member1.example.com') -PlanOnly
 
             $results[0].Status | Should -Be 'Planned'
-            $results[0].Message | Should -Match "^WhatIf: Die Rolle 'Tenant Governance Administrator' im Master ist aktiv, hat aber nur noch [34] Minuten Restlaufzeit, und würde deaktiviert und ohne eigene Dauer \(der Tenant legt sie fest\) neu aktiviert\. Erst danach .*nicht angemeldet"
+            $results[0].Message | Should -Match "^WhatIf: Die Rolle 'Tenant Governance Administrator' im Master ist aktiv, hat aber nur noch [34] Minuten Restlaufzeit, und würde deaktiviert und für 2 Stunden neu aktiviert\. Erst danach .*nicht angemeldet"
             $script:World.Connects | Should -Be @($script:MasterId)
             @(Get-WorldCall -World $script:World | Where-Object { $_.Method -ne 'GET' }).Count | Should -Be 0
-        }
-
-        It 'activates every tenant role without a duration of its own when the operator gave none: each tenant decides' {
-            $script:Master.ActivationDefaultMinutes = 1440
-            Set-TestRoles -Tenant $script:Master -Eligible @('TGA')
-            $member = Add-TestTenant -World $script:World -Kind Member -Fqdn 'member1.example.com' -Id (New-TestMemberId 1) -Eligible @('TGA')
-            $member.ActivationDefaultMinutes = 30
-
-            $results = Invoke-TestBatch -Member @('member1.example.com')
-
-            $results[0].Status | Should -Be 'Invited'
-            $posts = @(Get-WorldCall -World $script:World -Method POST -Path '*/roleAssignmentScheduleRequests')
-            $posts.Kind | Should -Be @('Master', 'Member')
-
-            foreach ($post in $posts) {
-                @(($post.Body | ConvertFrom-Json).PSObject.Properties.Name) | Should -Not -Contain 'scheduleInfo'
-            }
-
-            @($script:Logged | Where-Object { $_.Message -like 'Aktivierungsdauer:*' }).Message |
-                Should -Be @(
-                    'Aktivierungsdauer: keine Vorgabe; der Tenant legt sie fest (die aktive Zuweisung nennt das Ende)'
-                    'Aktivierungsdauer: keine Vorgabe; der Tenant legt sie fest (die aktive Zuweisung nennt das Ende)'
-                )
-            @($script:Logged | Where-Object { $_.Message -like '*vom Tenant festgelegte Dauer: 1440 Minuten)*' }).Count | Should -Be 1
-            @($script:Logged | Where-Object { $_.Message -like '*vom Tenant festgelegte Dauer: 30 Minuten)*' }).Count | Should -Be 1
-            @($script:Master.Active | Where-Object { $_.roleDefinitionId -eq $script:TgaId }).Count | Should -Be 1
-        }
-
-        It 'sends an operator value to every tenant as it is: a tenant that refuses it fails alone, nothing is capped or retried' {
-            $script:Master.MaximumActivationMinutes = 480
-            Set-TestRoles -Tenant $script:Master -Eligible @('TGA')
-            $first = Add-TestTenant -World $script:World -Kind Member -Fqdn 'member1.example.com' -Id (New-TestMemberId 1) -Eligible @('TGA') -Option @{ MaximumActivationMinutes = 120 }
-            $second = Add-TestTenant -World $script:World -Kind Member -Fqdn 'member2.example.com' -Id (New-TestMemberId 2) -Eligible @('TGA')
-
-            $results = Invoke-TestBatch -Member @('member1.example.com', 'member2.example.com') -Option @{ RoleActivationDurationMinutes = 300 }
-
-            $results.Status | Should -Be @('Failed', 'Invited')
-            $results[0].Message | Should -Match 'ExpirationRule\): Die angeforderte Dauer von 300 Minuten ist nach der PIM-Richtlinie des Tenants nicht zulässig'
-            $results[0].Message | Should -Match 'Meldung des Tenants: error\.code='
-            $results[0].RoleActivated | Should -BeFalse
-            $results[1].RoleActivated | Should -BeTrue
-            $posts = @(Get-WorldCall -World $script:World -Method POST -Path '*/roleAssignmentScheduleRequests')
-            $posts.Kind | Should -Be @('Master', 'Member', 'Member')
-            @($posts.Body | ConvertFrom-Json).scheduleInfo.expiration.duration | Should -Be @('PT5H', 'PT5H', 'PT5H')
-            @($script:Logged | Where-Object { $_.Level -eq 'WARN' -and $_.Message -like '*Maximum*' }).Count | Should -Be 0
-            $script:World.Connects | Should -Be @($script:MasterId, $first.Id, $second.Id)
-        }
-
-        It 'fails a Member whose tenant requires a duration when the operator gave none, activates nothing and goes on' {
-            $first = Add-TestTenant -World $script:World -Kind Member -Fqdn 'member1.example.com' -Id (New-TestMemberId 1) -Eligible @('TGA') -Option @{ DurationRefusal = 'The following policy rules failed: ["ExpirationRule"]' }
-            Add-TestTenant -World $script:World -Kind Member -Fqdn 'member2.example.com' -Id (New-TestMemberId 2) -Active @('TGA') | Out-Null
-
-            $results = Invoke-TestBatch -Member @('member1.example.com', 'member2.example.com')
-
-            $results.Status | Should -Be @('Failed', 'Invited')
-            $results[0].Message | Should -Match '^Das Tenant verlangt eine Aktivierungsdauer; -RoleActivationDurationMinutes angeben\. Die PIM-Aktivierung der Rolle ''Tenant Governance Administrator'' wurde ohne eigene Dauer angefordert'
-            $results[0].RoleActivated | Should -BeFalse
-            @(Get-WorldCall -World $script:World -Method POST -Kind Member -Path '*/roleAssignmentScheduleRequests').Count | Should -Be 1
-            @($first.Active).Count | Should -Be 0
-        }
-
-        It 'activates a tenant that requires a duration when the operator gave one' {
-            Add-TestTenant -World $script:World -Kind Member -Fqdn 'member1.example.com' -Id (New-TestMemberId 1) -Eligible @('TGA') -Option @{ DurationRefusal = 'ExpirationRule' } | Out-Null
-
-            $results = Invoke-TestBatch -Member @('member1.example.com') -Option @{ RoleActivationDurationMinutes = 90 }
-
-            $results[0].Status | Should -Be 'Invited'
-            @((Get-WorldCall -World $script:World -Method POST -Kind Member -Path '*/roleAssignmentScheduleRequests')[0].Body | ConvertFrom-Json).scheduleInfo.expiration.duration |
-                Should -Be 'PT1H30M'
-        }
-
-        It 'aborts the run before the first Member when the Master requires a duration and the operator gave none' {
-            $script:Master.DurationRefusal = 'ExpirationRule'
-            Set-TestRoles -Tenant $script:Master -Eligible @('TGA')
-            Add-TestTenant -World $script:World -Kind Member -Fqdn 'member1.example.com' -Id (New-TestMemberId 1) -Active @('TGA') | Out-Null
-
-            { Invoke-TestBatch -Member @('member1.example.com') } |
-                Should -Throw -ExpectedMessage "*vor dem ersten Member abgebrochen*Master 'master.example.com'*Das Tenant verlangt eine Aktivierungsdauer; -RoleActivationDurationMinutes angeben.*"
-
-            $script:World.Connects | Should -Be @($script:MasterId)
-            @(Get-WorldCall -World $script:World -Method POST -Kind Master -Path '*/roleAssignmentScheduleRequests').Count | Should -Be 1
         }
 
         It 'keeps the 15-minute rule for what the tenant grants: a Member with a 10-minute activation is Failed and the next Member goes on' {
@@ -17223,7 +16761,7 @@ Describe 'Invoke-HandshakeBatch' {
 
         It 'fails the Member when the expiring termination role was deactivated and its re-activation failed, and terminates nothing' {
             $script:BatchAutoRenew = $true
-            $memberOption = @{ Scopes = $script:ScopesWithTermination; DurationRefusal = 'The following policy rules failed: ["ExpirationRule"]' }
+            $memberOption = @{ Scopes = $script:ScopesWithTermination; MaximumActivationMinutes = 90 }
             $member = Add-TestTenant -World $script:World -Kind Member -Fqdn 'member1.example.com' -Id (New-TestMemberId 1) -Active @('TGA') -Option $memberOption
             $ra = Get-TestRole -Key 'RA'
             $member.Active.Add((New-TestInstance -RoleName $ra.Name -RoleId $ra.Id -Start ([datetime]::UtcNow.AddMinutes(-60)) -End ([datetime]::UtcNow.AddMinutes(4)) -AssignmentType 'Activated'))
@@ -17350,7 +16888,7 @@ Describe 'Invoke-HandshakeBatch' {
             Set-TestRoles -Tenant $script:Master -Active @('TGA')
             Add-TestTenant -World $script:World -Kind Member -Fqdn 'member1.example.com' -Id (New-TestMemberId 1) -Eligible @('TGA') | Out-Null
             $options = @{
-                RoleActivationDurationMinutes = 90
+                RoleActivationDurationMinutes = 120
                 RoleActivationJustification   = 'CID-2606'
                 RoleActivationTicketNumber    = 'CHG-1'
                 RoleActivationTicketSystem    = 'ITSM'
@@ -17363,7 +16901,7 @@ Describe 'Invoke-HandshakeBatch' {
             $results[0].Status | Should -Be 'Invited'
             $posted = (Get-WorldCall -World $script:World -Method POST -Path '*/roleAssignmentScheduleRequests')[0].Body | ConvertFrom-Json
             $posted.justification | Should -Be 'CID-2606'
-            $posted.scheduleInfo.expiration.duration | Should -Be 'PT1H30M'
+            $posted.scheduleInfo.expiration.duration | Should -Be 'PT2H'
             $posted.ticketInfo.ticketNumber | Should -Be 'CHG-1'
             $posted.ticketInfo.ticketSystem | Should -Be 'ITSM'
             Should -Invoke Confirm-GovernanceInvitation -Times 1 -Exactly -ParameterFilter { $TimeoutSeconds -eq 180 }
@@ -17633,53 +17171,49 @@ Describe 'Invoke-HandshakeBatch' {
             Should -Invoke Remove-AzureApiEngine -Times 1 -Exactly
         }
 
-        It 'activates without a duration of its own when the script is called without -RoleActivationDurationMinutes' {
+        It 'activates for the fixed two-hour duration without a public duration parameter' {
             Add-TestTenant -World $script:World -Kind Member -Fqdn 'member1.example.com' -Id (New-TestMemberId 1) -Eligible @('TGA') | Out-Null
 
             $null = & $script:HandshakePath -GoverningTenantFqdn 'master.example.com' -GovernedTenantFqdn 'member1.example.com' -EngineModulePath $script:RunFolder -LogPath $script:LogFile *>&1
 
             $posts = @(Get-WorldCall -World $script:World -Method POST -Path '*/roleAssignmentScheduleRequests')
             $posts.Count | Should -Be 1
-            @(($posts[0].Body | ConvertFrom-Json).PSObject.Properties.Name) | Should -Be @('action', 'principalId', 'roleDefinitionId', 'directoryScopeId', 'justification')
+            ($posts[0].Body | ConvertFrom-Json).scheduleInfo.expiration.duration | Should -Be 'PT2H'
             $log = Get-Content -LiteralPath $script:LogFile -Raw
-            $log | Should -Match 'Aktivierungsdauer: keine Vorgabe; der Tenant legt sie fest'
-            $log | Should -Match 'vom Tenant festgelegte Dauer: 480 Minuten'
+            $log | Should -Match 'Atruvia-Standard.*120 Minuten'
             $log | Should -Not -Match 'policies|roleManagementPolic'
         }
 
-        It 'passes -RoleActivationDurationMinutes 90 on as the operator value' {
+        It 'rejects -RoleActivationDurationMinutes 90 during binding' {
             Add-TestTenant -World $script:World -Kind Member -Fqdn 'member1.example.com' -Id (New-TestMemberId 1) -Eligible @('TGA') | Out-Null
 
-            $null = & $script:HandshakePath -GoverningTenantFqdn 'master.example.com' -GovernedTenantFqdn 'member1.example.com' -EngineModulePath $script:RunFolder -RoleActivationDurationMinutes 90 -LogPath $script:LogFile *>&1
-
-            $posts = @(Get-WorldCall -World $script:World -Method POST -Path '*/roleAssignmentScheduleRequests')
-            $posts.Count | Should -Be 1
-            ($posts[0].Body | ConvertFrom-Json).scheduleInfo.expiration.duration | Should -Be 'PT1H30M'
-            (Get-Content -LiteralPath $script:LogFile -Raw) | Should -Match 'Aktivierungsdauer: 90 Minuten \(Vorgabe des Operators\)'
+            { & $script:HandshakePath -GoverningTenantFqdn 'master.example.com' -GovernedTenantFqdn 'member1.example.com' -EngineModulePath $script:RunFolder -RoleActivationDurationMinutes 90 -LogPath $script:LogFile *>&1 } |
+                Should -Throw -ExpectedMessage '*RoleActivationDurationMinutes*'
+            @(Get-WorldCall -World $script:World -Method POST -Path '*/roleAssignmentScheduleRequests').Count | Should -Be 0
         }
 
-        It 'reports the refusal of -RoleActivationDurationMinutes 600 by the tenant (ExpirationRule), fails that Member and exits with 1' {
-            Add-TestTenant -World $script:World -Kind Member -Fqdn 'member1.example.com' -Id (New-TestMemberId 1) -Eligible @('TGA') -Option @{ MaximumActivationMinutes = 480 } | Out-Null
-
-            $output = & $script:HandshakePath -GoverningTenantFqdn 'master.example.com' -GovernedTenantFqdn 'member1.example.com' -EngineModulePath $script:RunFolder -RoleActivationDurationMinutes 600 *>&1
-
-            $results = @($output | Where-Object { $null -ne $_.PSObject.Properties['InvitationReused'] })
-            $results[0].Status | Should -Be 'Failed'
-            $results[0].Message | Should -BeLike '*(ExpirationRule): Die angeforderte Dauer von 600 Minuten ist nach der PIM-Richtlinie des Tenants nicht zulässig*Meldung des Tenants*'
-            $LASTEXITCODE | Should -Be 1
-            @(Get-WorldCall -World $script:World -Method POST -Kind Member -Path '*/roleAssignmentScheduleRequests').Count | Should -Be 1
-        }
-
-        It 'stops a Member whose tenant refuses a request without a duration, never guesses a value and exits with 1' {
-            Add-TestTenant -World $script:World -Kind Member -Fqdn 'member1.example.com' -Id (New-TestMemberId 1) -Eligible @('TGA') -Option @{ DurationRefusal = 'The following policy rules failed: ["ExpirationRule"]' } | Out-Null
+        It 'reports the refusal of the fixed two-hour request and retries no other duration' {
+            Add-TestTenant -World $script:World -Kind Member -Fqdn 'member1.example.com' -Id (New-TestMemberId 1) -Eligible @('TGA') -Option @{ MaximumActivationMinutes = 90 } | Out-Null
 
             $output = & $script:HandshakePath -GoverningTenantFqdn 'master.example.com' -GovernedTenantFqdn 'member1.example.com' -EngineModulePath $script:RunFolder *>&1
 
             $results = @($output | Where-Object { $null -ne $_.PSObject.Properties['InvitationReused'] })
             $results[0].Status | Should -Be 'Failed'
-            $results[0].Message | Should -BeLike 'Das Tenant verlangt eine Aktivierungsdauer; -RoleActivationDurationMinutes angeben.*'
+            $results[0].Message | Should -BeLike '*Atruvia-Standarddauer von 120 Minuten*nicht zulässig*'
             $LASTEXITCODE | Should -Be 1
+            @(Get-WorldCall -World $script:World -Method POST -Kind Member -Path '*/roleAssignmentScheduleRequests').Count | Should -Be 1
+        }
+
+        It 'always supplies PT2H so a tenant that refused duration-less requests can proceed' {
+            Add-TestTenant -World $script:World -Kind Member -Fqdn 'member1.example.com' -Id (New-TestMemberId 1) -Eligible @('TGA') -Option @{ DurationRefusal = 'The following policy rules failed: ["ExpirationRule"]' } | Out-Null
+
+            $output = & $script:HandshakePath -GoverningTenantFqdn 'master.example.com' -GovernedTenantFqdn 'member1.example.com' -EngineModulePath $script:RunFolder *>&1
+
+            $results = @($output | Where-Object { $null -ne $_.PSObject.Properties['InvitationReused'] })
+            $results[0].Status | Should -Be 'Invited'
+            $LASTEXITCODE | Should -Be 0
             @(Get-WorldCall -World $script:World -Method POST -Path '*/roleAssignmentScheduleRequests').Count | Should -Be 1
+            ((Get-WorldCall -World $script:World -Method POST -Path '*/roleAssignmentScheduleRequests')[0].Body | ConvertFrom-Json).scheduleInfo.expiration.duration | Should -Be 'PT2H'
         }
 
         It 'renews an expiring PIM activation only when the script is called with -RenewExpiringRole' {
@@ -23437,6 +22971,281 @@ Describe 'Visible option [6] relationship cleanup' {
 
                 $definition.Extent.Text | Should -Not -Match 'ReadLine'
             }
+        }
+    }
+}
+
+Describe 'Atruvia live blocker regressions' {
+    BeforeAll {
+        function Test-ConnectWithoutForceAccountSelection {
+            param($Engine, $TenantId, $ClientId, $LoginHint)
+        }
+
+        function Test-ConnectWithForceAccountSelection {
+            param($Engine, $TenantId, $ClientId, $LoginHint, [switch] $ForceAccountSelection)
+        }
+    }
+
+    BeforeEach {
+        $script:ActiveSession = $null
+        $script:GovernanceAuthenticationContexts = @{}
+        Mock Write-Log {}
+    }
+
+    Context 'Connect-GovernanceTenant engine capability' {
+        BeforeEach {
+            $script:BlockerSession = New-TestSession -Kind Member
+            $script:BlockerClaims = New-TestClaims -Scopes @('User.Read', 'TenantGovernance-Invitation.ReadWrite.All')
+            Mock Get-EngineTokenClaims { $script:BlockerClaims }
+            Mock Invoke-GovernanceEngineCommand {
+                $script:CapturedConnectParameters = @{}
+
+                foreach ($key in $Parameters.Keys) {
+                    $script:CapturedConnectParameters[$key] = $Parameters[$key]
+                }
+
+                [pscustomobject]@{
+                    EffectiveTenant = [string] $script:BlockerSession.TenantId
+                    Account         = 'authorized@master.example.com'
+                }
+            }
+        }
+
+        It 'falls back without -ForceAccountSelection and never reuses a login hint from another tenant' {
+            $legacyCommand = Get-Command -Name Test-ConnectWithoutForceAccountSelection -CommandType Function
+            Mock Get-GovernanceEngineCommand { $legacyCommand }
+            $script:BlockerSession.LoginHint = 'other-member@example.com'
+            $script:BlockerSession.AuthenticationContextState = 'New'
+            $script:BlockerSession.PreviousAuthenticationContext = $null
+
+            Connect-GovernanceTenant -Session $script:BlockerSession
+
+            $script:CapturedConnectParameters.ContainsKey('ForceAccountSelection') | Should -BeFalse
+            $script:CapturedConnectParameters.ContainsKey('LoginHint') | Should -BeFalse
+            $script:BlockerSession.ForceAccountSelection | Should -BeFalse
+            Should -Invoke Invoke-GovernanceEngineCommand -Times 1 -Exactly
+            Should -Invoke Get-EngineTokenClaims -Times 1 -Exactly -ParameterFilter {
+                $TenantId -eq $script:MemberId -and $LoginHint -eq 'authorized@master.example.com'
+            }
+            Should -Invoke Write-Log -Times 1 -Exactly -ParameterFilter {
+                $Detail -and $Message -like '*-ForceAccountSelection nicht*interaktive Kontenauswahl*'
+            }
+        }
+
+        It 'keeps explicit account selection unchanged when the loaded engine supports the parameter' {
+            $currentCommand = Get-Command -Name Test-ConnectWithForceAccountSelection -CommandType Function
+            Mock Get-GovernanceEngineCommand { $currentCommand }
+
+            Connect-GovernanceTenant -Session $script:BlockerSession
+
+            $script:CapturedConnectParameters['ForceAccountSelection'] | Should -BeTrue
+            $script:BlockerSession.ForceAccountSelection | Should -BeTrue
+            Should -Invoke Write-Log -Times 0 -Exactly -ParameterFilter {
+                $Message -like '*-ForceAccountSelection nicht*'
+            }
+        }
+    }
+
+    Context 'stable re-authentication identity' {
+        BeforeEach {
+            $script:StableRequiredScopes = @('User.Read', 'TenantGovernance-Invitation.ReadWrite.All')
+            $script:FirstClaims = New-TestClaims `
+                -TenantId $script:MemberId `
+                -Account 'xcxa2qa@00003681n06.azure.bankenit.de' `
+                -HomeTenantId $script:MasterId `
+                -ObjectId '00000000-0000-0000-0000-0000000000bb' `
+                -Scopes $script:StableRequiredScopes
+            $script:IdentityParameters = @{
+                Claims               = $script:FirstClaims
+                ExpectedTenantId     = $script:MemberId
+                TenantFqdn           = 'member.example.com'
+                RequiredScopes       = $script:StableRequiredScopes
+                ExpectedObjectId     = [string] $script:FirstClaims.ObjectId
+                ExpectedHomeTenantId = [string] $script:FirstClaims.HomeTenantId
+                Reauthentication     = $true
+            }
+        }
+
+        It 'accepts the same oid and home tenant when UPN and display text changed' {
+            $newClaims = New-TestClaims `
+                -TenantId $script:MemberId `
+                -Account 'bankenit00003681n06 Technician' `
+                -HomeTenantId $script:MasterId `
+                -ObjectId '00000000-0000-0000-0000-0000000000bb' `
+                -Scopes $script:StableRequiredScopes
+            $newClaims.PreferredUsername = 'technician.external@federated.invalid'
+            $script:IdentityParameters.Claims = $newClaims
+
+            { Assert-TokenIdentity @script:IdentityParameters } | Should -Not -Throw
+        }
+
+        It 'rejects a different oid in the same tenant' {
+            $script:IdentityParameters.Claims.ObjectId = '00000000-0000-0000-0000-0000000000cc'
+
+            { Assert-TokenIdentity @script:IdentityParameters } |
+                Should -Throw -ExpectedMessage '*andere Benutzerobjekt-ID*'
+        }
+
+        It 'rejects a changed idp or iss-derived home tenant when oid is present' {
+            $script:IdentityParameters.Claims.HomeTenantId = '00000000-0000-0000-0000-0000000000cc'
+
+            { Assert-TokenIdentity @script:IdentityParameters } |
+                Should -Throw -ExpectedMessage '*anderen Heimat-Tenant*'
+        }
+
+        It 'uses the iss tenant as the home tenant when idp is absent' {
+            $token = New-TestAccessToken -Claims @{
+                tid = $script:MemberId
+                oid = '00000000-0000-0000-0000-0000000000bb'
+                iss = "https://sts.windows.net/$($script:MasterId)/"
+                preferred_username = 'technician@example.invalid'
+                scp = ($script:StableRequiredScopes -join ' ')
+            }
+
+            $claims = ConvertFrom-AccessToken -AccessToken $token
+
+            $claims.HomeTenantId | Should -BeExactly $script:MasterId
+            $claims.HomeTenantClaimPresent | Should -BeTrue
+        }
+
+        It 'warns and continues when oid is missing from either token' {
+            $missingCurrent = $script:IdentityParameters.Clone()
+            $missingCurrent.Claims = $script:FirstClaims.PSObject.Copy()
+            $missingCurrent.Claims.ObjectId = ''
+            Assert-TokenIdentity @missingCurrent
+
+            $missingExpected = $script:IdentityParameters.Clone()
+            $missingExpected.ExpectedObjectId = ''
+            Assert-TokenIdentity @missingExpected
+
+            Should -Invoke Write-Log -Times 2 -Exactly -ParameterFilter {
+                $Level -eq 'WARN' -and $Message -like '*oid-Claim*nicht geprüft*'
+            }
+        }
+
+        It 'checks tid before any stable-identity comparison across Member tenants' {
+            $script:IdentityParameters.Claims = New-TestClaims `
+                -TenantId '00000000-0000-0000-0000-0000000000cc' `
+                -ObjectId '00000000-0000-0000-0000-0000000000dd' `
+                -Scopes $script:StableRequiredScopes
+
+            { Assert-TokenIdentity @script:IdentityParameters } |
+                Should -Throw -ExpectedMessage '*erwartet wird member.example.com*'
+            Should -Invoke Write-Log -Times 0 -Exactly -ParameterFilter {
+                $Message -like '*Benutzerobjekt-ID*'
+            }
+        }
+    }
+
+    Context 'selected onboarding groups' {
+        BeforeEach {
+            $script:BankTenantId = '00000000-0000-0000-0000-0000000000c1'
+            $script:InhouseTenantId = '00000000-0000-0000-0000-0000000000c2'
+            $script:ResourceTenantId = '00000000-0000-0000-0000-0000000000c3'
+            $script:BankFqdn = 'bank.example.com'
+            $script:InhouseFqdn = 'inhouse.example.com'
+            $script:PrefixReads = [System.Collections.Generic.List[string]]::new()
+            $script:Groups = @(
+                [pscustomobject]@{
+                    Name = 'tenantGroupBank'
+                    Prefix = 'Bnk'
+                    Entries = @([pscustomobject]@{ TenantPrimaryDomain = $script:BankFqdn; TenantId = $script:BankTenantId })
+                }
+                [pscustomobject]@{
+                    Name = 'tenantGroupInhouse'
+                    Prefix = 'Atr'
+                    Entries = @([pscustomobject]@{ TenantPrimaryDomain = $script:InhouseFqdn; TenantId = $script:InhouseTenantId })
+                }
+                [pscustomobject]@{
+                    Name = 'tenantGroupResource'
+                    Prefix = 'Rss'
+                    Entries = @([pscustomobject]@{ TenantPrimaryDomain = 'resource.example.com'; TenantId = $script:ResourceTenantId })
+                }
+            )
+            Mock Read-GovernanceConfiguration { [pscustomobject]@{} }
+            Mock Get-TenantGroupList { $script:Groups }
+            Mock Resolve-GovernanceTenantId {
+                switch ($Tenant) {
+                    'bank.example.com' { $script:BankTenantId }
+                    'inhouse.example.com' { $script:InhouseTenantId }
+                    'resource.example.com' { $script:ResourceTenantId }
+                    default { '' }
+                }
+            }
+            Mock Get-GovernanceRelationship { @() }
+            Mock Get-ManagedTemplate {
+                foreach ($entry in @($Prefix)) {
+                    $script:PrefixReads.Add([string] $entry)
+
+                    if ([string] $entry -eq 'Bnk') {
+                        New-ManagedTemplate -Name 'Bnk-Tier0-01' -Id 'bnk-tier0'
+                    }
+                }
+            }
+            Mock Get-GovernanceInvitation { @() }
+            Mock Get-GovernanceRequest { @() }
+            Mock Assert-InvitationsEnabled {}
+            Mock Invoke-MemberGovernanceOperation {
+                $script:AuthenticatedOnboardingMembers.Add([string] $GovernedTenantFqdn)
+                [pscustomobject]@{
+                    Outcome = 'Completed'
+                    AuthenticationIdentity = 'authorized@master.example.com (Delegation)'
+                    InvitationId = 'inv-1'
+                    InvitationCreated = $true
+                    InvitationReused = $false
+                    InitialRequest = [pscustomobject]@{ FailedCount = 0; InitialRequestsFound = 1; Created = 1; Problems = @() }
+                    Acceptance = [pscustomobject]@{ Accepted = @([pscustomobject]@{ Id = 'req-1' }); Failed = @(); Skipped = @(); Unverified = @() }
+                    Verification = [pscustomobject]@{ Complete = $true; Verified = @([pscustomobject]@{ Id = 'rel-1' }); Missing = @() }
+                    Problems = @()
+                }
+            }
+            $script:AuthenticatedOnboardingMembers = [System.Collections.Generic.List[string]]::new()
+            $script:OnboardingMaster = New-TestSession -Kind Master
+        }
+
+        It 'onboards a selected Bank Member without reading Atr or Rss templates' {
+            Mock Get-GovernedTenantList { @($script:BankFqdn) }
+
+            $results = @(
+                Use-GovernanceSession -Session $script:OnboardingMaster -ScriptBlock {
+                    Invoke-GovernanceTenantOnboardingBatch `
+                        -MasterSession $script:OnboardingMaster `
+                        -Engine (New-FakeEngine) `
+                        -GoverningTenantFqdn 'master.example.com' `
+                        -ConfigurationPath 'C:\Config\governanceRelationships.json' `
+                        -GovernedTenantFqdn @($script:BankFqdn) `
+                        -TimeoutSeconds 120 `
+                        -Confirm:$false
+                }
+            )
+
+            $results.Status | Should -Be @('Onboarded')
+            @($script:PrefixReads | Select-Object -Unique) | Should -Be @('Bnk')
+            @($script:AuthenticatedOnboardingMembers) | Should -Be @($script:BankFqdn)
+        }
+
+        It 'lets the Bank Member proceed while a selected template-less Inhouse Member fails individually' {
+            Mock Get-GovernedTenantList { @($script:BankFqdn, $script:InhouseFqdn) }
+
+            $results = @(
+                Use-GovernanceSession -Session $script:OnboardingMaster -ScriptBlock {
+                    Invoke-GovernanceTenantOnboardingBatch `
+                        -MasterSession $script:OnboardingMaster `
+                        -Engine (New-FakeEngine) `
+                        -GoverningTenantFqdn 'master.example.com' `
+                        -ConfigurationPath 'C:\Config\governanceRelationships.json' `
+                        -GovernedTenantFqdn @($script:BankFqdn, $script:InhouseFqdn) `
+                        -TimeoutSeconds 120 `
+                        -Confirm:$false
+                }
+            )
+
+            $results.Status | Should -Be @('Onboarded', 'Failed')
+            $results[1].MemberTenantFqdn | Should -BeExactly $script:InhouseFqdn
+            $results[1].Error | Should -Match 'tenantGroupInhouse.*Präfix Atr.*keine verwalteten Templates'
+            @($script:AuthenticatedOnboardingMembers) | Should -Be @($script:BankFqdn)
+            @($script:PrefixReads | Select-Object -Unique) | Should -Be @('Bnk', 'Atr')
+            $script:PrefixReads | Should -Not -Contain 'Rss'
         }
     }
 }

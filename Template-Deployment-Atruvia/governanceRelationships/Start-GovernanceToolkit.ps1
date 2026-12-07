@@ -41,9 +41,8 @@
     Pfad zum bereitgestellten Modulordner der AzureApiEngine (Standard: Unterordner AzureApiEngine neben dem Skript).
 
 .PARAMETER RoleActivationDurationHours
-    Optionaler PIM-Aktivierungswert in ganzen Stunden. Er wird erst validiert und verwendet, wenn die nach der
-    Authentifizierung ausgewählte Rolle tatsächlich über PIM aktiviert oder erneuert werden muss. Ohne Vorgabe fragt
-    das Toolkit dann einmalig und verwendet 2 Stunden bei leerer Eingabe.
+    Veralteter Kompatibilitätsparameter. Bei expliziter Übergabe wird ausschließlich 2 Stunden akzeptiert;
+    die PIM-Aktivierung verwendet immer den zentralen Atruvia-Standard von genau zwei Stunden.
 
 .PARAMETER RoleActivationJustification
     Begründungstext für eventuell erforderliche PIM-Selbstaktivierungen.
@@ -105,6 +104,7 @@ param(
     [string] $EngineModulePath = (Join-Path -Path $PSScriptRoot -ChildPath 'AzureApiEngine'),
 
     [Parameter()]
+    [ValidateSet('', '2')]
     [string] $RoleActivationDurationHours = '',
 
     [Parameter()]
@@ -138,8 +138,8 @@ $ErrorActionPreference = 'Stop'
 # Gemeinsame Module des Governance Relationship Toolkits laden
 # ---------------------------------------------------------------------------
 
-# Console.ps1 muss vor Pim.ps1 vollständig geladen sein: Sein Dauer-Reader wird vom Launcher als konkretes CommandInfo
-# in den Callback gebunden, bevor Initialize-GovernanceRole ihn bei tatsächlichem Aktivierungsbedarf aufruft.
+# Die gemeinsamen Module werden vor der Launcher-Orchestrierung geladen. PIM liest seine einzige fachliche Dauerquelle
+# anschließend zentral aus Diagnostics.ps1; weder Console.ps1 noch der Launcher fragen eine Aktivierungsdauer ab.
 $toolkitDirectory = Join-Path -Path $PSScriptRoot -ChildPath 'GovernanceToolkit'
 foreach ($moduleFile in @('Diagnostics.ps1', 'Console.ps1', 'Engine.ps1', 'Authentication.ps1', 'Pim.ps1', 'Templates.ps1', 'Relationships.ps1', 'Termination.ps1')) {
     . (Join-Path -Path $toolkitDirectory -ChildPath $moduleFile)
@@ -401,53 +401,6 @@ function Invoke-GovernanceToolkitMemberScript {
     }
 }
 
-function Resolve-ToolkitDefaultConfigurationPath {
-    <#
-    .SYNOPSIS
-    Ermittelt den vorhandenen Standardpfad einer Konfigurationsdatei zum angegebenen Master001-FQDN oder leer.
-
-    .DESCRIPTION
-    Diese reine Hilfsfunktion prüft, ob unterhalb von governanceRelationships\<MasterFqdn>\governanceRelationships.json
-    bereits eine Konfigurationsdatei liegt, um sie in interaktiven Eingabeaufforderungen als Vorschlagswert anzubieten.
-    Sie arbeitet rein lokal ohne Microsoft-Graph-Aufruf und verändert keinen Zustand.
-
-    .PARAMETER MasterFqdn
-    Der primäre Domänenname des Master001-Tenants.
-
-    .PARAMETER CurrentPath
-    Bereits vom Aufrufer übergebener Pfad; hat stets Vorrang.
-
-    .OUTPUTS
-    System.String. Der übergebene Pfad, der gefundene Standardpfad oder eine leere Zeichenfolge.
-
-    .NOTES
-    Keine Seiteneffekte.
-    #>
-    param(
-        [AllowEmptyString()]
-        [string] $MasterFqdn = '',
-
-        [AllowEmptyString()]
-        [string] $CurrentPath = ''
-    )
-
-    if (-not [string]::IsNullOrWhiteSpace($CurrentPath)) {
-        return $CurrentPath.Trim()
-    }
-
-    if ([string]::IsNullOrWhiteSpace($MasterFqdn)) {
-        return ''
-    }
-
-    $candidate = Join-Path -Path $PSScriptRoot -ChildPath (Join-Path -Path $MasterFqdn.Trim() -ChildPath 'governanceRelationships.json')
-
-    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-        return $candidate
-    }
-
-    return ''
-}
-
 function Get-GovernanceToolkitOperationIdentity {
     <#
     .SYNOPSIS
@@ -594,10 +547,10 @@ function Initialize-GovernanceToolkitContext {
     Diese Startup-Orchestrierungsfunktion wird vor dem ersten Menüanzeigen aufgerufen. Sie normiert den Konfigurationspfad,
     validiert die Zugehörigkeit zu GoverningTenantFqdn, lädt die AzureApiEngine, löst die Tenant-ID auf, erstellt genau
     eine Master-Sitzung, authentifiziert mit Connect-GovernanceTenant und ermittelt über Initialize-GovernanceRole die
-    aktive, berechtigte oder fallbackfähige Rolle. Der Aktivierungsdauer-Resolver wird erst im PIM-Aktivierungszweig
-    aufgerufen; bereits aktive und dauerhaft aktive Rollen lösen keine Dauerabfrage aus. Anschließend liest die Funktion
-    die konfigurierte Member-Liste. Die Tokens verbleiben in AzureApiEngine und im Speicher; Master001 wird nicht erneut
-    angemeldet.
+    aktive, berechtigte oder fallbackfähige Rolle. Jede tatsächlich erforderliche Aktivierung oder ausdrücklich
+    freigegebene Erneuerung verwendet unverändert den zentralen Atruvia-Standard von 120 Minuten; eine Dauerabfrage
+    existiert nicht. Anschließend liest die Funktion die konfigurierte Member-Liste. Die Tokens verbleiben in
+    AzureApiEngine und im Speicher; Master001 wird nicht erneut angemeldet.
     Bei jedem Fehler wird eine bereits gestartete Engine freigegeben und der bestehende ErrorRecord weitergereicht.
 
     .PARAMETER GoverningTenantFqdn
@@ -607,8 +560,8 @@ function Initialize-GovernanceToolkitContext {
     Pfad zur governanceRelationships.json oder zum Verzeichnis, das diese Datei enthält.
 
     .PARAMETER RoleActivationDurationHours
-    Optionaler Rohwert aus -RoleActivationDurationHours. Er wird erst bei tatsächlicher PIM-Aktivierung validiert.
-
+    Veralteter Kompatibilitätsparameter. Bei expliziter Übergabe wird ausschließlich 2 Stunden akzeptiert;
+    die PIM-Aktivierung verwendet immer den zentralen Atruvia-Standard von genau zwei Stunden.
     .PARAMETER DurationWasSupplied
     Kennzeichnet, dass der Operator den Stundenwert auf der Kommandozeile übergeben hat.
 
@@ -616,15 +569,14 @@ function Initialize-GovernanceToolkitContext {
     Gemeinsame Engine-, PIM-, Timeout-, Log- und Diagnoseoptionen.
 
     .PARAMETER HostUi
-    Optionale Host-UI-Instanz für eine erst bei PIM-Aktivierungsbedarf notwendige Dauerabfrage.
+    Optionale Host-UI-Instanz für bestehende Startup- und Fehlerdialoge in Offline-Tests.
 
     .OUTPUTS
     PSCustomObject mit GoverningTenantFqdn, ConfigurationPath, Engine, MasterSession, MasterAccount, ConfiguredMembers,
     ConfiguredMemberMetadata,
     ActiveRoleName, ActiveRoleAssignmentType, ActiveRoleStartUtc, ActiveRoleExpirationUtc,
     RoleActivationDurationHours, RoleActivationDurationMinutes, RoleActivationDurationWasSupplied,
-    RoleActivationDurationProvider, ActiveRoles, GovernanceRoleIds, MemberAuthenticationContexts und
-    OperationErrorRecords.
+    ActiveRoles, GovernanceRoleIds, MemberAuthenticationContexts und OperationErrorRecords.
 
     .NOTES
     Führt Microsoft Graph nur über den bestehenden authentifizierten AzureApiEngine-Transport aus; keine alternative Anmeldung.
@@ -638,6 +590,7 @@ function Initialize-GovernanceToolkitContext {
         [ValidateNotNullOrEmpty()]
         [string] $ConfigurationPath,
 
+        [ValidateSet('', '2')]
         [string] $RoleActivationDurationHours = '',
 
         [switch] $DurationWasSupplied,
@@ -658,61 +611,6 @@ function Initialize-GovernanceToolkitContext {
     $null = Read-GovernanceConfiguration -ConfigurationPath $configurationFilePath -GoverningTenantFqdn $GoverningTenantFqdn
     $durationWasSuppliedResolved = [bool] $DurationWasSupplied -or
         -not [string]::IsNullOrWhiteSpace([string] $RoleActivationDurationHours)
-    $durationState = @{
-        RequestedHours = [string] $RoleActivationDurationHours
-        WasSupplied    = $durationWasSuppliedResolved
-        Resolved       = $false
-        Hours          = $null
-        Minutes        = $null
-    }
-    # Console.ps1, Authentication.ps1 und Templates.ps1 wurden vor dieser Orchestrierungsfunktion vollständig geladen.
-    # Alle vom später aus Pim.ps1 aufgerufenen Callback verwendeten Befehle explizit binden, damit seine Closure nicht
-    # von der dynamischen Namenssicht des PIM-Aufrufers oder eines fokussierten Skriptbereichs abhängt.
-    $durationReader = if (-not [bool] $durationState.WasSupplied) {
-        Get-Command -Name 'Read-GovernanceToolkitPimDurationHours' -CommandType Function -ErrorAction Stop
-    }
-    else {
-        $null
-    }
-    $contextReader = Get-Command -Name 'Get-GovernanceToolkitSessionContext' -CommandType Function -ErrorAction Stop
-    $contextValueSetter = Get-Command -Name 'Set-PlanValue' -CommandType Function -ErrorAction Stop
-    $durationProvider = {
-        param(
-            [object] $ProviderSession,
-            [object] $ProviderRoleEntry
-        )
-
-        if ([bool] $durationState.Resolved) {
-            return [int] $durationState.Minutes
-        }
-
-        if ([bool] $durationState.WasSupplied) {
-            # Ein explizit gelieferter Wert wird ohne Konsolenfunktion validiert; dadurch bleibt direkter, nicht
-            # interaktiver Betrieb unabhängig von Host-Eingaben. Die Prüfung erfolgt erst bei realem Aktivierungsbedarf.
-            $suppliedText = ([string] $durationState.RequestedHours).Trim()
-
-            if ($suppliedText -notmatch '^[1-8]$') {
-                throw "Ungültige PIM-Aktivierungsdauer '$suppliedText'; zulässig sind ganze Stunden von 1 bis 8."
-            }
-
-            $hours = [int] $suppliedText
-        }
-        else {
-            $hours = & $durationReader -HostUi $HostUi
-        }
-
-        $durationState.Resolved = $true
-        $durationState.Hours = [int] $hours
-        $durationState.Minutes = [int] $hours * 60
-        $context = & $contextReader
-
-        if ($null -ne $context) {
-            & $contextValueSetter -Plan $context -Name 'RoleActivationDurationHours' -Value ([int] $durationState.Hours)
-            & $contextValueSetter -Plan $context -Name 'RoleActivationDurationMinutes' -Value ([int] $durationState.Minutes)
-        }
-
-        return [int] $durationState.Minutes
-    }.GetNewClosure()
     Reset-GovernanceRunState
     Import-GovernanceEngine -Path $CommonOptions.EngineModulePath
 
@@ -746,10 +644,9 @@ function Initialize-GovernanceToolkitContext {
             TicketSystem             = [string] $CommonOptions.RoleActivationTicketSystem
             RenewExpiringRole        = [bool] $CommonOptions.RenewExpiringRole
             ActivationTimeoutSeconds = [Math]::Min(120, $timeoutSeconds)
-            DurationProvider         = $durationProvider
         }
 
-        # Master001 zuerst authentifizieren und Rollen prüfen. Den Dauerresolver ruft nur der spätere Aktivierungspfad auf.
+        # Master001 zuerst authentifizieren und Rollen prüfen; PIM verwendet bei Bedarf immer den Atruvia-Standard.
         Use-GovernanceSession -Session $masterSession -ScriptBlock {
             $null = Connect-GovernanceTenant -Session $masterSession
             $null = Initialize-GovernanceRole @roleParameters
@@ -772,20 +669,6 @@ function Initialize-GovernanceToolkitContext {
         $configuredMembers = @(
             $configuredMemberMetadata | ForEach-Object { [string] $_.MemberTenantFqdn }
         )
-        $validStoredHours = $null
-        $storedHoursValue = $null
-
-        if ([bool] $durationState.Resolved) {
-            $storedHoursValue = [int] $durationState.Hours
-            $validStoredHours = $storedHoursValue
-        }
-        elseif ([bool] $durationState.WasSupplied -and ([string] $durationState.RequestedHours).Trim() -match '^[1-8]$') {
-            $validStoredHours = [int] ([string] $durationState.RequestedHours).Trim()
-            $storedHoursValue = $validStoredHours
-        }
-        elseif ([bool] $durationState.WasSupplied) {
-            $storedHoursValue = [string] $durationState.RequestedHours
-        }
 
         return [pscustomobject]@{
             GoverningTenantFqdn       = $GoverningTenantFqdn
@@ -801,10 +684,9 @@ function Initialize-GovernanceToolkitContext {
             ActiveRoleAssignmentType      = [string] $masterSession.RoleAssignmentType
             ActiveRoleStartUtc            = $masterSession.RoleStartUtc
             ActiveRoleExpirationUtc       = $masterSession.RoleEndUtc
-            RoleActivationDurationHours   = $storedHoursValue
-            RoleActivationDurationMinutes = if ($null -ne $validStoredHours) { [int] $validStoredHours * 60 } else { $null }
-            RoleActivationDurationWasSupplied = [bool] $durationState.WasSupplied
-            RoleActivationDurationProvider = $durationProvider
+            RoleActivationDurationHours   = [int] ($script:GovernanceRoleActivationDurationMinutes / 60)
+            RoleActivationDurationMinutes = [int] $script:GovernanceRoleActivationDurationMinutes
+            RoleActivationDurationWasSupplied = [bool] $durationWasSuppliedResolved
             ActiveRoles               = @(Get-SafeArray -InputObject $masterSession -Name 'RoleAssignments')
             GovernanceRoleIds         = $script:GovernanceRoleIds.Clone()
             MemberAuthenticationContexts = @{}
@@ -2675,8 +2557,8 @@ function Start-GovernanceToolkitSession {
     Optionaler vorab gesetzter Beziehungsfilter für die Discovery-Menüpunkte [3] und [4].
 
     .PARAMETER RoleActivationDurationHours
-    Optionaler Rohwert des Operators. Er wird erst bei notwendiger PIM-Aktivierung geprüft und in Minuten verwendet.
-
+    Veralteter Kompatibilitätsparameter. Bei expliziter Übergabe wird ausschließlich 2 Stunden akzeptiert;
+    die PIM-Aktivierung verwendet immer den zentralen Atruvia-Standard von genau zwei Stunden.
     .PARAMETER DurationWasSupplied
     Kennzeichnet, dass -RoleActivationDurationHours auf der Kommandozeile explizit gesetzt wurde.
 
@@ -2708,6 +2590,7 @@ function Start-GovernanceToolkitSession {
         [ValidateSet('', 'Active', 'Terminated', 'All')]
         [string] $RelationshipStatus = '',
 
+        [ValidateSet('', '2')]
         [string] $RoleActivationDurationHours = '',
 
         [switch] $DurationWasSupplied,
@@ -2727,7 +2610,7 @@ function Start-GovernanceToolkitSession {
         }
     }
 
-    # Master-FQDN und Konfiguration vorab bestimmen. Die PIM-Dauer wird absichtlich erst nach Rollenprüfung abgefragt.
+    # Master-FQDN und Konfiguration vorab bestimmen. Die PIM-Dauer ist der zentrale Atruvia-Standard und wird nicht abgefragt.
     $resolvedMaster = Read-GovernanceOperatorInput -Prompt 'Master-Tenant FQDN (Master001)' -ParameterName 'GoverningTenantFqdn' -CurrentValue $MasterFqdn -HostUi $HostUi
     $defaultConfiguration = Resolve-ToolkitDefaultConfigurationPath -MasterFqdn $resolvedMaster -CurrentPath $ConfigPath
     $resolvedConfiguration = Read-GovernanceOperatorInput -Prompt 'Pfad zur governanceRelationships.json oder zum Konfigurationsverzeichnis' -ParameterName 'ConfigurationPath' -CurrentValue $ConfigPath -DefaultValue $defaultConfiguration -HostUi $HostUi
@@ -2752,12 +2635,6 @@ function Start-GovernanceToolkitSession {
             }
             $sessionContext = Initialize-GovernanceToolkitContext @contextParameters
             $global:GovernanceToolkitSessionContext = $sessionContext
-
-            $resolvedMinutes = Get-SafeProperty -InputObject $sessionContext -Name 'RoleActivationDurationMinutes'
-
-            if ($null -ne $resolvedMinutes) {
-                $startupOptions.RoleActivationDurationMinutes = [int] $resolvedMinutes
-            }
         }
         catch [System.Management.Automation.PipelineStoppedException] {
             throw
