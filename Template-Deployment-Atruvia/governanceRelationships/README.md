@@ -139,7 +139,7 @@ $PSVersionTable.PSVersion
 
 ### AzureApiEngine
 
-Der entpackte Ordner `AzureApiEngine` ist eine Laufzeitabhängigkeit und muss erhalten bleiben. Die Skripte laden nicht aus `AzureApiEngine.zip`.
+Der entpackte Ordner `AzureApiEngine` ist eine Laufzeitabhängigkeit und muss erhalten bleiben.
 
 Standardpfad:
 
@@ -425,13 +425,154 @@ Zulässigkeitsgründe.
 
 ### Konsolendarstellung von Option [2]
 
-Die Normalansicht ist eine kompakte, nicht interaktive Liste. Je Template erscheint genau eine Zeile mit Name, Version, Rollen- und Anwendungsanzahl. Templates sind keine auswählbaren Menüeinträge; die einzige Navigation bleibt `[H] Hauptmenü`. Fehlerhafte oder nicht nachverfolgte Templates erhalten einen kurzen Warnhinweis mit Template-ID und Grund. Nicht verfügbare Zuweisungsdaten werden als `Rollen: Nicht verfügbar` beziehungsweise `Apps: Nicht verfügbar` ausgewiesen, niemals als Null.
+Die Normalansicht ist eine kompakte, nicht interaktive Liste. Je Template erscheint genau eine Zeile mit Name, Version, Rollen- und Anwendungsanzahl. Die Inventarliste selbst bleibt unnummeriert und enthält keine Auswahl. Fehlerhafte oder nicht nachverfolgte Templates erhalten einen kurzen Warnhinweis mit Template-ID und Grund. Nicht verfügbare Zuweisungsdaten werden als `Rollen: Nicht verfügbar` beziehungsweise `Apps: Nicht verfügbar` ausgewiesen, niemals als Null.
 
 Die Inventarzeile nennt immer die Gesamtzahl sowie die Zähler `Verwaltet`, `Nicht nachverfolgt` und `System`. Die Fehlerzähler `Fehlerhafte Daten, verwaltet` und `Fehlerhafte Daten, unbekannt` erscheinen ausschließlich dann, wenn ihr Wert größer als null ist; die vollständige Statistik bleibt in den Ergebnisobjekten unverändert erhalten. Der Abschnitt `FEHLERHAFTE DATEN` mit Identität und Grund erscheint unabhängig davon, sobald fehlerhafte Templates vorliegen.
 
 Mit `-Diagnostic` erscheint zusätzlich die technische Ausführungsspur (Authentifizierung, Tokenprüfung, PIM, Graph-Aufrufe, Phasen). Die vollständigen Template-Details mit Template-ID, Beschreibung, Version, Tier, Part, Rollen- und Gruppenzuweisungen, Anwendungs- und Service-Principal-IDs, Berechtigungsnamen, -IDs und -Typen, Verfügbarkeitsflags und Klassifizierungsdiagnostik bleiben in den strukturierten Ergebnisobjekten und in der Logdatei erhalten und erscheinen im interaktiven Betrieb über `[D] Ausgabedetails` im Abschlussblock. Die strukturierten Ergebnisobjekte bleiben in beiden Ansichten unverändert.
 
 Der direkte Aufruf `Get-GovernanceTemplate.ps1` ohne `-TemplateScope` liefert wie bisher nur die verwalteten Templates; `-TemplateScope All` liefert das vollständige Inventar. `-Prefix`, `-GovernedTenantFqdn` und `-Diagnostic` bleiben unverändert.
+
+#### `[B] Template bereitstellen`
+
+Nach dem Inventar bietet der Abschlussblock der sichtbaren Option `[2]` zusätzlich `[B] Template bereitstellen` an:
+
+```text
+AUSGABE ABGESCHLOSSEN
+---------------------
+Vorgang: Governance Policy Templates anzeigen
+Ergebnis: Erfolgreich
+Templates gefunden: 7 | Verwaltet: 3 | Nicht nachverfolgt: 3 | System: 1
+
+[B] Template bereitstellen
+[D] Ausgabedetails
+[H] Hauptmenü
+```
+
+`[B]` erscheint ausschließlich bei Option `[2]`; die Optionen `[1]`, `[3]`, `[4]`, `[5]` und `[6]` bleiben unverändert. Die Aktion öffnet eine rein lesende Auswahl nicht nachverfolgter Templates:
+
+```text
+TEMPLATE BEREITSTELLEN
+----------------------
+NICHT NACHVERFOLGTE TEMPLATES
+
+[1] App-Tier1-Demo-AppTemplate-01 | v2
+[2] LAB-DirectoryReaders          | v1
+[3] Nikita´s App                  | v1
+
+[H] Zurück
+```
+
+Auswählbar sind ausschließlich Einträge mit `TemplateManagementState = UntrackedTemplate`, gültiger Template-ID, lesbarer Version und verfügbaren Rollen- und Anwendungszuweisungen. `DefaultTemplate`, `MalformedManagedTemplate`, `UnknownTemplateData`, verwaltete Templates sowie Einträge mit ungültiger ID, unlesbarer Version, fehlenden Zuweisungen oder doppelter ID erscheinen im Abschnitt `NICHT AUSWÄHLBAR` mit einem knappen Grund und erhalten keine Nummer. Es wird kein Eintrag stillschweigend entfernt.
+
+Eine gültige Nummer wird über die exakte Template-ID aufgelöst, nie über den Anzeigenamen, weil Template-Namen nicht eindeutig sein müssen. Anschließend zeigt das Toolkit die Identität des gewählten Templates:
+
+```text
+TEMPLATE AUSGEWÄHLT
+-------------------
+Template: LAB-DirectoryReaders
+Version: 1
+Template-ID: add3c948-da6c-44d0-ba18-92d1c896c95c
+Klassifikation: UntrackedTemplate
+
+Die Zielauswahl und Bereitstellung werden in einer späteren Aufgabe implementiert.
+
+[W] Zielauswahl
+[Z] Zurück zur Template-Auswahl
+[H] Hauptmenü
+```
+
+Navigation: `B` öffnet die Auswahl, `D` die bestehenden Ausgabedetails, `H` das Hauptmenü. In der Auswahl wählt eine gültige Nummer das Template, `H` kehrt zum Abschlussblock zurück, eine ungültige Nummer wird mit einer knappen Warnung wiederholt und eine leere Eingabe wählt nichts aus. Im Ergebnisbildschirm führt `W` zur Zielauswahl, `Z` zurück zur Template-Auswahl und `H` zum Hauptmenü.
+
+Die Auswahl ist in diesem Stand **rein lesend**. Sie verwendet ausschließlich das bereits vollständig gelesene Inventar der abgeschlossenen Option `[2]` und löst keinen weiteren Graph-Aufruf, keine erneute Anmeldung, keine PIM-Aktivierung und keine erneute Skriptausführung aus. Es entsteht kein Bereitstellungsplan, kein Governance Request und keine Beziehung; `governanceRelationships.json` bleibt unverändert.
+
+#### Zielauswahl: Member oder Tenant-Gruppe
+
+`[W]` öffnet den Bereitstellungsumfang. Es wird nie automatisch ein Umfang gewählt:
+
+```text
+BEREITSTELLUNGSUMFANG
+---------------------
+Template: LAB-DirectoryReaders | v1
+
+[1] Einen bestimmten Member auswählen
+[2] Eine Tenant-Gruppe auswählen
+[H] Zurück
+```
+
+`[1]` zeigt ausschließlich bereitstellungsfähige Member mit Nummer; ausgeschlossene Member erscheinen ohne Nummer mit ihrem tatsächlichen Grund:
+
+```text
+ZIEL-MEMBER
+-----------
+[1] Member002 | m365x61557987.onmicrosoft.com
+[2] Member003 | member003.onmicrosoft.com
+
+NICHT AUSWÄHLBAR
+Ambiguous | amb.example.com | Der Member steht in mehreren Tenant-Gruppen.
+Unresolved | unres.example.com | Die Member-Identität ist nicht eindeutig aufgelöst.
+NotOnboarded | notonb.example.com | Der Member ist noch nicht onboardet.
+
+[H] Zurück
+```
+
+`[2]` zeigt die tatsächlich konfigurierten Tenant-Gruppen aus dem vorhandenen Konfigurationsmodell; keine Gruppenzugehörigkeit ist fest verdrahtet:
+
+```text
+TENANT-GRUPPE AUSWÄHLEN
+-----------------------
+[1] Bank     | tenantGroupBank
+[2] Inhouse  | tenantGroupInhouse
+[3] Resource | tenantGroupResource
+
+[H] Zurück
+```
+
+Bereitstellungsfähig ist ein Member nur, wenn **alle** Bedingungen erfüllt sind: eindeutige konfigurierte Identität (`ConfigurationState = Configured`, `ConfigurationResolved = $true`), gültige und eindeutige Tenant-ID, keine doppelte Tenant-ID unter zwei FQDNs und ein autoritativ ermittelter Onboarding-Zustand `AlreadyOnboarded`. Der Onboarding-Zustand wird ausschließlich über die kanonische Tenant-ID zugeordnet; Anzeigename, FQDN und Gruppenzugehörigkeit entscheiden nie darüber. Liegt kein autoritativer Onboarding-Zustand vor, wird der Member als `OnboardingStateUnverified` ausgeschlossen — es wird nie behauptet, er sei onboardet.
+
+Ausschlussgründe: `MemberConfigurationAmbiguous`, `MemberIdentityUnresolved`, `MemberNotOnboarded`, `OnboardingStateUnverified`. Kein Member wird stillschweigend entfernt.
+
+Das Ergebnis zeigt die exakte Zielidentität:
+
+```text
+ZIELAUSWAHL ABGESCHLOSSEN
+-------------------------
+Template: LAB-DirectoryReaders | v1
+Umfang: Einzelner Member
+Ziel: Member002
+Member-Tenant-ID: 00000000-0000-0000-0000-0000000000b2
+
+Ausgewählte Member: 1 | Ausgeschlossen: 0
+
+Die Bereitstellungsplanung wird in Task 6 implementiert.
+
+[Z] Zurück zur Zielauswahl
+[H] Hauptmenü
+```
+
+Bei einer Tenant-Gruppe erscheinen Gesamtzahl, bereitstellungsfähige und ausgeschlossene Member sowie die Ausschlussgründe:
+
+```text
+ZIELAUSWAHL ABGESCHLOSSEN
+-------------------------
+Template: LAB-DirectoryReaders | v1
+Umfang: Tenant-Gruppe
+Gruppe: Bank | tenantGroupBank
+
+Konfigurierte Member: 5 | Bereitstellungsfähig: 2 | Ausgeschlossen: 3
+
+AUSGESCHLOSSENE MEMBER
+----------------------
+Ambiguous | amb.example.com | Der Member steht in mehreren Tenant-Gruppen.
+```
+
+Eine leere Gruppe oder eine Gruppe, in der alle Member ausgeschlossen sind, liefert eine leere Zielliste und den Hinweis, dass kein bereitstellungsfähiges Ziel vorhanden ist. Es wird nie automatisch auf eine andere Gruppe gewechselt.
+
+Die gewählte Tenant-Gruppe ist ausschließlich ein ausdrückliches Bereitstellungsziel des Operators. Sie benennt das Template nicht um, ändert `TemplateManagementState` nicht, weist das Template der Gruppe nicht dauerhaft zu und beeinflusst keine späteren Bereitstellungen.
+
+Der Zielauswahlvertrag ist flüchtig und wird nicht persistiert: `TemplateId`, `TemplateVersion`, `TemplateManagementState`, `DeploymentScope` (`SingleMember` oder `TenantGroup`), `SelectedTenantGroup`, `TargetMemberTenantIds`, `EligibleMembers`, `ExcludedMembers` und `ExclusionReasons`. Die Ziel-Tenant-IDs sind exakt, duplikatfrei und in Konfigurationsreihenfolge; sie enthalten keine ausgeschlossenen oder unverifizierten Member.
+
+Auch die Zielauswahl ist **rein lesend**: kein Graph-Aufruf, keine Member-Anmeldung, keine PIM-Aktivierung, kein Bereitstellungsplan, kein Governance Request, keine Beziehung und keine Änderung an `governanceRelationships.json`. Die kontrollierte Bereitstellung folgt in Task 6.
 
 Direkter Aufruf:
 
@@ -1225,11 +1366,16 @@ Ergebnis: Erfolgreich
 
 | Taste | Wirkung |
 |---|---|
+| `B` | öffnet die Template-Auswahl (nur Option `[2]`) |
 | `D` | öffnet die Ausgabedetails aus dem Abschlussblock |
 | `Z` | kehrt aus den Details zur Zusammenfassung zurück |
 | `H` | kehrt aus der Zusammenfassung oder aus den Details direkt zum Hauptmenü zurück |
 
 Die Detailansicht ist eine reine Leseansicht des bereits ermittelten Ergebnisses. Sie wiederholt keinen Vorgang, authentifiziert keinen Member, aktiviert keine PIM-Rolle, sendet keine Graph-Anfrage, erzeugt keine Requests und beendet keine Beziehung. Zusammenfassung und Details lassen sich beliebig oft abwechseln, ohne dass die Fachoperation erneut läuft. Ungültige Eingaben werden mit einem Hinweis auf die zulässigen Tasten wiederholt.
+
+`[B] Template bereitstellen` erscheint ausschließlich im Abschlussblock der sichtbaren Option `[2]` und nur dann, wenn der Launcher das bereits vollständig gelesene Inventar übergibt. Die Aktion öffnet die rein lesende Template-Auswahl (siehe [`[B] Template bereitstellen`](#b-template-bereitstellen)); sie verwendet dasselbe Inventar ohne weiteren Graph-Aufruf, ohne erneute Anmeldung und ohne PIM-Aktivierung. Nach `[H]` in der Auswahl erscheint derselbe Abschlussblock erneut. Die Optionen `[1]`, `[3]`, `[4]`, `[5]` und `[6]` bieten `[B]` nicht an.
+
+Innerhalb der Template-Auswahl führt `W` zur rein lesenden Zielauswahl (ein konfigurierter Member oder eine konfigurierte Tenant-Gruppe). Die Zielauswahl verwendet ausschließlich bereits geladene Konfigurations- und Onboarding-Daten und erzeugt weder einen Bereitstellungsplan noch einen Request oder eine Beziehung.
 
 Je Operation erscheinen in den Details:
 

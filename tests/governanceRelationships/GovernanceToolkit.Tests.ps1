@@ -14264,3 +14264,1351 @@ Describe 'Untracked template drift detection in option 4 (task 2)' {
         }
     }
 }
+
+Describe 'Template deployment selection in option 2 (task 4)' {
+    BeforeAll {
+        function New-DeploymentInventoryEntry {
+            param(
+                [string] $Id,
+                [string] $DisplayName,
+                [string] $State = 'UntrackedTemplate',
+                [object] $Version = 1,
+                [int] $RoleCount = 1,
+                [int] $ApplicationCount = 0,
+                [bool] $RoleAssignmentsAvailable = $true,
+                [bool] $ApplicationAssignmentsAvailable = $true
+            )
+
+            return [pscustomobject]@{
+                Id                              = $Id
+                DisplayName                     = $DisplayName
+                Description                     = 'Test'
+                Version                         = $Version
+                Tier                            = $null
+                Part                            = $null
+                RoleCount                       = $RoleCount
+                ApplicationCount                = $ApplicationCount
+                RoleAssignmentsAvailable        = $RoleAssignmentsAvailable
+                RoleAssignmentsState            = 'Available'
+                RoleAssignmentsIssue            = ''
+                ApplicationAssignmentsAvailable = $ApplicationAssignmentsAvailable
+                ApplicationAssignmentsState     = 'Available'
+                ApplicationAssignmentsIssue     = ''
+                delegatedAdministrationRoleAssignments = @()
+                multiTenantApplicationsToProvision     = @()
+                OriginalObject                  = $null
+                TemplateManagementState         = $State
+                ManagedPrefix                   = ''
+                ManagedGroup                    = ''
+            }
+        }
+
+        # Das bestätigte Live-Inventar: drei verwaltete, drei nicht nachverfolgte und die Systemvorlage.
+        function New-ConfirmedInventory {
+            return @(
+                (New-DeploymentInventoryEntry -Id 'bnk-tier0-id' -DisplayName 'Bnk-Tier0-01' -State 'ManagedTemplate' -Version 2)
+                (New-DeploymentInventoryEntry -Id 'bnk-tier1-id' -DisplayName 'Bnk-Tier1-01' -State 'ManagedTemplate' -Version 3)
+                (New-DeploymentInventoryEntry -Id 'bnk-tier3-id' -DisplayName 'Bnk-Tier3-01' -State 'ManagedTemplate' -Version 1)
+                (New-DeploymentInventoryEntry -Id 'e403fe2e-18cb-4e2e-b8d5-c9888e0f8d57' -DisplayName 'App-Tier1-Demo-AppTemplate-01' -Version 2)
+                (New-DeploymentInventoryEntry -Id 'add3c948-da6c-44d0-ba18-92d1c896c95c' -DisplayName 'LAB-DirectoryReaders' -Version 1)
+                (New-DeploymentInventoryEntry -Id 'nikita-app-id' -DisplayName "Nikita's App" -Version 1)
+                (New-DeploymentInventoryEntry -Id 'default' -DisplayName 'Default' -State 'DefaultTemplate' -Version 1)
+            )
+        }
+
+        function New-DeploymentHostUi {
+            param([string[]] $Answer = @())
+
+            $queue = [System.Collections.Generic.Queue[string]]::new()
+
+            foreach ($entry in @($Answer)) {
+                $queue.Enqueue([string] $entry)
+            }
+
+            $ui = [pscustomobject]@{ Remaining = $queue }
+            $ui | Add-Member -MemberType ScriptMethod -Name ReadLine -Value {
+                if ($script:DeploymentUiQueue.Count -gt 0) {
+                    return $script:DeploymentUiQueue.Dequeue()
+                }
+
+                return $null
+            }
+
+            $script:DeploymentUiQueue = $queue
+            return $ui
+        }
+
+        function Get-DeploymentLine {
+            param([object[]] $Output)
+
+            return @(Get-CapturedConsoleLines -Output $Output | ForEach-Object { $_.Trim() })
+        }
+    }
+
+    BeforeEach {
+        $script:ConsoleWidthOverride = 120
+    }
+
+    Context 'candidate resolution' {
+        It 'offers exactly the three confirmed UntrackedTemplate entries' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+
+            $candidate.Selectable.Count | Should -Be 3
+            @($candidate.Selectable | ForEach-Object { $_.DisplayName }) | Should -Be @(
+                'App-Tier1-Demo-AppTemplate-01'
+                'LAB-DirectoryReaders'
+                "Nikita's App"
+            )
+            @($candidate.Selectable | ForEach-Object { $_.TemplateManagementState }) |
+                Should -Be @('UntrackedTemplate', 'UntrackedTemplate', 'UntrackedTemplate')
+        }
+
+        It 'excludes the DefaultTemplate from selection' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+
+            @($candidate.Selectable | Where-Object { [string] $_.TemplateId -eq 'default' }).Count | Should -Be 0
+            @($candidate.Unavailable | Where-Object { [string] $_.TemplateId -eq 'default' }).Count | Should -Be 1
+        }
+
+        It 'excludes managed templates from selection without hiding them' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+
+            @($candidate.Selectable | Where-Object { [string] $_.TemplateManagementState -eq 'ManagedTemplate' }).Count |
+                Should -Be 0
+            @($candidate.Unavailable | Where-Object { [string] $_.TemplateManagementState -eq 'ManagedTemplate' }).Count |
+                Should -Be 3
+        }
+
+        It 'never silently omits an unsafe UntrackedTemplate entry' {
+            $inventory = @(
+                (New-DeploymentInventoryEntry -Id 'ok-id' -DisplayName 'OK-Template')
+                (New-DeploymentInventoryEntry -Id 'no-version-id' -DisplayName 'No-Version' -Version $null)
+                (New-DeploymentInventoryEntry -Id '' -DisplayName 'No-Id')
+                (New-DeploymentInventoryEntry -Id 'no-assign-id' -DisplayName 'No-Assignments' -RoleAssignmentsAvailable $false)
+                (New-DeploymentInventoryEntry -Id 'no-app-id' -DisplayName 'No-Apps' -ApplicationAssignmentsAvailable $false)
+            )
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template $inventory
+
+            $candidate.Selectable.Count | Should -Be 1
+            $candidate.Unavailable.Count | Should -Be 4
+            @($candidate.Unavailable | ForEach-Object { $_.Reason }) | Should -Not -Contain ''
+        }
+
+        It 'blocks a malformed managed template' {
+            $inventory = @(
+                (New-DeploymentInventoryEntry -Id 'malformed-id' -DisplayName 'Bnk-Tier9-99' -State 'MalformedManagedTemplate')
+            )
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template $inventory
+
+            $candidate.Selectable.Count | Should -Be 0
+            $candidate.Unavailable[0].Reason | Should -Match 'Fehlerhafte Template-Daten'
+        }
+
+        It 'blocks unknown template data' {
+            $inventory = @(
+                (New-DeploymentInventoryEntry -Id 'unknown-id' -DisplayName 'Weird' -State 'UnknownTemplateData')
+            )
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template $inventory
+
+            $candidate.Selectable.Count | Should -Be 0
+            $candidate.Unavailable[0].Reason | Should -Match 'Unbekannte Template-Daten'
+        }
+
+        It 'blocks an invalid template ID' {
+            $inventory = @(
+                (New-DeploymentInventoryEntry -Id 'invalid id with spaces!' -DisplayName 'Broken' -State 'UntrackedTemplate')
+            )
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template $inventory
+
+            $candidate.Selectable.Count | Should -Be 0
+            $candidate.Unavailable[0].Reason | Should -Match 'Keine gültige Template-ID'
+        }
+
+        It 'blocks an unreadable version' {
+            $inventory = @(
+                (New-DeploymentInventoryEntry -Id 'no-version-id' -DisplayName 'No-Version' -Version $null)
+            )
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template $inventory
+
+            $candidate.Selectable.Count | Should -Be 0
+            $candidate.Unavailable[0].Reason | Should -Match 'Version ist nicht lesbar'
+        }
+
+        It 'blocks unavailable assignment data' {
+            $inventory = @(
+                (New-DeploymentInventoryEntry -Id 'no-assign-id' -DisplayName 'No-Assignments' -RoleAssignmentsAvailable $false)
+            )
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template $inventory
+
+            $candidate.Selectable.Count | Should -Be 0
+            $candidate.Unavailable[0].Reason | Should -Match 'Zuweisungen sind nicht verfügbar'
+        }
+
+        It 'blocks a duplicate template ID instead of guessing' {
+            $inventory = @(
+                (New-DeploymentInventoryEntry -Id 'dup-id' -DisplayName 'First')
+                (New-DeploymentInventoryEntry -Id 'dup-id' -DisplayName 'Second')
+            )
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template $inventory
+
+            $candidate.Selectable.Count | Should -Be 1
+            $candidate.Unavailable.Count | Should -Be 1
+            $candidate.Unavailable[0].Reason | Should -Match 'Doppelte Template-ID'
+        }
+
+        It 'keeps the exact template ID, version and assignment counts on every candidate' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+            $lab = @($candidate.Selectable | Where-Object { $_.DisplayName -eq 'LAB-DirectoryReaders' })[0]
+
+            $lab.TemplateId | Should -BeExactly 'add3c948-da6c-44d0-ba18-92d1c896c95c'
+            $lab.Version | Should -Be 1
+            $lab.TemplateManagementState | Should -BeExactly 'UntrackedTemplate'
+            $lab.RoleCount | Should -Be 1
+            $lab.ApplicationCount | Should -Be 0
+            [object]::ReferenceEquals(
+                $lab.Template,
+                @((New-ConfirmedInventory) | Where-Object { $_.DisplayName -eq 'LAB-DirectoryReaders' })[0]
+            ) | Should -BeFalse
+        }
+
+        It 'does not confuse two templates that share a display name' {
+            $inventory = @(
+                (New-DeploymentInventoryEntry -Id 'first-id' -DisplayName 'Same Name' -Version 1)
+                (New-DeploymentInventoryEntry -Id 'second-id' -DisplayName 'Same Name' -Version 2)
+            )
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template $inventory
+
+            $candidate.Selectable.Count | Should -Be 2
+            @($candidate.Selectable | ForEach-Object { $_.TemplateId }) | Should -Be @('first-id', 'second-id')
+        }
+    }
+
+    Context 'selection screen' {
+        It 'renders numbered UntrackedTemplate entries and the unavailable section' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+            $captured = @(Write-GovernanceTemplateDeploymentSelection -Candidate $candidate *>&1)
+            $lines = @(Get-DeploymentLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'TEMPLATE BEREITSTELLEN'
+            $lines | Should -Contain 'NICHT NACHVERFOLGTE TEMPLATES'
+            $joined | Should -Match '\[1\] App-Tier1-Demo-AppTemplate-01\s+\| v2'
+            $joined | Should -Match '\[2\] LAB-DirectoryReaders\s+\| v1'
+            $joined | Should -Match '\[3\] Nikita''s App\s+\| v1'
+            $lines | Should -Contain 'NICHT AUSWÄHLBAR'
+            $lines | Should -Contain '[H] Zurück'
+        }
+
+        It 'never assigns a number to an unavailable entry' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+            $captured = @(Write-GovernanceTemplateDeploymentSelection -Candidate $candidate *>&1)
+            $lines = @(Get-DeploymentLine -Output $captured)
+
+            @($lines | Where-Object { $_ -match '^\[\d+\] .*Bnk-Tier' }).Count | Should -Be 0
+            @($lines | Where-Object { $_ -match '^\[\d+\] .*Default' }).Count | Should -Be 0
+        }
+
+        It 'reports an empty selection list without inventing entries' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template @(
+                (New-DeploymentInventoryEntry -Id 'default' -DisplayName 'Default' -State 'DefaultTemplate')
+            )
+            $captured = @(Write-GovernanceTemplateDeploymentSelection -Candidate $candidate *>&1)
+            $joined = @(Get-DeploymentLine -Output $captured) -join [Environment]::NewLine
+
+            $joined | Should -Match 'Keine bereitstellbaren nicht nachverfolgten Templates'
+            $joined | Should -Not -Match '\[1\]'
+        }
+    }
+
+    Context 'selection result' {
+        It 'shows the exact identity of the selected template' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+            $lab = @($candidate.Selectable | Where-Object { $_.DisplayName -eq 'LAB-DirectoryReaders' })[0]
+            $captured = @(Write-GovernanceTemplateDeploymentSelectionResult -Selection $lab *>&1)
+            $lines = @(Get-DeploymentLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'TEMPLATE AUSGEWÄHLT'
+            $lines | Should -Contain 'Template: LAB-DirectoryReaders'
+            $lines | Should -Contain 'Version: 1'
+            $lines | Should -Contain 'Template-ID: add3c948-da6c-44d0-ba18-92d1c896c95c'
+            $lines | Should -Contain 'Klassifikation: UntrackedTemplate'
+            $joined | Should -Match 'Zielauswahl und Bereitstellung werden in einer späteren Aufgabe implementiert'
+            $lines | Should -Contain '[Z] Zurück zur Template-Auswahl'
+            $lines | Should -Contain '[H] Hauptmenü'
+        }
+
+        It 'never claims that a relationship was created' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+            $captured = @(Write-GovernanceTemplateDeploymentSelectionResult -Selection $candidate.Selectable[0] *>&1)
+            $joined = @(Get-DeploymentLine -Output $captured) -join [Environment]::NewLine
+
+            $joined | Should -Not -Match 'Beziehung erstellt'
+            $joined | Should -Not -Match 'bereitgestellt'
+            $joined | Should -Not -Match 'Request angelegt'
+        }
+    }
+
+    Context 'selection input' {
+        It 'resolves a valid number to the exact template ID' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+            $ui = New-DeploymentHostUi -Answer @('2')
+            $result = Read-GovernanceTemplateDeploymentSelection -Candidate $candidate -HostUi $ui
+
+            $result.Decision | Should -BeExactly 'Selected'
+            $result.Selection.TemplateId | Should -BeExactly 'add3c948-da6c-44d0-ba18-92d1c896c95c'
+        }
+
+        It 'rejects an invalid number and repeats the prompt' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+            $ui = New-DeploymentHostUi -Answer @('99', '1')
+            $captured = @(Read-GovernanceTemplateDeploymentSelection -Candidate $candidate -HostUi $ui *>&1)
+            $result = @($captured | Where-Object { $null -ne $_.PSObject.Properties['Decision'] })[0]
+            $joined = @(Get-DeploymentLine -Output $captured) -join [Environment]::NewLine
+
+            $result.Decision | Should -BeExactly 'Selected'
+            $result.Selection.TemplateId | Should -BeExactly 'e403fe2e-18cb-4e2e-b8d5-c9888e0f8d57'
+            $joined | Should -Match 'Bitte eine Nummer zwischen 1 und 3'
+        }
+
+        It 'rejects a non-numeric answer' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+            $ui = New-DeploymentHostUi -Answer @('abc', '3')
+            $captured = @(Read-GovernanceTemplateDeploymentSelection -Candidate $candidate -HostUi $ui *>&1)
+            $result = @($captured | Where-Object { $null -ne $_.PSObject.Properties['Decision'] })[0]
+
+            $result.Decision | Should -BeExactly 'Selected'
+            $result.Selection.TemplateId | Should -BeExactly 'nikita-app-id'
+        }
+
+        It 'does not select a template on empty input' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+            $ui = New-DeploymentHostUi -Answer @('')
+            $result = Read-GovernanceTemplateDeploymentSelection -Candidate $candidate -HostUi $ui
+
+            $result.Decision | Should -BeExactly 'Back'
+            $result.Selection | Should -BeNullOrEmpty
+        }
+
+        It 'returns to the completion screen on H' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+            $ui = New-DeploymentHostUi -Answer @('H')
+            $result = Read-GovernanceTemplateDeploymentSelection -Candidate $candidate -HostUi $ui
+
+            $result.Decision | Should -BeExactly 'Back'
+            $result.Selection | Should -BeNullOrEmpty
+        }
+    }
+
+    Context 'completion screen integration' {
+        It 'offers [B] for visible option 2 when the inventory is supplied' {
+            $inventory = New-ConfirmedInventory
+            $ui = New-DeploymentHostUi -Answer @('H')
+            $captured = @(
+                Show-GovernanceOperationCompletion `
+                    -OperationName 'Governance Policy Templates anzeigen' `
+                    -Outcome 'Erfolgreich' `
+                    -Summary @([pscustomobject]@{ Label = 'Templates gefunden'; Count = 7; Optional = $false }) `
+                    -Selection '2' `
+                    -DeploymentTemplate $inventory `
+                    -HostUi $ui *>&1
+            )
+            $lines = @(Get-DeploymentLine -Output $captured)
+
+            $lines | Should -Contain '[B] Template bereitstellen'
+            $lines | Should -Contain '[D] Ausgabedetails'
+            $lines | Should -Contain '[H] Hauptmenü'
+        }
+
+        It 'does not offer [B] for option 2 without a supplied inventory' {
+            $ui = New-DeploymentHostUi -Answer @('H')
+            $captured = @(
+                Show-GovernanceOperationCompletion `
+                    -OperationName 'Governance Policy Templates anzeigen' `
+                    -Outcome 'Erfolgreich' `
+                    -Selection '2' `
+                    -HostUi $ui *>&1
+            )
+            $lines = @(Get-DeploymentLine -Output $captured)
+
+            $lines | Should -Not -Contain '[B] Template bereitstellen'
+            $lines | Should -Contain '[D] Ausgabedetails'
+        }
+
+        It 'does not offer [B] for any other visible option' {
+            foreach ($selection in @('1', '3', '4', '5', '6')) {
+                $ui = New-DeploymentHostUi -Answer @('H')
+                $captured = @(
+                    Show-GovernanceOperationCompletion `
+                        -OperationName 'Test' `
+                        -Outcome 'Erfolgreich' `
+                        -Selection $selection `
+                        -DeploymentTemplate (New-ConfirmedInventory) `
+                        -HostUi $ui *>&1
+                )
+                $lines = @(Get-DeploymentLine -Output $captured)
+
+                $lines | Should -Not -Contain '[B] Template bereitstellen' -Because "Option $selection must not offer [B]"
+            }
+        }
+
+        It 'opens the selection screen on B and returns to the completion screen' {
+            $inventory = New-ConfirmedInventory
+            $ui = New-DeploymentHostUi -Answer @('B', 'H', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion `
+                    -OperationName 'Governance Policy Templates anzeigen' `
+                    -Outcome 'Erfolgreich' `
+                    -Selection '2' `
+                    -DeploymentTemplate $inventory `
+                    -HostUi $ui *>&1
+            )
+            $lines = @(Get-DeploymentLine -Output $captured)
+
+            $lines | Should -Contain 'TEMPLATE BEREITSTELLEN'
+            # Der Abschlussblock erscheint nach der Rückkehr erneut mit denselben Angaben.
+            @($lines | Where-Object { $_ -eq 'AUSGABE ABGESCHLOSSEN' }).Count | Should -Be 2
+        }
+
+        It 'keeps [D] Ausgabedetails available next to [B]' {
+            $inventory = New-ConfirmedInventory
+            $ui = New-DeploymentHostUi -Answer @('D', 'Z', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion `
+                    -OperationName 'Governance Policy Templates anzeigen' `
+                    -Outcome 'Erfolgreich' `
+                    -Selection '2' `
+                    -Result ([pscustomobject]@{ Output = $inventory }) `
+                    -Context ([pscustomobject]@{ GoverningTenantFqdn = 'master.example.com'; Template = $inventory }) `
+                    -DeploymentTemplate $inventory `
+                    -HostUi $ui *>&1
+            )
+            $lines = @(Get-DeploymentLine -Output $captured)
+
+            $lines | Should -Contain '[D] Ausgabedetails'
+            $lines | Should -Contain '[Z] Zurück zur Zusammenfassung'
+        }
+
+        It 'warns about the available actions when the answer is invalid' {
+            $inventory = New-ConfirmedInventory
+            $ui = New-DeploymentHostUi -Answer @('X', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion `
+                    -OperationName 'Governance Policy Templates anzeigen' `
+                    -Outcome 'Erfolgreich' `
+                    -Selection '2' `
+                    -DeploymentTemplate $inventory `
+                    -HostUi $ui *>&1
+            )
+            $joined = @(Get-DeploymentLine -Output $captured) -join [Environment]::NewLine
+
+            $joined | Should -Match 'Bitte \[B\] für die Template-Auswahl, \[D\] für die Ausgabedetails oder \[H\]'
+        }
+    }
+
+    Context 'read-only guarantees' {
+        It 'never calls Graph, authentication or PIM during candidate resolution and selection' {
+            Mock Invoke-MgGraphRequest { throw 'Die Template-Auswahl darf keinen Graph-Aufruf auslösen.' }
+            Mock Connect-AzureApiEngine { throw 'Die Template-Auswahl darf keine Anmeldung auslösen.' }
+            Mock New-AzureApiEngine { throw 'Die Template-Auswahl darf keine Engine erzeugen.' }
+            Mock Invoke-GovernanceToolkitScript { throw 'Die Template-Auswahl darf kein Skript erneut ausführen.' }
+
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+            $ui = New-DeploymentHostUi -Answer @('1', 'Z', 'H')
+            $null = Show-GovernanceTemplateDeploymentSelection -Template (New-ConfirmedInventory) -HostUi $ui
+
+            $candidate.Selectable.Count | Should -Be 3
+            Should -Invoke Invoke-MgGraphRequest -Times 0 -Exactly
+            Should -Invoke Connect-AzureApiEngine -Times 0 -Exactly
+            Should -Invoke New-AzureApiEngine -Times 0 -Exactly
+            Should -Invoke Invoke-GovernanceToolkitScript -Times 0 -Exactly
+        }
+
+        It 'never creates a request or mutates a relationship' {
+            Mock New-GovernanceRequest { throw 'Die Template-Auswahl darf keinen Request anlegen.' }
+            Mock Invoke-GovernanceMaintenanceRequestCreation { throw 'Die Template-Auswahl darf keine Request-Erstellung starten.' }
+            Mock Invoke-GovernanceMaintenanceUpdate { throw 'Die Template-Auswahl darf Option [5] nicht aufrufen.' }
+            Mock Invoke-GovernanceRelationshipComparison { throw 'Die Template-Auswahl darf keinen Vergleich starten.' }
+
+            $ui = New-DeploymentHostUi -Answer @('2', 'H')
+            $null = Show-GovernanceTemplateDeploymentSelection -Template (New-ConfirmedInventory) -HostUi $ui
+
+            Should -Invoke New-GovernanceRequest -Times 0 -Exactly
+            Should -Invoke Invoke-GovernanceMaintenanceRequestCreation -Times 0 -Exactly
+            Should -Invoke Invoke-GovernanceMaintenanceUpdate -Times 0 -Exactly
+            Should -Invoke Invoke-GovernanceRelationshipComparison -Times 0 -Exactly
+        }
+
+        It 'keeps the structured inventory unchanged' {
+            $inventory = New-ConfirmedInventory
+            $before = @($inventory | ForEach-Object { "$($_.Id)|$($_.DisplayName)|$($_.Version)|$($_.TemplateManagementState)" })
+            $ui = New-DeploymentHostUi -Answer @('1', 'Z', 'H')
+            $null = Show-GovernanceTemplateDeploymentSelection -Template $inventory -HostUi $ui
+            $after = @($inventory | ForEach-Object { "$($_.Id)|$($_.DisplayName)|$($_.Version)|$($_.TemplateManagementState)" })
+
+            $after | Should -Be $before
+        }
+
+        It 'reuses the supplied inventory without reloading it' {
+            Mock Get-GovernanceTemplateInventory { throw 'Das Inventar darf nicht erneut gelesen werden.' }
+            Mock Get-ManagedTemplate { throw 'Das Inventar darf nicht erneut gelesen werden.' }
+
+            $ui = New-DeploymentHostUi -Answer @('1', 'Z', '2', 'H')
+            $null = Show-GovernanceTemplateDeploymentSelection -Template (New-ConfirmedInventory) -HostUi $ui
+
+            Should -Invoke Get-GovernanceTemplateInventory -Times 0 -Exactly
+            Should -Invoke Get-ManagedTemplate -Times 0 -Exactly
+        }
+    }
+
+    Context 'normal inventory presentation is unchanged' {
+        It 'keeps the option 2 inventory unnumbered' {
+            $inventory = New-ConfirmedInventory
+            $captured = @(
+                Write-GovernanceTemplateList `
+                    -GoverningTenantFqdn 'master.example.com' `
+                    -Template $inventory `
+                    -Scope All *>&1
+            )
+            $lines = @(Get-DeploymentLine -Output $captured)
+
+            @($lines | Where-Object { $_ -match '^\[\d+\]' }).Count | Should -Be 0
+            $lines | Should -Contain 'TEMPLATE-INVENTAR'
+            $lines | Should -Contain 'NICHT NACHVERFOLGT'
+        }
+    }
+}
+
+Describe 'Template deployment target selection in option 2 (task 5)' {
+    BeforeAll {
+        function New-TargetMember {
+            param(
+                [string] $Name = 'Member002',
+                [string] $Fqdn = 'member002.onmicrosoft.com',
+                [string] $TenantId = '00000000-0000-0000-0000-0000000000b2',
+                [string] $Group = 'tenantGroupBank',
+                [string] $State = 'Configured',
+                [bool] $Resolved = $true,
+                [string] $Error = ''
+            )
+
+            return [pscustomobject]@{
+                MemberName            = $Name
+                MemberTenantFqdn      = $Fqdn
+                TenantPrimaryDomain   = $Fqdn
+                TenantId              = $TenantId
+                MemberTenantId        = $TenantId
+                Group                 = $Group
+                Prefix                = 'Bnk'
+                Groups                = @($Group)
+                ConfigurationState    = $State
+                ConfigurationResolved = $Resolved
+                ConfigurationError    = $Error
+            }
+        }
+
+        function New-TargetCandidate {
+            param(
+                [string] $TenantId,
+                [string] $Status = 'AlreadyOnboarded'
+            )
+
+            return [pscustomobject]@{
+                MemberName       = 'Member'
+                MemberTenantFqdn = 'member.onmicrosoft.com'
+                MemberTenantId   = $TenantId
+                Status           = $Status
+            }
+        }
+
+        function New-TargetGroup {
+            param(
+                [string] $Name = 'tenantGroupBank',
+                [string] $Prefix = 'Bnk'
+            )
+
+            return [pscustomobject]@{
+                Name    = $Name
+                Prefix  = $Prefix
+                Entries = @()
+            }
+        }
+
+        function New-TargetTemplate {
+            param(
+                [string] $Id = 'add3c948-da6c-44d0-ba18-92d1c896c95c',
+                [string] $Name = 'LAB-DirectoryReaders',
+                [object] $Version = 1
+            )
+
+            return [pscustomobject]@{
+                Template                = $null
+                TemplateId              = $Id
+                DisplayName             = $Name
+                Version                 = $Version
+                TemplateManagementState = 'UntrackedTemplate'
+                RoleCount               = 1
+                ApplicationCount        = 0
+                Reason                  = ''
+            }
+        }
+
+        function New-TargetHostUi {
+            param([string[]] $Answer = @())
+
+            $queue = [System.Collections.Generic.Queue[string]]::new()
+
+            foreach ($entry in @($Answer)) {
+                $queue.Enqueue([string] $entry)
+            }
+
+            $script:TargetUiQueue = $queue
+            $ui = [pscustomobject]@{}
+            $ui | Add-Member -MemberType ScriptMethod -Name ReadLine -Value {
+                if ($script:TargetUiQueue.Count -gt 0) {
+                    return $script:TargetUiQueue.Dequeue()
+                }
+
+                return $null
+            }
+
+            return $ui
+        }
+
+        function Get-TargetLine {
+            param([object[]] $Output)
+
+            return @(Get-CapturedConsoleLines -Output $Output | ForEach-Object { $_.Trim() })
+        }
+
+        # Standardwelt: zwei onboardete Bank-Member, ein onboardeter Inhouse-Member und drei ausgeschlossene Member.
+        function New-TargetWorld {
+            $members = @(
+                (New-TargetMember -Name 'Member002' -Fqdn 'm365x61557987.onmicrosoft.com' -TenantId '00000000-0000-0000-0000-0000000000b2')
+                (New-TargetMember -Name 'Member003' -Fqdn 'member003.onmicrosoft.com' -TenantId '00000000-0000-0000-0000-0000000000b3')
+                (New-TargetMember -Name 'Member004' -Fqdn 'member004.onmicrosoft.com' -TenantId '00000000-0000-0000-0000-0000000000b4' -Group 'tenantGroupInhouse')
+                (New-TargetMember -Name 'Ambiguous' -Fqdn 'amb.example.com' -TenantId '00000000-0000-0000-0000-0000000000b5' -State 'AmbiguousMemberConfiguration' -Resolved $false -Error 'Der Member steht in mehreren Tenant-Gruppen.')
+                (New-TargetMember -Name 'Unresolved' -Fqdn 'unres.example.com' -TenantId '' -Resolved $false -Error 'Die Member-Identität ist nicht eindeutig aufgelöst.')
+                (New-TargetMember -Name 'NotOnboarded' -Fqdn 'notonb.example.com' -TenantId '00000000-0000-0000-0000-0000000000b6')
+            )
+            $candidates = @(
+                (New-TargetCandidate -TenantId '00000000-0000-0000-0000-0000000000b2')
+                (New-TargetCandidate -TenantId '00000000-0000-0000-0000-0000000000b3')
+                (New-TargetCandidate -TenantId '00000000-0000-0000-0000-0000000000b4')
+                (New-TargetCandidate -TenantId '00000000-0000-0000-0000-0000000000b6' -Status 'NotOnboarded')
+            )
+            $groups = @(
+                (New-TargetGroup -Name 'tenantGroupBank' -Prefix 'Bnk')
+                (New-TargetGroup -Name 'tenantGroupInhouse' -Prefix 'Atr')
+                (New-TargetGroup -Name 'tenantGroupResource' -Prefix 'Rss')
+            )
+
+            return [pscustomobject]@{
+                Member    = $members
+                Candidate = $candidates
+                Group     = $groups
+                Template  = New-TargetTemplate
+            }
+        }
+    }
+
+    BeforeEach {
+        $script:ConsoleWidthOverride = 120
+    }
+
+    Context 'target member evaluation' {
+        It 'marks a configured and onboarded Member as eligible' {
+            $world = New-TargetWorld
+            $evaluated = @(
+                Get-GovernanceTemplateDeploymentTargetMember `
+                    -ConfiguredMember $world.Member `
+                    -OnboardingCandidate $world.Candidate
+            )
+            $member002 = @($evaluated | Where-Object { $_.MemberName -eq 'Member002' })[0]
+
+            $member002.Eligible | Should -BeTrue
+            $member002.ExclusionCode | Should -BeExactly ''
+            $member002.MemberTenantId | Should -BeExactly '00000000-0000-0000-0000-0000000000b2'
+        }
+
+        It 'excludes an ambiguous Member with its configuration reason' {
+            $world = New-TargetWorld
+            $evaluated = @(
+                Get-GovernanceTemplateDeploymentTargetMember `
+                    -ConfiguredMember $world.Member `
+                    -OnboardingCandidate $world.Candidate
+            )
+            $ambiguous = @($evaluated | Where-Object { $_.MemberName -eq 'Ambiguous' })[0]
+
+            $ambiguous.Eligible | Should -BeFalse
+            $ambiguous.ExclusionCode | Should -BeExactly 'MemberConfigurationAmbiguous'
+            $ambiguous.ExclusionReason | Should -Match 'mehreren Tenant-Gruppen'
+        }
+
+        It 'excludes an unresolved Member' {
+            $world = New-TargetWorld
+            $evaluated = @(
+                Get-GovernanceTemplateDeploymentTargetMember `
+                    -ConfiguredMember $world.Member `
+                    -OnboardingCandidate $world.Candidate
+            )
+            $unresolved = @($evaluated | Where-Object { $_.MemberName -eq 'Unresolved' })[0]
+
+            $unresolved.Eligible | Should -BeFalse
+            $unresolved.ExclusionCode | Should -BeExactly 'MemberIdentityUnresolved'
+        }
+
+        It 'excludes a not-onboarded Member' {
+            $world = New-TargetWorld
+            $evaluated = @(
+                Get-GovernanceTemplateDeploymentTargetMember `
+                    -ConfiguredMember $world.Member `
+                    -OnboardingCandidate $world.Candidate
+            )
+            $notOnboarded = @($evaluated | Where-Object { $_.MemberName -eq 'NotOnboarded' })[0]
+
+            $notOnboarded.Eligible | Should -BeFalse
+            $notOnboarded.ExclusionCode | Should -BeExactly 'MemberNotOnboarded'
+        }
+
+        It 'excludes every Member as unverified when no onboarding state is supplied' {
+            $world = New-TargetWorld
+            $evaluated = @(Get-GovernanceTemplateDeploymentTargetMember -ConfiguredMember $world.Member)
+
+            @($evaluated | Where-Object { $_.Eligible }).Count | Should -Be 0
+            @($evaluated | Where-Object { $_.ExclusionCode -eq 'OnboardingStateUnverified' }).Count |
+                Should -BeGreaterThan 0
+        }
+
+        It 'excludes a Member whose onboarding resolution failed' {
+            $members = @(New-TargetMember -Name 'Failed' -TenantId '00000000-0000-0000-0000-0000000000b7')
+            $candidates = @(New-TargetCandidate -TenantId '00000000-0000-0000-0000-0000000000b7' -Status 'ResolutionFailed')
+            $evaluated = @(
+                Get-GovernanceTemplateDeploymentTargetMember `
+                    -ConfiguredMember $members `
+                    -OnboardingCandidate $candidates
+            )
+
+            $evaluated[0].Eligible | Should -BeFalse
+            $evaluated[0].ExclusionCode | Should -BeExactly 'OnboardingStateUnverified'
+        }
+
+        It 'excludes a Member whose Tenant ID is shared by two FQDNs' {
+            $members = @(
+                (New-TargetMember -Name 'First' -Fqdn 'first.example.com' -TenantId '00000000-0000-0000-0000-0000000000b8')
+                (New-TargetMember -Name 'Second' -Fqdn 'second.example.com' -TenantId '00000000-0000-0000-0000-0000000000b8')
+            )
+            $candidates = @(New-TargetCandidate -TenantId '00000000-0000-0000-0000-0000000000b8')
+            $evaluated = @(
+                Get-GovernanceTemplateDeploymentTargetMember `
+                    -ConfiguredMember $members `
+                    -OnboardingCandidate $candidates
+            )
+
+            @($evaluated | Where-Object { $_.Eligible }).Count | Should -Be 0
+            @($evaluated | Where-Object { $_.ExclusionCode -eq 'MemberIdentityUnresolved' }).Count | Should -Be 2
+        }
+
+        It 'never removes an excluded Member from the evaluation result' {
+            $world = New-TargetWorld
+            $evaluated = @(
+                Get-GovernanceTemplateDeploymentTargetMember `
+                    -ConfiguredMember $world.Member `
+                    -OnboardingCandidate $world.Candidate
+            )
+
+            $evaluated.Count | Should -Be $world.Member.Count
+        }
+    }
+
+    Context 'target contract' {
+        It 'resolves a single Member to its exact Tenant ID' {
+            $world = New-TargetWorld
+            $evaluated = @(
+                Get-GovernanceTemplateDeploymentTargetMember `
+                    -ConfiguredMember $world.Member `
+                    -OnboardingCandidate $world.Candidate
+            )
+            $target = New-GovernanceTemplateDeploymentTarget `
+                -Template $world.Template `
+                -DeploymentScope 'SingleMember' `
+                -SelectedMemberTenantId '00000000-0000-0000-0000-0000000000b2' `
+                -Member $evaluated
+
+            $target.DeploymentScope | Should -BeExactly 'SingleMember'
+            $target.SelectedTenantGroup | Should -BeExactly ''
+            $target.TargetMemberTenantIds | Should -Be @('00000000-0000-0000-0000-0000000000b2')
+            $target.EligibleMembers.Count | Should -Be 1
+            $target.ExcludedMembers.Count | Should -Be 0
+        }
+
+        It 'resolves a Tenant group to all eligible Members of that group only' {
+            $world = New-TargetWorld
+            $evaluated = @(
+                Get-GovernanceTemplateDeploymentTargetMember `
+                    -ConfiguredMember $world.Member `
+                    -OnboardingCandidate $world.Candidate
+            )
+            $target = New-GovernanceTemplateDeploymentTarget `
+                -Template $world.Template `
+                -DeploymentScope 'TenantGroup' `
+                -SelectedTenantGroup 'tenantGroupBank' `
+                -Member $evaluated
+
+            $target.DeploymentScope | Should -BeExactly 'TenantGroup'
+            $target.SelectedTenantGroup | Should -BeExactly 'tenantGroupBank'
+            $target.TargetMemberTenantIds | Should -Be @(
+                '00000000-0000-0000-0000-0000000000b2'
+                '00000000-0000-0000-0000-0000000000b3'
+            )
+            # Kein Übergriff auf die Inhouse-Gruppe.
+            $target.TargetMemberTenantIds | Should -Not -Contain '00000000-0000-0000-0000-0000000000b4'
+        }
+
+        It 'reports excluded Members of the selected group with their reasons' {
+            $world = New-TargetWorld
+            $evaluated = @(
+                Get-GovernanceTemplateDeploymentTargetMember `
+                    -ConfiguredMember $world.Member `
+                    -OnboardingCandidate $world.Candidate
+            )
+            $target = New-GovernanceTemplateDeploymentTarget `
+                -Template $world.Template `
+                -DeploymentScope 'TenantGroup' `
+                -SelectedTenantGroup 'tenantGroupBank' `
+                -Member $evaluated
+
+            $target.ExcludedMembers.Count | Should -Be 3
+            $target.ExclusionReasons | Should -Contain 'MemberConfigurationAmbiguous'
+            $target.ExclusionReasons | Should -Contain 'MemberIdentityUnresolved'
+            $target.ExclusionReasons | Should -Contain 'MemberNotOnboarded'
+        }
+
+        It 'returns no target IDs for an empty group' {
+            $world = New-TargetWorld
+            $evaluated = @(
+                Get-GovernanceTemplateDeploymentTargetMember `
+                    -ConfiguredMember $world.Member `
+                    -OnboardingCandidate $world.Candidate
+            )
+            $target = New-GovernanceTemplateDeploymentTarget `
+                -Template $world.Template `
+                -DeploymentScope 'TenantGroup' `
+                -SelectedTenantGroup 'tenantGroupResource' `
+                -Member $evaluated
+
+            @($target.TargetMemberTenantIds).Count | Should -Be 0
+            @($target.EligibleMembers).Count | Should -Be 0
+            @($target.ExcludedMembers).Count | Should -Be 0
+        }
+
+        It 'returns an empty target list when every Member of the group is excluded' {
+            $members = @(
+                (New-TargetMember -Name 'A' -TenantId '00000000-0000-0000-0000-0000000000c1' -State 'AmbiguousMemberConfiguration' -Resolved $false)
+                (New-TargetMember -Name 'B' -TenantId '00000000-0000-0000-0000-0000000000c2' -Resolved $false)
+            )
+            $evaluated = @(Get-GovernanceTemplateDeploymentTargetMember -ConfiguredMember $members)
+            $target = New-GovernanceTemplateDeploymentTarget `
+                -Template (New-TargetTemplate) `
+                -DeploymentScope 'TenantGroup' `
+                -SelectedTenantGroup 'tenantGroupBank' `
+                -Member $evaluated
+
+            @($target.TargetMemberTenantIds).Count | Should -Be 0
+            @($target.EligibleMembers).Count | Should -Be 0
+            @($target.ExcludedMembers).Count | Should -Be 2
+        }
+
+        It 'removes duplicate Tenant IDs from the target list' {
+            $members = @(
+                (New-TargetMember -Name 'A' -Fqdn 'a.example.com' -TenantId '00000000-0000-0000-0000-0000000000d1')
+                (New-TargetMember -Name 'B' -Fqdn 'b.example.com' -TenantId '00000000-0000-0000-0000-0000000000d1')
+            )
+            $candidates = @(New-TargetCandidate -TenantId '00000000-0000-0000-0000-0000000000d1')
+            $evaluated = @(
+                Get-GovernanceTemplateDeploymentTargetMember `
+                    -ConfiguredMember $members `
+                    -OnboardingCandidate $candidates
+            )
+            $target = New-GovernanceTemplateDeploymentTarget `
+                -Template (New-TargetTemplate) `
+                -DeploymentScope 'TenantGroup' `
+                -SelectedTenantGroup 'tenantGroupBank' `
+                -Member $evaluated
+
+            @($target.TargetMemberTenantIds).Count | Should -Be 0
+        }
+
+        It 'preserves the template identity and classification in the target contract' {
+            $world = New-TargetWorld
+            $evaluated = @(
+                Get-GovernanceTemplateDeploymentTargetMember `
+                    -ConfiguredMember $world.Member `
+                    -OnboardingCandidate $world.Candidate
+            )
+            $target = New-GovernanceTemplateDeploymentTarget `
+                -Template $world.Template `
+                -DeploymentScope 'SingleMember' `
+                -SelectedMemberTenantId '00000000-0000-0000-0000-0000000000b2' `
+                -Member $evaluated
+
+            $target.TemplateId | Should -BeExactly 'add3c948-da6c-44d0-ba18-92d1c896c95c'
+            $target.TemplateVersion | Should -Be 1
+            $target.TemplateManagementState | Should -BeExactly 'UntrackedTemplate'
+        }
+
+        It 'keeps the target contract fields complete' {
+            $world = New-TargetWorld
+            $evaluated = @(
+                Get-GovernanceTemplateDeploymentTargetMember `
+                    -ConfiguredMember $world.Member `
+                    -OnboardingCandidate $world.Candidate
+            )
+            $target = New-GovernanceTemplateDeploymentTarget `
+                -Template $world.Template `
+                -DeploymentScope 'TenantGroup' `
+                -SelectedTenantGroup 'tenantGroupBank' `
+                -Member $evaluated
+            $names = @($target.PSObject.Properties.Name)
+
+            foreach ($field in @(
+                    'TemplateId'
+                    'TemplateVersion'
+                    'TemplateManagementState'
+                    'DeploymentScope'
+                    'SelectedTenantGroup'
+                    'TargetMemberTenantIds'
+                    'EligibleMembers'
+                    'ExcludedMembers'
+                    'ExclusionReasons'
+                )) {
+                $names | Should -Contain $field
+            }
+        }
+    }
+
+    Context 'scope menu and selection screens' {
+        It 'renders the scope menu without preselecting a scope' {
+            $captured = @(Write-GovernanceTemplateDeploymentScopeMenu -Template (New-TargetTemplate) *>&1)
+            $lines = @(Get-TargetLine -Output $captured)
+
+            $lines | Should -Contain 'BEREITSTELLUNGSUMFANG'
+            $lines | Should -Contain 'Template: LAB-DirectoryReaders | v1'
+            $lines | Should -Contain '[1] Einen bestimmten Member auswählen'
+            $lines | Should -Contain '[2] Eine Tenant-Gruppe auswählen'
+            $lines | Should -Contain '[H] Zurück'
+        }
+
+        It 'renders numbered eligible Members and unnumbered excluded Members' {
+            $world = New-TargetWorld
+            $evaluated = @(
+                Get-GovernanceTemplateDeploymentTargetMember `
+                    -ConfiguredMember $world.Member `
+                    -OnboardingCandidate $world.Candidate
+            )
+            $captured = @(Write-GovernanceTemplateDeploymentMemberSelection -Member $evaluated *>&1)
+            $lines = @(Get-TargetLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'ZIEL-MEMBER'
+            $joined | Should -Match '\[1\] Member002 \| m365x61557987\.onmicrosoft\.com'
+            $joined | Should -Match '\[2\] Member003 \| member003\.onmicrosoft\.com'
+            $joined | Should -Match '\[3\] Member004 \| member004\.onmicrosoft\.com'
+            $lines | Should -Contain 'NICHT AUSWÄHLBAR'
+            @($lines | Where-Object { $_ -match '^\[\d+\] .*Ambiguous' }).Count | Should -Be 0
+        }
+
+        It 'renders the configured Tenant groups with their short labels' {
+            $world = New-TargetWorld
+            $captured = @(Write-GovernanceTemplateDeploymentGroupSelection -TenantGroup $world.Group *>&1)
+            $lines = @(Get-TargetLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'TENANT-GRUPPE AUSWÄHLEN'
+            $joined | Should -Match '\[1\] Bank\s+\| tenantGroupBank'
+            $joined | Should -Match '\[2\] Inhouse\s+\| tenantGroupInhouse'
+            $joined | Should -Match '\[3\] Resource\s+\| tenantGroupResource'
+        }
+
+        It 'renders the single-Member target result' {
+            $world = New-TargetWorld
+            $evaluated = @(
+                Get-GovernanceTemplateDeploymentTargetMember `
+                    -ConfiguredMember $world.Member `
+                    -OnboardingCandidate $world.Candidate
+            )
+            $target = New-GovernanceTemplateDeploymentTarget `
+                -Template $world.Template `
+                -DeploymentScope 'SingleMember' `
+                -SelectedMemberTenantId '00000000-0000-0000-0000-0000000000b2' `
+                -Member $evaluated
+            $captured = @(
+                Write-GovernanceTemplateDeploymentTargetResult -Target $target -Template $world.Template *>&1
+            )
+            $lines = @(Get-TargetLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'ZIELAUSWAHL ABGESCHLOSSEN'
+            $lines | Should -Contain 'Umfang: Einzelner Member'
+            $lines | Should -Contain 'Ziel: Member002'
+            $lines | Should -Contain 'Member-Tenant-ID: 00000000-0000-0000-0000-0000000000b2'
+            $joined | Should -Match 'Ausgewählte Member: 1 \| Ausgeschlossen: 0'
+            $joined | Should -Match 'Bereitstellungsplanung wird in Task 6 implementiert'
+            $lines | Should -Contain '[Z] Zurück zur Zielauswahl'
+            $lines | Should -Contain '[H] Hauptmenü'
+        }
+
+        It 'renders the Tenant-group target result with the exclusion breakdown' {
+            $world = New-TargetWorld
+            $evaluated = @(
+                Get-GovernanceTemplateDeploymentTargetMember `
+                    -ConfiguredMember $world.Member `
+                    -OnboardingCandidate $world.Candidate
+            )
+            $target = New-GovernanceTemplateDeploymentTarget `
+                -Template $world.Template `
+                -DeploymentScope 'TenantGroup' `
+                -SelectedTenantGroup 'tenantGroupBank' `
+                -Member $evaluated
+            $captured = @(
+                Write-GovernanceTemplateDeploymentTargetResult -Target $target -Template $world.Template *>&1
+            )
+            $lines = @(Get-TargetLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'Umfang: Tenant-Gruppe'
+            $lines | Should -Contain 'Gruppe: Bank | tenantGroupBank'
+            $joined | Should -Match 'Konfigurierte Member: 5 \| Bereitstellungsfähig: 2 \| Ausgeschlossen: 3'
+            $lines | Should -Contain 'AUSGESCHLOSSENE MEMBER'
+            $joined | Should -Match 'Ambiguous \| amb\.example\.com'
+        }
+
+        It 'never claims deployment is possible for an empty group' {
+            $world = New-TargetWorld
+            $evaluated = @(
+                Get-GovernanceTemplateDeploymentTargetMember `
+                    -ConfiguredMember $world.Member `
+                    -OnboardingCandidate $world.Candidate
+            )
+            $target = New-GovernanceTemplateDeploymentTarget `
+                -Template $world.Template `
+                -DeploymentScope 'TenantGroup' `
+                -SelectedTenantGroup 'tenantGroupResource' `
+                -Member $evaluated
+            $captured = @(
+                Write-GovernanceTemplateDeploymentTargetResult -Target $target -Template $world.Template *>&1
+            )
+            $joined = @(Get-TargetLine -Output $captured) -join [Environment]::NewLine
+
+            $joined | Should -Match 'kein bereitstellungsfähiges Ziel'
+            $joined | Should -Not -Match 'Beziehung erstellt'
+            $joined | Should -Not -Match 'bereitgestellt'
+        }
+    }
+
+    Context 'selection input' {
+        It 'accepts 1 for a single Member and 2 for a Tenant group' {
+            $ui1 = New-TargetHostUi -Answer @('1')
+            Read-GovernanceTemplateDeploymentScope -HostUi $ui1 | Should -BeExactly 'SingleMember'
+
+            $ui2 = New-TargetHostUi -Answer @('2')
+            Read-GovernanceTemplateDeploymentScope -HostUi $ui2 | Should -BeExactly 'TenantGroup'
+        }
+
+        It 'returns Back on H and on empty input in the scope menu' {
+            $uiH = New-TargetHostUi -Answer @('H')
+            Read-GovernanceTemplateDeploymentScope -HostUi $uiH | Should -BeExactly 'Back'
+
+            $uiEmpty = New-TargetHostUi -Answer @('')
+            Read-GovernanceTemplateDeploymentScope -HostUi $uiEmpty | Should -BeExactly 'Back'
+        }
+
+        It 'repeats the scope prompt on an invalid answer' {
+            $ui = New-TargetHostUi -Answer @('9', '2')
+            $captured = @(Read-GovernanceTemplateDeploymentScope -HostUi $ui *>&1)
+            $joined = @(Get-TargetLine -Output $captured) -join [Environment]::NewLine
+
+            $joined | Should -Match 'Bitte \[1\] für einen Member, \[2\] für eine Tenant-Gruppe oder \[H\]'
+        }
+
+        It 'resolves a valid Member number to the exact Tenant ID' {
+            $world = New-TargetWorld
+            $evaluated = @(
+                Get-GovernanceTemplateDeploymentTargetMember `
+                    -ConfiguredMember $world.Member `
+                    -OnboardingCandidate $world.Candidate
+            )
+            $ui = New-TargetHostUi -Answer @('2')
+            $result = Read-GovernanceTemplateDeploymentMemberSelection -Member $evaluated -HostUi $ui
+
+            $result.Decision | Should -BeExactly 'Selected'
+            $result.Selection.MemberTenantId | Should -BeExactly '00000000-0000-0000-0000-0000000000b3'
+        }
+
+        It 'rejects an invalid Member number and repeats the prompt' {
+            $world = New-TargetWorld
+            $evaluated = @(
+                Get-GovernanceTemplateDeploymentTargetMember `
+                    -ConfiguredMember $world.Member `
+                    -OnboardingCandidate $world.Candidate
+            )
+            $ui = New-TargetHostUi -Answer @('99', '1')
+            $captured = @(Read-GovernanceTemplateDeploymentMemberSelection -Member $evaluated -HostUi $ui *>&1)
+            $result = @($captured | Where-Object { $null -ne $_.PSObject.Properties['Decision'] })[0]
+            $joined = @(Get-TargetLine -Output $captured) -join [Environment]::NewLine
+
+            $result.Decision | Should -BeExactly 'Selected'
+            $result.Selection.MemberTenantId | Should -BeExactly '00000000-0000-0000-0000-0000000000b2'
+            $joined | Should -Match 'Bitte eine Nummer zwischen 1 und 3'
+        }
+
+        It 'does not select a Member on empty input' {
+            $world = New-TargetWorld
+            $evaluated = @(
+                Get-GovernanceTemplateDeploymentTargetMember `
+                    -ConfiguredMember $world.Member `
+                    -OnboardingCandidate $world.Candidate
+            )
+            $ui = New-TargetHostUi -Answer @('')
+            $result = Read-GovernanceTemplateDeploymentMemberSelection -Member $evaluated -HostUi $ui
+
+            $result.Decision | Should -BeExactly 'Back'
+            $result.Selection | Should -BeNullOrEmpty
+        }
+
+        It 'resolves a valid group number to the exact configured group name' {
+            $world = New-TargetWorld
+            $ui = New-TargetHostUi -Answer @('2')
+            $result = Read-GovernanceTemplateDeploymentGroupSelection -TenantGroup $world.Group -HostUi $ui
+
+            $result.Decision | Should -BeExactly 'Selected'
+            $result.Selection.Name | Should -BeExactly 'tenantGroupInhouse'
+        }
+
+        It 'rejects an invalid group number and repeats the prompt' {
+            $world = New-TargetWorld
+            $ui = New-TargetHostUi -Answer @('7', '3')
+            $captured = @(Read-GovernanceTemplateDeploymentGroupSelection -TenantGroup $world.Group -HostUi $ui *>&1)
+            $result = @($captured | Where-Object { $null -ne $_.PSObject.Properties['Decision'] })[0]
+            $joined = @(Get-TargetLine -Output $captured) -join [Environment]::NewLine
+
+            $result.Selection.Name | Should -BeExactly 'tenantGroupResource'
+            $joined | Should -Match 'Bitte eine Nummer zwischen 1 und 3'
+        }
+
+        It 'does not select a group on empty input' {
+            $world = New-TargetWorld
+            $ui = New-TargetHostUi -Answer @('')
+            $result = Read-GovernanceTemplateDeploymentGroupSelection -TenantGroup $world.Group -HostUi $ui
+
+            $result.Decision | Should -BeExactly 'Back'
+            $result.Selection | Should -BeNullOrEmpty
+        }
+    }
+
+    Context 'navigation' {
+        It 'walks template selection to scope to Member to result and back' {
+            $world = New-TargetWorld
+            $inventory = @(
+                [pscustomobject]@{
+                    Id = 'add3c948-da6c-44d0-ba18-92d1c896c95c'; DisplayName = 'LAB-DirectoryReaders'
+                    Version = 1; TemplateManagementState = 'UntrackedTemplate'
+                    RoleCount = 1; ApplicationCount = 0
+                    RoleAssignmentsAvailable = $true; ApplicationAssignmentsAvailable = $true
+                }
+            )
+            # 1 = Template, W = Zielauswahl, 1 = Member, 1 = Member002, Z = zurück, H = Hauptmenü
+            $ui = New-TargetHostUi -Answer @('1', 'W', '1', '1', 'Z', 'H')
+            $captured = @(
+                Show-GovernanceTemplateDeploymentSelection `
+                    -Template $inventory `
+                    -ConfiguredMember $world.Member `
+                    -TenantGroup $world.Group `
+                    -OnboardingCandidate $world.Candidate `
+                    -HostUi $ui *>&1
+            )
+            $lines = @(Get-TargetLine -Output $captured)
+
+            $lines | Should -Contain 'TEMPLATE BEREITSTELLEN'
+            $lines | Should -Contain 'BEREITSTELLUNGSUMFANG'
+            $lines | Should -Contain 'ZIEL-MEMBER'
+            $lines | Should -Contain 'ZIELAUSWAHL ABGESCHLOSSEN'
+            $lines | Should -Contain 'HAUPTMENÜ'
+        }
+
+        It 'returns from the target result to the scope menu with Z' {
+            $world = New-TargetWorld
+            $ui = New-TargetHostUi -Answer @('1', '1', 'Z', 'H')
+            $captured = @(
+                Show-GovernanceTemplateDeploymentTarget `
+                    -Template (New-TargetTemplate) `
+                    -ConfiguredMember $world.Member `
+                    -TenantGroup $world.Group `
+                    -OnboardingCandidate $world.Candidate `
+                    -HostUi $ui *>&1
+            )
+            $lines = @(Get-TargetLine -Output $captured)
+
+            @($lines | Where-Object { $_ -eq 'BEREITSTELLUNGSUMFANG' }).Count | Should -Be 2
+        }
+
+        It 'returns Back from the scope menu on H' {
+            $world = New-TargetWorld
+            $ui = New-TargetHostUi -Answer @('H')
+            $outcome = Show-GovernanceTemplateDeploymentTarget `
+                -Template (New-TargetTemplate) `
+                -ConfiguredMember $world.Member `
+                -TenantGroup $world.Group `
+                -OnboardingCandidate $world.Candidate `
+                -HostUi $ui
+
+            $outcome | Should -BeExactly 'Back'
+        }
+
+        It 'returns MainMenu from the target result on H' {
+            $world = New-TargetWorld
+            $ui = New-TargetHostUi -Answer @('1', '1', 'H')
+            $outcome = Show-GovernanceTemplateDeploymentTarget `
+                -Template (New-TargetTemplate) `
+                -ConfiguredMember $world.Member `
+                -TenantGroup $world.Group `
+                -OnboardingCandidate $world.Candidate `
+                -HostUi $ui
+
+            $outcome | Should -BeExactly 'MainMenu'
+        }
+
+        It 'returns to the scope menu when the Member selection is cancelled' {
+            $world = New-TargetWorld
+            $ui = New-TargetHostUi -Answer @('1', 'H', 'H')
+            $captured = @(
+                Show-GovernanceTemplateDeploymentTarget `
+                    -Template (New-TargetTemplate) `
+                    -ConfiguredMember $world.Member `
+                    -TenantGroup $world.Group `
+                    -OnboardingCandidate $world.Candidate `
+                    -HostUi $ui *>&1
+            )
+            $lines = @(Get-TargetLine -Output $captured)
+
+            @($lines | Where-Object { $_ -eq 'BEREITSTELLUNGSUMFANG' }).Count | Should -Be 2
+        }
+    }
+
+    Context 'read-only guarantees' {
+        It 'never calls Graph, authentication or PIM during target selection' {
+            Mock Invoke-MgGraphRequest { throw 'Die Zielauswahl darf keinen Graph-Aufruf auslösen.' }
+            Mock Connect-AzureApiEngine { throw 'Die Zielauswahl darf keine Anmeldung auslösen.' }
+            Mock New-AzureApiEngine { throw 'Die Zielauswahl darf keine Engine erzeugen.' }
+            Mock Invoke-GovernanceToolkitScript { throw 'Die Zielauswahl darf kein Skript erneut ausführen.' }
+
+            $world = New-TargetWorld
+            $ui = New-TargetHostUi -Answer @('2', '1', 'H')
+            $null = Show-GovernanceTemplateDeploymentTarget `
+                -Template (New-TargetTemplate) `
+                -ConfiguredMember $world.Member `
+                -TenantGroup $world.Group `
+                -OnboardingCandidate $world.Candidate `
+                -HostUi $ui
+
+            Should -Invoke Invoke-MgGraphRequest -Times 0 -Exactly
+            Should -Invoke Connect-AzureApiEngine -Times 0 -Exactly
+            Should -Invoke New-AzureApiEngine -Times 0 -Exactly
+            Should -Invoke Invoke-GovernanceToolkitScript -Times 0 -Exactly
+        }
+
+        It 'never creates a request, plan or relationship' {
+            Mock New-GovernanceRequest { throw 'Die Zielauswahl darf keinen Request anlegen.' }
+            Mock Invoke-GovernanceMaintenanceRequestCreation { throw 'Die Zielauswahl darf keine Request-Erstellung starten.' }
+            Mock Invoke-GovernanceMaintenanceUpdate { throw 'Die Zielauswahl darf Option [5] nicht aufrufen.' }
+            Mock New-GovernanceMaintenanceUpdatePlan { throw 'Die Zielauswahl darf keinen Plan erzeugen.' }
+
+            $world = New-TargetWorld
+            $ui = New-TargetHostUi -Answer @('1', '1', 'H')
+            $null = Show-GovernanceTemplateDeploymentTarget `
+                -Template (New-TargetTemplate) `
+                -ConfiguredMember $world.Member `
+                -TenantGroup $world.Group `
+                -OnboardingCandidate $world.Candidate `
+                -HostUi $ui
+
+            Should -Invoke New-GovernanceRequest -Times 0 -Exactly
+            Should -Invoke Invoke-GovernanceMaintenanceRequestCreation -Times 0 -Exactly
+            Should -Invoke Invoke-GovernanceMaintenanceUpdate -Times 0 -Exactly
+            Should -Invoke New-GovernanceMaintenanceUpdatePlan -Times 0 -Exactly
+        }
+
+        It 'keeps the configured Member metadata unchanged' {
+            $world = New-TargetWorld
+            $before = @($world.Member | ForEach-Object { "$($_.MemberName)|$($_.MemberTenantId)|$($_.Group)" })
+            $ui = New-TargetHostUi -Answer @('2', '1', 'H')
+            $null = Show-GovernanceTemplateDeploymentTarget `
+                -Template (New-TargetTemplate) `
+                -ConfiguredMember $world.Member `
+                -TenantGroup $world.Group `
+                -OnboardingCandidate $world.Candidate `
+                -HostUi $ui
+            $after = @($world.Member | ForEach-Object { "$($_.MemberName)|$($_.MemberTenantId)|$($_.Group)" })
+
+            $after | Should -Be $before
+        }
+
+        It 'does not reload the template inventory or the configuration' {
+            Mock Get-GovernanceTemplateInventory { throw 'Das Inventar darf nicht erneut gelesen werden.' }
+            Mock Get-ManagedTemplate { throw 'Das Inventar darf nicht erneut gelesen werden.' }
+            Mock Read-GovernanceConfiguration { throw 'Die Konfiguration darf nicht erneut gelesen werden.' }
+
+            $world = New-TargetWorld
+            $ui = New-TargetHostUi -Answer @('1', '1', 'H')
+            $null = Show-GovernanceTemplateDeploymentTarget `
+                -Template (New-TargetTemplate) `
+                -ConfiguredMember $world.Member `
+                -TenantGroup $world.Group `
+                -OnboardingCandidate $world.Candidate `
+                -HostUi $ui
+
+            Should -Invoke Get-GovernanceTemplateInventory -Times 0 -Exactly
+            Should -Invoke Get-ManagedTemplate -Times 0 -Exactly
+            Should -Invoke Read-GovernanceConfiguration -Times 0 -Exactly
+        }
+    }
+
+    Context 'template identity is preserved' {
+        It 'keeps the selected Template ID and classification through the target selection' {
+            $world = New-TargetWorld
+            $template = New-TargetTemplate -Id 'exact-template-id' -Name 'LAB-DirectoryReaders' -Version 3
+            $ui = New-TargetHostUi -Answer @('1', '1', 'H')
+            $captured = @(
+                Show-GovernanceTemplateDeploymentTarget `
+                    -Template $template `
+                    -ConfiguredMember $world.Member `
+                    -TenantGroup $world.Group `
+                    -OnboardingCandidate $world.Candidate `
+                    -HostUi $ui *>&1
+            )
+            $joined = @(Get-TargetLine -Output $captured) -join [Environment]::NewLine
+
+            $joined | Should -Match 'Template: LAB-DirectoryReaders \| v3'
+            $template.TemplateId | Should -BeExactly 'exact-template-id'
+            $template.TemplateManagementState | Should -BeExactly 'UntrackedTemplate'
+        }
+
+        It 'does not infer a Tenant group from the template name' {
+            $world = New-TargetWorld
+            $template = New-TargetTemplate -Name 'Bnk-Tier1-01'
+            $evaluated = @(
+                Get-GovernanceTemplateDeploymentTargetMember `
+                    -ConfiguredMember $world.Member `
+                    -OnboardingCandidate $world.Candidate
+            )
+            $target = New-GovernanceTemplateDeploymentTarget `
+                -Template $template `
+                -DeploymentScope 'TenantGroup' `
+                -SelectedTenantGroup 'tenantGroupInhouse' `
+                -Member $evaluated
+
+            $target.SelectedTenantGroup | Should -BeExactly 'tenantGroupInhouse'
+            $target.TemplateManagementState | Should -BeExactly 'UntrackedTemplate'
+        }
+    }
+}

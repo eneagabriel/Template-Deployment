@@ -2949,6 +2949,24 @@ function Start-GovernanceToolkitSession {
                         $completionParameters.Context = Get-SafeProperty -InputObject $outcome -Name 'DetailContext'
                     }
 
+                    # [B] Template bereitstellen gehört ausschließlich zur sichtbaren Option [2]. Das bereits vollständig
+                    # gelesene Inventar wird unverändert weitergereicht; die Auswahl löst keinen Graph-Aufruf, keine
+                    # Anmeldung und keine PIM-Aktivierung aus. Konfigurierte Member und Tenant-Gruppen stammen aus dem
+                    # bereits geladenen Sitzungskontext; der Onboarding-Zustand wird nur verwendet, wenn er in diesem
+                    # Lauf bereits autoritativ ermittelt wurde.
+                    if ($choice -eq '2') {
+                        $completionParameters.DeploymentTemplate = [object[]] @($outcome.Output)
+                        $completionParameters.DeploymentConfiguredMember = [object[]] @(
+                            Get-SafeArray -InputObject $sessionContext -Name 'ConfiguredMemberMetadata'
+                        )
+                        $completionParameters.DeploymentTenantGroup = [object[]] @(
+                            Get-GovernanceTemplateDeploymentTenantGroup -SessionContext $sessionContext
+                        )
+                        $completionParameters.DeploymentOnboardingCandidate = [object[]] @(
+                            Get-SafeArray -InputObject $sessionContext -Name 'OnboardingCandidates'
+                        )
+                    }
+
                     Show-GovernanceOperationCompletion @completionParameters
                 }
                 else {

@@ -5630,6 +5630,1375 @@ function Format-GovernanceCompletionSummaryItem {
     }
 }
 
+function Get-GovernanceTemplateDeploymentCandidate {
+    <#
+    .SYNOPSIS
+    Ermittelt aus dem vollständigen Template-Inventar die auswählbaren und die nicht auswählbaren Einträge.
+
+    .DESCRIPTION
+    Diese rein lokale Auswahlfunktion gehört ausschließlich zur sichtbaren Option [2] und bereitet den späteren
+    Bereitstellungsablauf vor. Sie liest ausschließlich das bereits vollständig gelesene Inventar und ruft weder
+    Microsoft Graph auf noch authentifiziert sie einen Member. Auswählbar sind ausschließlich Einträge mit
+    TemplateManagementState UntrackedTemplate, gültiger Template-ID, lesbarer Version und verfügbaren Rollen- und
+    Anwendungszuweisungen. Alle übrigen Einträge werden nicht stillschweigend entfernt, sondern mit einem knappen Grund
+    als nicht auswählbar ausgewiesen. Die Reihenfolge des Inventars bleibt erhalten; die Nummerierung erfolgt erst in
+    der Darstellung. Die Funktion verändert kein Inventarobjekt.
+
+    .PARAMETER Template
+    Das vollständige Template-Inventar aus Get-GovernanceTemplateInventory beziehungsweise die Ausgabe von
+    Get-GovernanceTemplate.ps1 mit -TemplateScope All.
+
+    .OUTPUTS
+    PSCustomObject mit Selectable, Unavailable und TotalCount. Jeder Eintrag trägt Template, TemplateId, DisplayName,
+    Version, TemplateManagementState, RoleCount, ApplicationCount und Reason.
+
+    .NOTES
+    Die Template-Klassifikation und die Namenskonvention bleiben unverändert. Ein ManagedTemplate wird hier bewusst nicht
+    angeboten, weil seine Bereitstellung weiterhin dem bestehenden Toolkit-Verhalten folgt.
+    #>
+    param(
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $Template = @()
+    )
+
+    $selectable = [System.Collections.Generic.List[object]]::new()
+    $unavailable = [System.Collections.Generic.List[object]]::new()
+    $seenIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($entry in @($Template | Where-Object { $null -ne $_ })) {
+        $templateId = ([string] (Get-SafeProperty -InputObject $entry -Name 'Id')).Trim()
+        $displayName = [string] (Get-SafeProperty -InputObject $entry -Name 'DisplayName')
+        $state = [string] (Get-SafeProperty -InputObject $entry -Name 'TemplateManagementState')
+        $version = Get-SafeProperty -InputObject $entry -Name 'Version'
+        $roleCount = [int] (Get-SafeProperty -InputObject $entry -Name 'RoleCount' -Default 0)
+        $applicationCount = [int] (Get-SafeProperty -InputObject $entry -Name 'ApplicationCount' -Default 0)
+        $roleAvailable = [bool] (Get-SafeProperty -InputObject $entry -Name 'RoleAssignmentsAvailable' -Default $false)
+        $applicationAvailable = [bool] (
+            Get-SafeProperty -InputObject $entry -Name 'ApplicationAssignmentsAvailable' -Default $false
+        )
+        $reason = ''
+
+        # Die Reihenfolge der Prüfungen folgt der fachlichen Sicherheit: Klassifikation, Identität, Version, Zuweisungen.
+        if ($state -ne 'UntrackedTemplate') {
+            $reason = switch ($state) {
+                'ManagedTemplate' { 'Verwaltetes Template; Bereitstellung folgt dem bestehenden Toolkit-Verhalten.' }
+                'DefaultTemplate' { 'Systemvorlage; nicht bereitstellbar.' }
+                'MalformedManagedTemplate' { 'Fehlerhafte Template-Daten; keine gültige Template-ID.' }
+                'UnknownTemplateData' { 'Unbekannte Template-Daten; keine gültige Template-ID.' }
+                default { 'Template-Zustand ist nicht bereitstellbar.' }
+            }
+        }
+        elseif ([string]::IsNullOrWhiteSpace($templateId) -or $templateId -notmatch $script:SafeIdPattern) {
+            $reason = 'Keine gültige Template-ID.'
+        }
+        elseif (-not $seenIds.Add($templateId)) {
+            $reason = 'Doppelte Template-ID im Inventar; die Identität ist nicht eindeutig.'
+        }
+        elseif ($null -eq $version) {
+            $reason = 'Version ist nicht lesbar.'
+        }
+        elseif (-not $roleAvailable -or -not $applicationAvailable) {
+            $reason = 'Rollen- oder Anwendungszuweisungen sind nicht verfügbar.'
+        }
+
+        $candidate = [pscustomobject]@{
+            Template                = $entry
+            TemplateId              = $templateId
+            DisplayName             = $displayName
+            Version                 = $version
+            TemplateManagementState = $state
+            RoleCount               = $roleCount
+            ApplicationCount        = $applicationCount
+            Reason                  = $reason
+        }
+
+        if ([string]::IsNullOrWhiteSpace($reason)) {
+            $selectable.Add($candidate)
+        }
+        else {
+            $unavailable.Add($candidate)
+        }
+    }
+
+    return [pscustomobject]@{
+        Selectable   = [object[]] $selectable.ToArray()
+        Unavailable  = [object[]] $unavailable.ToArray()
+        TotalCount   = @($Template | Where-Object { $null -ne $_ }).Count
+    }
+}
+
+function Write-GovernanceTemplateDeploymentSelection {
+    <#
+    .SYNOPSIS
+    Zeigt die nummerierte Auswahl nicht nachverfolgter Templates und die nicht auswählbaren Einträge.
+
+    .DESCRIPTION
+    Diese reine Darstellungsfunktion gehört ausschließlich zur sichtbaren Option [2]. Sie zeigt ausschließlich bereits
+    ermittelte Auswahlkandidaten und verändert kein Inventarobjekt. Auswählbare Einträge erhalten fortlaufende Nummern;
+    nicht auswählbare Einträge erscheinen ohne Nummer mit einem knappen Grund. Die normale Inventarliste der Option [2]
+    bleibt unnummeriert und unverändert. Es erfolgt kein Graph-Aufruf.
+
+    .PARAMETER Candidate
+    Ergebnis aus Get-GovernanceTemplateDeploymentCandidate.
+
+    .OUTPUTS
+    Kein Rückgabewert. Schreibt ausschließlich über Write-Log.
+
+    .NOTES
+    Die Nummerierung ist ausschließlich Darstellung; die Auswahl wird immer über die exakte Template-ID aufgelöst.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $Candidate
+    )
+
+    $selectable = @(Get-SafeArray -InputObject $Candidate -Name 'Selectable')
+    $unavailable = @(Get-SafeArray -InputObject $Candidate -Name 'Unavailable')
+    $title = 'TEMPLATE BEREITSTELLEN'
+
+    Write-Log -Message ''
+    Write-GovernanceMenuLine -Text $title -Color 'Cyan'
+    Write-GovernanceMenuLine -Text ('-' * $title.Length) -Color 'DarkGray'
+
+    if ($selectable.Count -eq 0) {
+        Write-Log -Message ''
+        Write-GovernanceMenuLine -Text 'Keine bereitstellbaren nicht nachverfolgten Templates im Inventar.' -Wrap
+    }
+    else {
+        Write-Log -Message ''
+        Write-GovernanceMenuLine -Text 'NICHT NACHVERFOLGTE TEMPLATES'
+
+        # Die Namensspalte wird an der längsten vorhandenen Anzeige ausgerichtet, damit die Version bündig steht.
+        $nameWidth = 0
+
+        foreach ($entry in $selectable) {
+            $nameWidth = [Math]::Max($nameWidth, ([string] $entry.DisplayName).Length)
+        }
+
+        for ($index = 0; $index -lt $selectable.Count; $index++) {
+            $entry = $selectable[$index]
+            $versionText = if ($null -eq $entry.Version) { 'Version unbekannt' } else { "v$($entry.Version)" }
+            $paddedName = ([string] $entry.DisplayName).PadRight($nameWidth)
+            Write-GovernanceMenuLine -Text "[$($index + 1)] $paddedName | $versionText" -Wrap
+        }
+    }
+
+    if ($unavailable.Count -gt 0) {
+        Write-Log -Message ''
+        Write-GovernanceMenuLine -Text 'NICHT AUSWÄHLBAR'
+
+        foreach ($entry in $unavailable) {
+            $label = if ([string]::IsNullOrWhiteSpace([string] $entry.DisplayName)) {
+                [string] $entry.TemplateId
+            }
+            else {
+                [string] $entry.DisplayName
+            }
+
+            if ([string]::IsNullOrWhiteSpace($label)) {
+                $label = 'Template ohne lesbaren Namen'
+            }
+
+            Write-GovernanceMenuLine -Text "$label | $($entry.Reason)" -Wrap
+        }
+    }
+
+    Write-Log -Message ''
+    Write-GovernanceMenuLine -Text '[H] Zurück'
+}
+
+function Write-GovernanceTemplateDeploymentSelectionResult {
+    <#
+    .SYNOPSIS
+    Zeigt die Identität des ausgewählten Templates als rein lesende Bestätigung.
+
+    .DESCRIPTION
+    Diese reine Darstellungsfunktion gehört ausschließlich zur sichtbaren Option [2]. Sie zeigt ausschließlich bereits
+    ermittelte Felder des gewählten Inventareintrags und sagt ausdrücklich, dass Zielauswahl und Bereitstellung noch
+    nicht implementiert sind. Sie erzeugt keine Beziehung, keinen Request und keinen Plan und ruft Microsoft Graph nicht
+    auf. Rohobjekte und Zuweisungsinhalte werden nicht ausgegeben.
+
+    .PARAMETER Selection
+    Der ausgewählte Auswahlkandidat aus Get-GovernanceTemplateDeploymentCandidate.
+
+    .OUTPUTS
+    Kein Rückgabewert. Schreibt ausschließlich über Write-Log.
+
+    .NOTES
+    Die Template-ID wird vollständig angezeigt, weil sie die einzige eindeutige Identität des Templates ist.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $Selection
+    )
+
+    $title = 'TEMPLATE AUSGEWÄHLT'
+    $versionText = if ($null -eq $Selection.Version) { 'unbekannt' } else { [string] $Selection.Version }
+
+    Write-Log -Message ''
+    Write-GovernanceMenuLine -Text $title -Color 'Cyan'
+    Write-GovernanceMenuLine -Text ('-' * $title.Length) -Color 'DarkGray'
+    Write-GovernanceMenuLine -Text "Template: $($Selection.DisplayName)" -Wrap
+    Write-GovernanceMenuLine -Text "Version: $versionText"
+    Write-GovernanceMenuLine -Text "Template-ID: $($Selection.TemplateId)" -Wrap
+    Write-GovernanceMenuLine -Text "Klassifikation: $($Selection.TemplateManagementState)"
+    Write-Log -Message ''
+    Write-GovernanceMenuLine -Text 'Die Zielauswahl und Bereitstellung werden in einer späteren Aufgabe implementiert.'
+    Write-Log -Message ''
+    Write-GovernanceMenuLine -Text '[W] Zielauswahl'
+    Write-GovernanceMenuLine -Text '[Z] Zurück zur Template-Auswahl'
+    Write-GovernanceMenuLine -Text '[H] Hauptmenü'
+}
+
+function Read-GovernanceTemplateDeploymentSelection {
+    <#
+    .SYNOPSIS
+    Liest die Nummer eines bereitstellbaren Templates und löst sie über die exakte Template-ID auf.
+
+    .DESCRIPTION
+    Diese reine Konsolenfunktion gehört ausschließlich zur sichtbaren Option [2]. Sie liest ausschließlich die
+    bereits ermittelten Auswahlkandidaten, fragt eine Nummer ab und gibt den zugehörigen Kandidaten zurück. Die Auswahl
+    wird nie über den Anzeigenamen aufgelöst, weil Template-Namen nicht eindeutig sein müssen. H und eine leere Eingabe
+    beenden die Auswahl ohne Ergebnis; ungültige Nummern werden mit einer knappen Warnung wiederholt. Es erfolgt kein
+    Graph-Aufruf und keine Authentifizierung.
+
+    .PARAMETER Candidate
+    Ergebnis aus Get-GovernanceTemplateDeploymentCandidate.
+
+    .PARAMETER HostUi
+    Optionale Host-UI für deterministische Offline-Pester-Tests.
+
+    .OUTPUTS
+    PSCustomObject mit Decision (Selected, Back) und Selection. Bei Decision Back ist Selection $null.
+
+    .NOTES
+    Die Nummerierung entspricht genau der Reihenfolge in Write-GovernanceTemplateDeploymentSelection.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $Candidate,
+
+        [AllowNull()]
+        [object] $HostUi = $null
+    )
+
+    $selectable = @(Get-SafeArray -InputObject $Candidate -Name 'Selectable')
+    $ui = if ($null -ne $HostUi) { $HostUi } else { $Host.UI }
+
+    while ($true) {
+        Write-Log -Symbol Wait -Message 'Template auswählen:'
+        $answer = if ($null -eq ($rawAnswer = $ui.ReadLine())) { '' } else { ([string] $rawAnswer).Trim() }
+
+        if ([string]::IsNullOrWhiteSpace($answer)) {
+            # Eine leere Eingabe wählt bewusst kein Template aus und beendet die Auswahl ohne Ergebnis.
+            return [pscustomobject]@{ Decision = 'Back'; Selection = $null }
+        }
+
+        if ($answer.Equals('H', [System.StringComparison]::OrdinalIgnoreCase)) {
+            return [pscustomobject]@{ Decision = 'Back'; Selection = $null }
+        }
+
+        $number = 0
+
+        if (-not [int]::TryParse($answer, [ref] $number)) {
+            Write-Log -Level WARN -Message (
+                "Bitte eine Nummer zwischen 1 und $($selectable.Count) oder [H] eingeben."
+            )
+            continue
+        }
+
+        if ($number -lt 1 -or $number -gt $selectable.Count) {
+            Write-Log -Level WARN -Message (
+                "Bitte eine Nummer zwischen 1 und $($selectable.Count) oder [H] eingeben."
+            )
+            continue
+        }
+
+        return [pscustomobject]@{
+            Decision  = 'Selected'
+            Selection = $selectable[$number - 1]
+        }
+    }
+}
+
+function Show-GovernanceTemplateDeploymentSelection {
+    <#
+    .SYNOPSIS
+    Führt die rein lesende Template-Auswahl der sichtbaren Option [2] bis zur Rückkehr ins Hauptmenü aus.
+
+    .DESCRIPTION
+    Diese Präsentationsfunktion gehört ausschließlich zur sichtbaren Option [2]. Sie verwendet ausschließlich das bereits
+    vollständig gelesene Template-Inventar und ruft weder Microsoft Graph auf noch authentifiziert sie einen Member oder
+    aktiviert eine PIM-Rolle. Die Auswahlschleife zeigt nummerierte nicht nachverfolgte Templates, löst eine gültige
+    Nummer über die exakte Template-ID auf und zeigt danach die Identität des gewählten Templates. Anschließend folgt die
+    rein lesende Zielauswahl mit einem bereitstellungsfähigen Member oder einer konfigurierten Tenant-Gruppe. [Z] kehrt
+    jeweils eine Ebene zurück, [H] zum Hauptmenü. Es entsteht kein Bereitstellungsplan, kein Request und keine Beziehung.
+
+    .PARAMETER Template
+    Das bereits vollständig gelesene Template-Inventar der abgeschlossenen Option [2].
+
+    .PARAMETER ConfiguredMember
+    Strikte Member-Metadaten aus Get-GovernanceStrictConfiguredMember für die Zielauswahl.
+
+    .PARAMETER TenantGroup
+    Gruppen aus Get-TenantGroupList für die Gruppenauswahl.
+
+    .PARAMETER OnboardingCandidate
+    Optionaler, bereits ermittelter Onboarding-Zustand. Fehlt er, werden alle Member als nicht verifiziert
+    ausgeschlossen; es wird nie behauptet, ein Member sei onboardet.
+
+    .PARAMETER HostUi
+    Optionale Host-UI für deterministische Offline-Pester-Tests.
+
+    .OUTPUTS
+    Kein Rückgabewert. Kehrt nach H mit der Hauptmenü-Überschrift zurück.
+
+    .NOTES
+    Das Inventar wird genau einmal ausgewertet und zwischen den Bildschirmen im Arbeitsspeicher gehalten; es wird weder
+    neu geladen noch aus Konsolentext rekonstruiert. Die Member-Bewertung entsteht genau einmal je Zielauswahl.
+    #>
+    param(
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $Template = @(),
+
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $ConfiguredMember = @(),
+
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $TenantGroup = @(),
+
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $OnboardingCandidate = @(),
+
+        [AllowNull()]
+        [object] $HostUi = $null
+    )
+
+    $candidate = Get-GovernanceTemplateDeploymentCandidate -Template @($Template)
+    $ui = if ($null -ne $HostUi) { $HostUi } else { $Host.UI }
+
+    while ($true) {
+        Write-GovernanceTemplateDeploymentSelection -Candidate $candidate
+        $selection = Read-GovernanceTemplateDeploymentSelection -Candidate $candidate -HostUi $HostUi
+
+        if ($selection.Decision -ne 'Selected') {
+            Show-GovernanceMainMenuSeparator
+            return
+        }
+
+        # Die gewählte Identität bleibt bis zur ausdrücklichen Rückkehr mit Z im Arbeitsspeicher erhalten.
+        while ($true) {
+            Write-GovernanceTemplateDeploymentSelectionResult -Selection $selection.Selection
+            Write-Log -Symbol Wait -Message 'Auswahl:'
+            $answer = if ($null -eq ($rawAnswer = $ui.ReadLine())) { '' } else { ([string] $rawAnswer).Trim() }
+
+            if ($answer.Equals('H', [System.StringComparison]::OrdinalIgnoreCase)) {
+                Show-GovernanceMainMenuSeparator
+                return
+            }
+
+            if ($answer.Equals('Z', [System.StringComparison]::OrdinalIgnoreCase)) {
+                break
+            }
+
+            # [W] führt zur rein lesenden Zielauswahl; die Template-Identität bleibt dabei unverändert.
+            if ($answer.Equals('W', [System.StringComparison]::OrdinalIgnoreCase)) {
+                $targetParameters = @{
+                    Template            = $selection.Selection
+                    ConfiguredMember    = @($ConfiguredMember)
+                    TenantGroup         = @($TenantGroup)
+                    OnboardingCandidate = @($OnboardingCandidate)
+                    HostUi              = $HostUi
+                }
+                $targetOutcome = Show-GovernanceTemplateDeploymentTarget @targetParameters
+
+                if ($targetOutcome -eq 'MainMenu') {
+                    Show-GovernanceMainMenuSeparator
+                    return
+                }
+
+                break
+            }
+
+            Write-Log -Level WARN -Message (
+                'Bitte [W] für die Zielauswahl, [Z] für die Template-Auswahl oder [H] für das Hauptmenü eingeben.'
+            )
+        }
+    }
+}
+
+function Get-GovernanceTemplateDeploymentTenantGroup {
+    <#
+    .SYNOPSIS
+    Liest die konfigurierten Tenant-Gruppen aus dem bereits geladenen Toolkit-Sitzungskontext.
+
+    .DESCRIPTION
+    Diese rein lokale Hilfsfunktion gehört ausschließlich zur sichtbaren Option [2]. Sie liest die Konfigurationsdatei
+    genau einmal über den bestehenden Konfigurationsleser und bildet daraus die Gruppen über Get-TenantGroupList. Sie
+    ruft Microsoft Graph nicht auf, authentifiziert keinen Member und verändert keine Datei. Fehlt der Sitzungskontext,
+    liefert sie eine leere Liste; es wird keine Gruppe erfunden.
+
+    .PARAMETER SessionContext
+    Der persistente Toolkit-Kontext aus Get-GovernanceToolkitSessionContext.
+
+    .OUTPUTS
+    PSCustomObject je Gruppe mit Name, Prefix und Entries; Aufruf immer mit @(...).
+
+    .NOTES
+    Es entsteht kein zweiter Konfigurationsparser; die vorhandene Funktion Get-TenantGroupList bleibt die einzige Quelle.
+    #>
+    param(
+        [AllowNull()]
+        [object] $SessionContext = $null
+    )
+
+    if ($null -eq $SessionContext) {
+        return @()
+    }
+
+    $configurationPath = [string] (Get-SafeProperty -InputObject $SessionContext -Name 'ConfigurationPath')
+    $governingTenantFqdn = [string] (Get-SafeProperty -InputObject $SessionContext -Name 'GoverningTenantFqdn')
+
+    if ([string]::IsNullOrWhiteSpace($configurationPath) -or [string]::IsNullOrWhiteSpace($governingTenantFqdn)) {
+        return @()
+    }
+
+    try {
+        $configurationParameters = @{
+            ConfigurationPath   = $configurationPath
+            GoverningTenantFqdn = $governingTenantFqdn
+        }
+        $configuration = Read-GovernanceConfiguration @configurationParameters
+    }
+    catch {
+        Write-Log -Level WARN -Message (
+            'Die Tenant-Gruppen konnten nicht aus der Konfiguration gelesen werden: ' +
+            (Protect-SensitiveText -Value $_.Exception.Message)
+        )
+        return @()
+    }
+
+    return @(Get-TenantGroupList -Configuration $configuration)
+}
+
+function Get-GovernanceTenantGroupDisplayName {
+    <#
+    .SYNOPSIS
+    Wandelt einen konfigurierten Tenant-Gruppennamen in eine kurze Operatorbezeichnung um.
+
+    .DESCRIPTION
+    Diese rein lokale Darstellungsfunktion entfernt ausschließlich das feste Präfix tenantGroup aus dem konfigurierten
+    Gruppennamen. Sie erfindet keine Gruppen, liest keine Konfiguration und ruft Microsoft Graph nicht auf. Unbekannte
+    Namen bleiben unverändert, damit keine Gruppe umbenannt oder geraten wird.
+
+    .PARAMETER GroupName
+    Der konfigurierte Gruppenname, etwa tenantGroupBank.
+
+    .OUTPUTS
+    System.String. Die kurze Bezeichnung, etwa Bank.
+
+    .NOTES
+    Die Zuordnung folgt ausschließlich dem vorhandenen Konfigurationsmodell in $script:TenantGroupPrefixes.
+    #>
+    param(
+        [AllowEmptyString()]
+        [string] $GroupName = ''
+    )
+
+    $trimmed = ([string] $GroupName).Trim()
+    $prefix = 'tenantGroup'
+
+    if ($trimmed.Length -gt $prefix.Length -and $trimmed.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $trimmed.Substring($prefix.Length)
+    }
+
+    return $trimmed
+}
+
+function Get-GovernanceTemplateDeploymentTargetMember {
+    <#
+    .SYNOPSIS
+    Bewertet jeden konfigurierten Member als mögliches Bereitstellungsziel ohne Graph-Aufruf.
+
+    .DESCRIPTION
+    Diese rein lokale Bewertungsfunktion gehört ausschließlich zur sichtbaren Option [2]. Sie verwendet ausschließlich
+    die bereits geladene, strikte Member-Konfiguration und den bereits ermittelten Onboarding-Zustand. Sie ruft
+    Microsoft Graph nicht auf, authentifiziert keinen Member und aktiviert keine PIM-Rolle. Jeder konfigurierte Member
+    erhält genau ein Ergebnis: bereitstellungsfähig oder ausgeschlossen mit einem stabilen Grundcode und einem
+    Klartextgrund. Ausgeschlossene Member werden nie stillschweigend entfernt.
+
+    .PARAMETER ConfiguredMember
+    Strikte Member-Metadaten aus Get-GovernanceStrictConfiguredMember mit ConfigurationState, ConfigurationResolved,
+    MemberTenantId, Group und ConfigurationError.
+
+    .PARAMETER OnboardingCandidate
+    Optionaler, bereits ermittelter Onboarding-Zustand im Schema von New-GovernanceOnboardingCandidate. Fehlt er, wird
+    der Onboarding-Zustand ausdrücklich als nicht verifiziert behandelt und der Member ausgeschlossen.
+
+    .OUTPUTS
+    PSCustomObject je konfiguriertem Member mit MemberName, MemberTenantFqdn, TenantGroup, MemberTenantId, Eligible,
+    ExclusionCode und ExclusionReason.
+
+    .NOTES
+    Die Reihenfolge der Prüfungen folgt der fachlichen Sicherheit: Konfiguration, Identität, Eindeutigkeit, Onboarding.
+    Ein Member gilt nur dann als onboardet, wenn der autoritative Onboarding-Zustand AlreadyOnboarded meldet.
+    #>
+    param(
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $ConfiguredMember = @(),
+
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $OnboardingCandidate = @()
+    )
+
+    $members = @($ConfiguredMember | Where-Object { $null -ne $_ })
+    $candidates = @($OnboardingCandidate | Where-Object { $null -ne $_ })
+
+    # Der Onboarding-Zustand wird ausschließlich über die kanonische Tenant-ID zugeordnet; Anzeigenamen und FQDNs
+    # entscheiden nie über die Eignung.
+    $candidateByTenantId = [System.Collections.Generic.Dictionary[string, object]]::new(
+        [System.StringComparer]::OrdinalIgnoreCase
+    )
+
+    foreach ($candidate in $candidates) {
+        $candidateTenantId = [string] (Get-SafeProperty -InputObject $candidate -Name 'MemberTenantId')
+
+        if (
+            -not [string]::IsNullOrWhiteSpace($candidateTenantId) -and
+            -not $candidateByTenantId.ContainsKey($candidateTenantId)
+        ) {
+            $candidateByTenantId[$candidateTenantId] = $candidate
+        }
+    }
+
+    # Eine Tenant-ID unter zwei FQDNs ist keine eindeutige Zielidentität.
+    $tenantIdCounts = [System.Collections.Generic.Dictionary[string, int]]::new(
+        [System.StringComparer]::OrdinalIgnoreCase
+    )
+
+    foreach ($member in $members) {
+        $memberTenantId = [string] (Get-SafeProperty -InputObject $member -Name 'MemberTenantId')
+
+        if ([string]::IsNullOrWhiteSpace($memberTenantId)) {
+            $memberTenantId = [string] (Get-SafeProperty -InputObject $member -Name 'TenantId')
+        }
+
+        if ([string]::IsNullOrWhiteSpace($memberTenantId)) {
+            continue
+        }
+
+        if ($tenantIdCounts.ContainsKey($memberTenantId)) {
+            $tenantIdCounts[$memberTenantId]++
+        }
+        else {
+            $tenantIdCounts[$memberTenantId] = 1
+        }
+    }
+
+    $results = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($member in $members) {
+        $memberFqdn = [string] (Get-SafeProperty -InputObject $member -Name 'MemberTenantFqdn')
+        $memberName = [string] (Get-SafeProperty -InputObject $member -Name 'MemberName')
+        $memberTenantId = [string] (Get-SafeProperty -InputObject $member -Name 'MemberTenantId')
+
+        if ([string]::IsNullOrWhiteSpace($memberTenantId)) {
+            $memberTenantId = [string] (Get-SafeProperty -InputObject $member -Name 'TenantId')
+        }
+
+        $memberGroup = [string] (Get-SafeProperty -InputObject $member -Name 'Group')
+        $configurationState = [string] (Get-SafeProperty -InputObject $member -Name 'ConfigurationState')
+        $configurationResolved = [bool] (
+            Get-SafeProperty -InputObject $member -Name 'ConfigurationResolved' -Default $false
+        )
+        $configurationError = ([string] (Get-SafeProperty -InputObject $member -Name 'ConfigurationError')).Trim()
+        $exclusionCode = ''
+        $exclusionReason = ''
+
+        if ($configurationState -eq 'AmbiguousMemberConfiguration') {
+            $exclusionCode = 'MemberConfigurationAmbiguous'
+            $exclusionReason = if ($configurationError) {
+                $configurationError
+            }
+            else {
+                'Die Member-Konfiguration ist mehrdeutig; es wird nie der erste Eintrag geraten.'
+            }
+        }
+        elseif (-not $configurationResolved) {
+            $exclusionCode = 'MemberIdentityUnresolved'
+            $exclusionReason = if ($configurationError) {
+                $configurationError
+            }
+            else {
+                'Die Member-Identität ist nicht eindeutig aufgelöst.'
+            }
+        }
+        elseif ([string]::IsNullOrWhiteSpace($memberTenantId) -or $memberTenantId -notmatch $script:GuidPattern) {
+            $exclusionCode = 'MemberIdentityUnresolved'
+            $exclusionReason = 'Die Member-Tenant-ID ist nicht verfügbar oder ungültig.'
+        }
+        elseif ($tenantIdCounts[$memberTenantId] -gt 1) {
+            $exclusionCode = 'MemberIdentityUnresolved'
+            $exclusionReason = 'Dieselbe Tenant-ID ist unter mehreren FQDNs konfiguriert; das Ziel ist nicht eindeutig.'
+        }
+        else {
+            $candidate = if ($candidateByTenantId.ContainsKey($memberTenantId)) {
+                $candidateByTenantId[$memberTenantId]
+            }
+            else {
+                $null
+            }
+
+            if ($null -eq $candidate) {
+                # Ohne autoritativen Onboarding-Zustand wird nie behauptet, der Member sei onboardet.
+                $exclusionCode = 'OnboardingStateUnverified'
+                $exclusionReason = (
+                    'Der Onboarding-Zustand ist ohne zusätzliche Graph-Leseoperation nicht verifizierbar.'
+                )
+            }
+            else {
+                $onboardingStatus = [string] (Get-SafeProperty -InputObject $candidate -Name 'Status')
+
+                if ($onboardingStatus -eq 'AlreadyOnboarded') {
+                    $exclusionCode = ''
+                    $exclusionReason = ''
+                }
+                elseif ($onboardingStatus -eq 'ResolutionFailed') {
+                    $exclusionCode = 'OnboardingStateUnverified'
+                    $exclusionReason = 'Der Onboarding-Zustand konnte nicht zuverlässig ermittelt werden.'
+                }
+                else {
+                    $exclusionCode = 'MemberNotOnboarded'
+                    $exclusionReason = switch ($onboardingStatus) {
+                        'NotOnboarded' { 'Der Member ist noch nicht onboardet.' }
+                        'PendingOnboarding' { 'Das Onboarding des Members ist noch nicht abgeschlossen.' }
+                        default { "Der Onboarding-Zustand '$onboardingStatus' erlaubt keine Bereitstellung." }
+                    }
+                }
+            }
+        }
+
+        $results.Add([pscustomobject]@{
+                MemberName       = $memberName
+                MemberTenantFqdn = $memberFqdn
+                TenantGroup      = $memberGroup
+                MemberTenantId   = $memberTenantId
+                Eligible         = [string]::IsNullOrWhiteSpace($exclusionCode)
+                ExclusionCode    = $exclusionCode
+                ExclusionReason  = $exclusionReason
+            })
+    }
+
+    return $results.ToArray()
+}
+
+function New-GovernanceTemplateDeploymentTarget {
+    <#
+    .SYNOPSIS
+    Erzeugt den flüchtigen, strukturierten Zielauswahlvertrag für ein ausgewähltes Template.
+
+    .DESCRIPTION
+    Diese rein lokale Fabrikfunktion gehört ausschließlich zur sichtbaren Option [2]. Sie verbindet das in Task 4
+    ausgewählte Template mit dem ausdrücklich gewählten Bereitstellungsumfang und den bereits bewerteten Membern. Sie
+    erzeugt ausschließlich ein Informationsobjekt: keinen Plan, keinen Request, keine Beziehung und keine Änderung an
+    governanceRelationships.json. Die Ziel-Tenant-IDs sind eindeutig, duplikatfrei und in Konfigurationsreihenfolge.
+    Microsoft Graph wird nicht aufgerufen.
+
+    .PARAMETER Template
+    Der ausgewählte Auswahlkandidat aus Get-GovernanceTemplateDeploymentCandidate.
+
+    .PARAMETER DeploymentScope
+    SingleMember oder TenantGroup.
+
+    .PARAMETER SelectedTenantGroup
+    Der exakt konfigurierte Gruppenname bei DeploymentScope TenantGroup; sonst leer.
+
+    .PARAMETER SelectedMemberTenantId
+    Die exakte Tenant-ID des gewählten Members bei DeploymentScope SingleMember; sonst leer.
+
+    .PARAMETER Member
+    Bewertete Member aus Get-GovernanceTemplateDeploymentTargetMember.
+
+    .OUTPUTS
+    PSCustomObject mit TemplateId, TemplateVersion, TemplateManagementState, DeploymentScope, SelectedTenantGroup,
+    TargetMemberTenantIds, EligibleMembers, ExcludedMembers und ExclusionReasons.
+
+    .NOTES
+    Der Vertrag ist bewusst flüchtig und wird nicht persistiert. Er verändert keinen bestehenden Ergebnisvertrag.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $Template,
+
+        [Parameter(Mandatory)]
+        [ValidateSet('SingleMember', 'TenantGroup')]
+        [string] $DeploymentScope,
+
+        [AllowEmptyString()]
+        [string] $SelectedTenantGroup = '',
+
+        [AllowEmptyString()]
+        [string] $SelectedMemberTenantId = '',
+
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $Member = @()
+    )
+
+    $comparison = [System.StringComparison]::OrdinalIgnoreCase
+    $evaluated = @($Member | Where-Object { $null -ne $_ })
+    $scoped = if ($DeploymentScope -eq 'TenantGroup') {
+        @(
+            $evaluated | Where-Object {
+                [string]::Equals([string] $_.TenantGroup, $SelectedTenantGroup, $comparison)
+            }
+        )
+    }
+    else {
+        @(
+            $evaluated | Where-Object {
+                [string]::Equals([string] $_.MemberTenantId, $SelectedMemberTenantId, $comparison)
+            }
+        )
+    }
+    $eligible = [System.Collections.Generic.List[object]]::new()
+    $excluded = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($entry in $scoped) {
+        if ([bool] $entry.Eligible) {
+            $eligible.Add($entry)
+        }
+        else {
+            $excluded.Add($entry)
+        }
+    }
+
+    # Ziel-IDs: exakt, duplikatfrei und in Konfigurationsreihenfolge.
+    $targetIds = [System.Collections.Generic.List[string]]::new()
+    $seenIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($entry in $eligible) {
+        $tenantId = [string] $entry.MemberTenantId
+
+        if (-not [string]::IsNullOrWhiteSpace($tenantId) -and $seenIds.Add($tenantId)) {
+            $targetIds.Add($tenantId)
+        }
+    }
+
+    $exclusionReasons = [System.Collections.Generic.List[string]]::new()
+
+    foreach ($entry in $excluded) {
+        $code = [string] $entry.ExclusionCode
+
+        if (-not [string]::IsNullOrWhiteSpace($code) -and -not $exclusionReasons.Contains($code)) {
+            $exclusionReasons.Add($code)
+        }
+    }
+
+    return [pscustomobject]@{
+        TemplateId              = [string] $Template.TemplateId
+        TemplateVersion         = $Template.Version
+        TemplateManagementState = [string] $Template.TemplateManagementState
+        DeploymentScope         = $DeploymentScope
+        SelectedTenantGroup     = if ($DeploymentScope -eq 'TenantGroup') { $SelectedTenantGroup } else { '' }
+        TargetMemberTenantIds   = [string[]] $targetIds.ToArray()
+        EligibleMembers         = [object[]] $eligible.ToArray()
+        ExcludedMembers         = [object[]] $excluded.ToArray()
+        ExclusionReasons        = [string[]] $exclusionReasons.ToArray()
+    }
+}
+
+function Write-GovernanceTemplateDeploymentScopeMenu {
+    <#
+    .SYNOPSIS
+    Zeigt den Bereitstellungsumfang für das ausgewählte Template.
+
+    .DESCRIPTION
+    Diese reine Darstellungsfunktion gehört ausschließlich zur sichtbaren Option [2]. Sie zeigt ausschließlich bereits
+    ermittelte Felder des ausgewählten Templates und bietet genau zwei Umfänge an. Es wird kein Umfang automatisch
+    gewählt. Microsoft Graph wird nicht aufgerufen.
+
+    .PARAMETER Template
+    Der ausgewählte Auswahlkandidat aus Get-GovernanceTemplateDeploymentCandidate.
+
+    .OUTPUTS
+    Kein Rückgabewert. Schreibt ausschließlich über Write-Log.
+
+    .NOTES
+    Die Funktion wählt keinen Umfang automatisch; der Operator muss ihn ausdrücklich auswählen.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $Template
+    )
+
+    $title = 'BEREITSTELLUNGSUMFANG'
+    $versionText = if ($null -eq $Template.Version) { 'Version unbekannt' } else { "v$($Template.Version)" }
+
+    Write-Log -Message ''
+    Write-GovernanceMenuLine -Text $title -Color 'Cyan'
+    Write-GovernanceMenuLine -Text ('-' * $title.Length) -Color 'DarkGray'
+    Write-GovernanceMenuLine -Text "Template: $($Template.DisplayName) | $versionText" -Wrap
+    Write-Log -Message ''
+    Write-GovernanceMenuLine -Text '[1] Einen bestimmten Member auswählen'
+    Write-GovernanceMenuLine -Text '[2] Eine Tenant-Gruppe auswählen'
+    Write-GovernanceMenuLine -Text '[H] Zurück'
+}
+
+function Read-GovernanceTemplateDeploymentScope {
+    <#
+    .SYNOPSIS
+    Liest den ausdrücklich gewählten Bereitstellungsumfang.
+
+    .DESCRIPTION
+    Diese reine Konsolenfunktion gehört ausschließlich zur sichtbaren Option [2]. Sie akzeptiert genau 1, 2 oder H.
+    Eine leere oder ungültige Eingabe wird mit einer knappen Warnung wiederholt; es wird nie ein Umfang automatisch
+    gewählt. Microsoft Graph wird nicht aufgerufen.
+
+    .PARAMETER HostUi
+    Optionale Host-UI für deterministische Offline-Pester-Tests.
+
+    .OUTPUTS
+    System.String. SingleMember, TenantGroup oder Back.
+
+    .NOTES
+    Es wird nie ein Umfang automatisch gewählt; eine leere oder ungültige Eingabe wird wiederholt.
+    #>
+    param(
+        [AllowNull()]
+        [object] $HostUi = $null
+    )
+
+    $ui = if ($null -ne $HostUi) { $HostUi } else { $Host.UI }
+
+    while ($true) {
+        Write-Log -Symbol Wait -Message 'Auswahl:'
+        $answer = if ($null -eq ($rawAnswer = $ui.ReadLine())) { '' } else { ([string] $rawAnswer).Trim() }
+
+        # Eine leere Eingabe wählt bewusst keinen Umfang; es wird nie automatisch ein Umfang bestimmt.
+        if ([string]::IsNullOrWhiteSpace($answer)) {
+            return 'Back'
+        }
+
+        if ($answer.Equals('H', [System.StringComparison]::OrdinalIgnoreCase)) {
+            return 'Back'
+        }
+
+        if ($answer -eq '1') {
+            return 'SingleMember'
+        }
+
+        if ($answer -eq '2') {
+            return 'TenantGroup'
+        }
+
+        Write-Log -Level WARN -Message 'Bitte [1] für einen Member, [2] für eine Tenant-Gruppe oder [H] eingeben.'
+    }
+}
+
+function Write-GovernanceTemplateDeploymentMemberSelection {
+    <#
+    .SYNOPSIS
+    Zeigt die nummerierten bereitstellungsfähigen Member und die ausgeschlossenen Member.
+
+    .DESCRIPTION
+    Diese reine Darstellungsfunktion gehört ausschließlich zur sichtbaren Option [2]. Nur bereitstellungsfähige Member
+    erhalten eine Nummer; ausgeschlossene Member erscheinen ohne Nummer mit ihrem stabilen Grund. Es wird kein Member
+    stillschweigend entfernt und keine Identität geraten. Microsoft Graph wird nicht aufgerufen.
+
+    .PARAMETER Member
+    Bewertete Member aus Get-GovernanceTemplateDeploymentTargetMember.
+
+    .OUTPUTS
+    Kein Rückgabewert. Schreibt ausschließlich über Write-Log.
+
+    .NOTES
+    Nur bereitstellungsfähige Member erhalten eine Nummer; ausgeschlossene Member bleiben mit Grund sichtbar.
+    #>
+    param(
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $Member = @()
+    )
+
+    $items = @($Member | Where-Object { $null -ne $_ })
+    $eligible = @($items | Where-Object { [bool] $_.Eligible })
+    $excluded = @($items | Where-Object { -not [bool] $_.Eligible })
+    $title = 'ZIEL-MEMBER'
+
+    Write-Log -Message ''
+    Write-GovernanceMenuLine -Text $title -Color 'Cyan'
+    Write-GovernanceMenuLine -Text ('-' * $title.Length) -Color 'DarkGray'
+
+    if ($eligible.Count -eq 0) {
+        Write-Log -Message ''
+        Write-GovernanceMenuLine -Text 'Kein konfigurierter Member ist bereitstellungsfähig.' -Wrap
+    }
+    else {
+        for ($index = 0; $index -lt $eligible.Count; $index++) {
+            $entry = $eligible[$index]
+            $label = if ([string]::IsNullOrWhiteSpace([string] $entry.MemberName)) {
+                [string] $entry.MemberTenantFqdn
+            }
+            else {
+                "$($entry.MemberName) | $($entry.MemberTenantFqdn)"
+            }
+
+            Write-GovernanceMenuLine -Text "[$($index + 1)] $label" -Wrap
+        }
+    }
+
+    if ($excluded.Count -gt 0) {
+        Write-Log -Message ''
+        Write-GovernanceMenuLine -Text 'NICHT AUSWÄHLBAR'
+
+        foreach ($entry in $excluded) {
+            $label = if ([string]::IsNullOrWhiteSpace([string] $entry.MemberName)) {
+                [string] $entry.MemberTenantFqdn
+            }
+            else {
+                "$($entry.MemberName) | $($entry.MemberTenantFqdn)"
+            }
+
+            Write-GovernanceMenuLine -Text "$label | $($entry.ExclusionReason)" -Wrap
+        }
+    }
+
+    Write-Log -Message ''
+    Write-GovernanceMenuLine -Text '[H] Zurück'
+}
+
+function Read-GovernanceTemplateDeploymentMemberSelection {
+    <#
+    .SYNOPSIS
+    Liest die Nummer eines bereitstellungsfähigen Members und löst sie über die exakte Tenant-ID auf.
+
+    .DESCRIPTION
+    Diese reine Konsolenfunktion gehört ausschließlich zur sichtbaren Option [2]. Sie bietet ausschließlich bereits
+    bewertete, bereitstellungsfähige Member an und gibt den zugehörigen Bewertungseintrag zurück. Die Auswahl wird nie
+    über Anzeigename oder FQDN aufgelöst. Eine freie FQDN-Eingabe ist nicht möglich. H und eine leere Eingabe beenden
+    die Auswahl ohne Ergebnis. Microsoft Graph wird nicht aufgerufen.
+
+    .PARAMETER Member
+    Bewertete Member aus Get-GovernanceTemplateDeploymentTargetMember.
+
+    .PARAMETER HostUi
+    Optionale Host-UI für deterministische Offline-Pester-Tests.
+
+    .OUTPUTS
+    PSCustomObject mit Decision (Selected, Back) und Selection.
+
+    .NOTES
+    Die Auswahl wird ausschließlich über die exakte Tenant-ID aufgelöst; freie FQDN-Eingaben sind nicht möglich.
+    #>
+    param(
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $Member = @(),
+
+        [AllowNull()]
+        [object] $HostUi = $null
+    )
+
+    $eligible = @($Member | Where-Object { $null -ne $_ -and [bool] $_.Eligible })
+    $ui = if ($null -ne $HostUi) { $HostUi } else { $Host.UI }
+
+    while ($true) {
+        Write-Log -Symbol Wait -Message 'Member auswählen:'
+        $answer = if ($null -eq ($rawAnswer = $ui.ReadLine())) { '' } else { ([string] $rawAnswer).Trim() }
+
+        if ([string]::IsNullOrWhiteSpace($answer)) {
+            return [pscustomobject]@{ Decision = 'Back'; Selection = $null }
+        }
+
+        if ($answer.Equals('H', [System.StringComparison]::OrdinalIgnoreCase)) {
+            return [pscustomobject]@{ Decision = 'Back'; Selection = $null }
+        }
+
+        $number = 0
+
+        if (-not [int]::TryParse($answer, [ref] $number) -or $number -lt 1 -or $number -gt $eligible.Count) {
+            Write-Log -Level WARN -Message (
+                "Bitte eine Nummer zwischen 1 und $($eligible.Count) oder [H] eingeben."
+            )
+            continue
+        }
+
+        return [pscustomobject]@{
+            Decision  = 'Selected'
+            Selection = $eligible[$number - 1]
+        }
+    }
+}
+
+function Write-GovernanceTemplateDeploymentGroupSelection {
+    <#
+    .SYNOPSIS
+    Zeigt die konfigurierten Tenant-Gruppen als nummerierte Auswahl.
+
+    .DESCRIPTION
+    Diese reine Darstellungsfunktion gehört ausschließlich zur sichtbaren Option [2]. Die angezeigten Gruppen stammen
+    ausschließlich aus dem vorhandenen Konfigurationsmodell; es wird keine Gruppenzugehörigkeit fest verdrahtet und
+    keine Gruppe erfunden. Microsoft Graph wird nicht aufgerufen.
+
+    .PARAMETER TenantGroup
+    Gruppen aus Get-TenantGroupList mit Name, Prefix und Entries.
+
+    .OUTPUTS
+    Kein Rückgabewert. Schreibt ausschließlich über Write-Log.
+
+    .NOTES
+    Die Gruppen stammen ausschließlich aus dem vorhandenen Konfigurationsmodell; keine Gruppe wird erfunden.
+    #>
+    param(
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $TenantGroup = @()
+    )
+
+    $groups = @($TenantGroup | Where-Object { $null -ne $_ })
+    $title = 'TENANT-GRUPPE AUSWÄHLEN'
+
+    Write-Log -Message ''
+    Write-GovernanceMenuLine -Text $title -Color 'Cyan'
+    Write-GovernanceMenuLine -Text ('-' * $title.Length) -Color 'DarkGray'
+
+    if ($groups.Count -eq 0) {
+        Write-Log -Message ''
+        Write-GovernanceMenuLine -Text 'Die Konfiguration enthält keine Tenant-Gruppen.' -Wrap
+    }
+    else {
+        $labelWidth = 0
+
+        foreach ($group in $groups) {
+            $labelWidth = [Math]::Max($labelWidth, (Get-GovernanceTenantGroupDisplayName -GroupName ([string] $group.Name)).Length)
+        }
+
+        for ($index = 0; $index -lt $groups.Count; $index++) {
+            $group = $groups[$index]
+            $label = (Get-GovernanceTenantGroupDisplayName -GroupName ([string] $group.Name)).PadRight($labelWidth)
+            Write-GovernanceMenuLine -Text "[$($index + 1)] $label | $($group.Name)" -Wrap
+        }
+    }
+
+    Write-Log -Message ''
+    Write-GovernanceMenuLine -Text '[H] Zurück'
+}
+
+function Read-GovernanceTemplateDeploymentGroupSelection {
+    <#
+    .SYNOPSIS
+    Liest die Nummer einer konfigurierten Tenant-Gruppe.
+
+    .DESCRIPTION
+    Diese reine Konsolenfunktion gehört ausschließlich zur sichtbaren Option [2]. Sie bietet ausschließlich die bereits
+    geladenen konfigurierten Gruppen an und gibt den zugehörigen Gruppeneintrag zurück. H und eine leere Eingabe beenden
+    die Auswahl ohne Ergebnis. Microsoft Graph wird nicht aufgerufen.
+
+    .PARAMETER TenantGroup
+    Gruppen aus Get-TenantGroupList.
+
+    .PARAMETER HostUi
+    Optionale Host-UI für deterministische Offline-Pester-Tests.
+
+    .OUTPUTS
+    PSCustomObject mit Decision (Selected, Back) und Selection.
+
+    .NOTES
+    Die Auswahl wird ausschließlich über den exakten konfigurierten Gruppennamen aufgelöst.
+    #>
+    param(
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $TenantGroup = @(),
+
+        [AllowNull()]
+        [object] $HostUi = $null
+    )
+
+    $groups = @($TenantGroup | Where-Object { $null -ne $_ })
+    $ui = if ($null -ne $HostUi) { $HostUi } else { $Host.UI }
+
+    while ($true) {
+        Write-Log -Symbol Wait -Message 'Gruppe auswählen:'
+        $answer = if ($null -eq ($rawAnswer = $ui.ReadLine())) { '' } else { ([string] $rawAnswer).Trim() }
+
+        if ([string]::IsNullOrWhiteSpace($answer)) {
+            return [pscustomobject]@{ Decision = 'Back'; Selection = $null }
+        }
+
+        if ($answer.Equals('H', [System.StringComparison]::OrdinalIgnoreCase)) {
+            return [pscustomobject]@{ Decision = 'Back'; Selection = $null }
+        }
+
+        $number = 0
+
+        if (-not [int]::TryParse($answer, [ref] $number) -or $number -lt 1 -or $number -gt $groups.Count) {
+            Write-Log -Level WARN -Message (
+                "Bitte eine Nummer zwischen 1 und $($groups.Count) oder [H] eingeben."
+            )
+            continue
+        }
+
+        return [pscustomobject]@{
+            Decision  = 'Selected'
+            Selection = $groups[$number - 1]
+        }
+    }
+}
+
+function Write-GovernanceTemplateDeploymentTargetResult {
+    <#
+    .SYNOPSIS
+    Zeigt das abgeschlossene, rein lesende Zielauswahlergebnis.
+
+    .DESCRIPTION
+    Diese reine Darstellungsfunktion gehört ausschließlich zur sichtbaren Option [2]. Sie zeigt ausschließlich bereits
+    ermittelte Felder des Zielauswahlvertrags und sagt ausdrücklich, dass die Bereitstellungsplanung noch nicht
+    implementiert ist. Sie erzeugt keinen Plan, keinen Request und keine Beziehung und ruft Microsoft Graph nicht auf.
+    Ausgeschlossene Member erscheinen mit ihrem tatsächlichen Grund; es wird nichts erfunden.
+
+    .PARAMETER Target
+    Zielauswahlvertrag aus New-GovernanceTemplateDeploymentTarget.
+
+    .PARAMETER Template
+    Der ausgewählte Auswahlkandidat aus Get-GovernanceTemplateDeploymentCandidate.
+
+    .OUTPUTS
+    Kein Rückgabewert. Schreibt ausschließlich über Write-Log.
+
+    .NOTES
+    Ausgeschlossene Member erscheinen mit ihrem tatsächlichen Grund; es wird nichts erfunden.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $Target,
+
+        [Parameter(Mandatory)]
+        [object] $Template
+    )
+
+    $title = 'ZIELAUSWAHL ABGESCHLOSSEN'
+    $versionText = if ($null -eq $Target.TemplateVersion) { 'Version unbekannt' } else { "v$($Target.TemplateVersion)" }
+    $eligible = @(Get-SafeArray -InputObject $Target -Name 'EligibleMembers')
+    $excluded = @(Get-SafeArray -InputObject $Target -Name 'ExcludedMembers')
+
+    Write-Log -Message ''
+    Write-GovernanceMenuLine -Text $title -Color 'Cyan'
+    Write-GovernanceMenuLine -Text ('-' * $title.Length) -Color 'DarkGray'
+    Write-GovernanceMenuLine -Text "Template: $($Template.DisplayName) | $versionText" -Wrap
+
+    if ([string] $Target.DeploymentScope -eq 'SingleMember') {
+        Write-GovernanceMenuLine -Text 'Umfang: Einzelner Member'
+
+        if ($eligible.Count -gt 0) {
+            $selectedMember = $eligible[0]
+            $memberLabel = if ([string]::IsNullOrWhiteSpace([string] $selectedMember.MemberName)) {
+                [string] $selectedMember.MemberTenantFqdn
+            }
+            else {
+                [string] $selectedMember.MemberName
+            }
+
+            Write-GovernanceMenuLine -Text "Ziel: $memberLabel" -Wrap
+            Write-GovernanceMenuLine -Text "Member-Tenant-ID: $($selectedMember.MemberTenantId)" -Wrap
+        }
+        else {
+            Write-GovernanceMenuLine -Text 'Ziel: Kein bereitstellungsfähiger Member ausgewählt.' -Wrap
+        }
+
+        Write-Log -Message ''
+        Write-GovernanceCounterLine -Item @(
+            "Ausgewählte Member: $($eligible.Count)"
+            "Ausgeschlossen: $($excluded.Count)"
+        )
+    }
+    else {
+        Write-GovernanceMenuLine -Text 'Umfang: Tenant-Gruppe'
+        Write-GovernanceMenuLine -Text (
+            "Gruppe: $(Get-GovernanceTenantGroupDisplayName -GroupName ([string] $Target.SelectedTenantGroup)) | " +
+            "$($Target.SelectedTenantGroup)"
+        ) -Wrap
+        Write-Log -Message ''
+        Write-GovernanceCounterLine -Item @(
+            "Konfigurierte Member: $($eligible.Count + $excluded.Count)"
+            "Bereitstellungsfähig: $($eligible.Count)"
+            "Ausgeschlossen: $($excluded.Count)"
+        )
+    }
+
+    if ($excluded.Count -gt 0) {
+        Write-Log -Message ''
+        Write-GovernanceMenuLine -Text 'AUSGESCHLOSSENE MEMBER'
+        Write-GovernanceMenuLine -Text '----------------------'
+
+        foreach ($entry in $excluded) {
+            $label = if ([string]::IsNullOrWhiteSpace([string] $entry.MemberName)) {
+                [string] $entry.MemberTenantFqdn
+            }
+            else {
+                "$($entry.MemberName) | $($entry.MemberTenantFqdn)"
+            }
+
+            Write-GovernanceMenuLine -Text "$label | $($entry.ExclusionReason)" -Wrap
+        }
+    }
+
+    if ($eligible.Count -eq 0) {
+        Write-Log -Message ''
+        Write-GovernanceMenuLine -Text (
+            'Es ist kein bereitstellungsfähiges Ziel vorhanden; es wird keine Bereitstellung vorbereitet.'
+        ) -Wrap
+    }
+
+    Write-Log -Message ''
+    Write-GovernanceMenuLine -Text 'Die Bereitstellungsplanung wird in Task 6 implementiert.' -Wrap
+    Write-Log -Message ''
+    Write-GovernanceMenuLine -Text '[Z] Zurück zur Zielauswahl'
+    Write-GovernanceMenuLine -Text '[H] Hauptmenü'
+}
+
+function Show-GovernanceTemplateDeploymentTarget {
+    <#
+    .SYNOPSIS
+    Führt die rein lesende Zielauswahl für ein ausgewähltes nicht nachverfolgtes Template aus.
+
+    .DESCRIPTION
+    Diese Präsentationsfunktion gehört ausschließlich zur sichtbaren Option [2]. Sie bietet zuerst den
+    Bereitstellungsumfang, danach die Auswahl genau eines bereitstellungsfähigen Members oder einer konfigurierten
+    Tenant-Gruppe und zeigt anschließend das abgeschlossene Zielauswahlergebnis. Sie verwendet ausschließlich bereits
+    geladene Konfigurations- und Onboarding-Daten und ruft weder Microsoft Graph auf noch authentifiziert sie einen
+    Member oder aktiviert eine PIM-Rolle. Es entsteht kein Bereitstellungsplan, kein Request und keine Beziehung.
+
+    .PARAMETER Template
+    Der ausgewählte Auswahlkandidat aus Get-GovernanceTemplateDeploymentCandidate.
+
+    .PARAMETER ConfiguredMember
+    Strikte Member-Metadaten aus Get-GovernanceStrictConfiguredMember.
+
+    .PARAMETER TenantGroup
+    Gruppen aus Get-TenantGroupList.
+
+    .PARAMETER OnboardingCandidate
+    Optionaler, bereits ermittelter Onboarding-Zustand. Fehlt er, werden alle Member als nicht verifiziert
+    ausgeschlossen.
+
+    .PARAMETER HostUi
+    Optionale Host-UI für deterministische Offline-Pester-Tests.
+
+    .OUTPUTS
+    System.String. Back kehrt zur Template-Auswahl zurück, MainMenu beendet den Ablauf.
+
+    .NOTES
+    Die Member-Bewertung entsteht genau einmal je Aufruf; zwischen den Bildschirmen wird nur das Ergebnis
+    weitergereicht. Es wird weder das Inventar noch die Konfiguration erneut gelesen.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $Template,
+
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $ConfiguredMember = @(),
+
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $TenantGroup = @(),
+
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $OnboardingCandidate = @(),
+
+        [AllowNull()]
+        [object] $HostUi = $null
+    )
+
+    $ui = if ($null -ne $HostUi) { $HostUi } else { $Host.UI }
+    $evaluationParameters = @{
+        ConfiguredMember    = @($ConfiguredMember)
+        OnboardingCandidate = @($OnboardingCandidate)
+    }
+    $evaluatedMembers = @(Get-GovernanceTemplateDeploymentTargetMember @evaluationParameters)
+
+    while ($true) {
+        Write-GovernanceTemplateDeploymentScopeMenu -Template $Template
+        $scope = Read-GovernanceTemplateDeploymentScope -HostUi $HostUi
+
+        if ($scope -eq 'Back') {
+            return 'Back'
+        }
+
+        $target = $null
+
+        if ($scope -eq 'SingleMember') {
+            Write-GovernanceTemplateDeploymentMemberSelection -Member $evaluatedMembers
+            $memberSelectionParameters = @{
+                Member = $evaluatedMembers
+                HostUi = $HostUi
+            }
+            $memberSelection = Read-GovernanceTemplateDeploymentMemberSelection @memberSelectionParameters
+
+            if ($memberSelection.Decision -ne 'Selected') {
+                continue
+            }
+
+            $targetParameters = @{
+                Template                = $Template
+                DeploymentScope         = 'SingleMember'
+                SelectedMemberTenantId  = [string] $memberSelection.Selection.MemberTenantId
+                Member                  = $evaluatedMembers
+            }
+            $target = New-GovernanceTemplateDeploymentTarget @targetParameters
+        }
+        else {
+            Write-GovernanceTemplateDeploymentGroupSelection -TenantGroup $TenantGroup
+            $groupSelectionParameters = @{
+                TenantGroup = $TenantGroup
+                HostUi      = $HostUi
+            }
+            $groupSelection = Read-GovernanceTemplateDeploymentGroupSelection @groupSelectionParameters
+
+            if ($groupSelection.Decision -ne 'Selected') {
+                continue
+            }
+
+            $targetParameters = @{
+                Template               = $Template
+                DeploymentScope        = 'TenantGroup'
+                SelectedTenantGroup    = [string] $groupSelection.Selection.Name
+                Member                 = $evaluatedMembers
+            }
+            $target = New-GovernanceTemplateDeploymentTarget @targetParameters
+        }
+
+        # Das Ergebnis bleibt sichtbar, bis der Operator ausdrücklich zurück oder ins Hauptmenü wechselt.
+        while ($true) {
+            Write-GovernanceTemplateDeploymentTargetResult -Target $target -Template $Template
+            Write-Log -Symbol Wait -Message 'Auswahl:'
+            $answer = if ($null -eq ($rawAnswer = $ui.ReadLine())) { '' } else { ([string] $rawAnswer).Trim() }
+
+            if ($answer.Equals('H', [System.StringComparison]::OrdinalIgnoreCase)) {
+                return 'MainMenu'
+            }
+
+            if ($answer.Equals('Z', [System.StringComparison]::OrdinalIgnoreCase)) {
+                break
+            }
+
+            Write-Log -Level WARN -Message 'Bitte [Z] für die Zielauswahl oder [H] für das Hauptmenü eingeben.'
+        }
+    }
+}
+
+
+
 function Get-GovernanceOperationCompletionPresentation {
     <#
     .SYNOPSIS
@@ -7682,6 +9051,22 @@ function Show-GovernanceOperationCompletion {
     Optionale Präsentationsmetadaten des Launchers für die Detailansicht, etwa Umfang, Statusfilter, Master-FQDN,
     konfigurierte Member oder Template-Objekte.
 
+    .PARAMETER DeploymentTemplate
+    Optionales bereits vollständig gelesenes Template-Inventar der sichtbaren Option [2]. Ist es vorhanden, bietet der
+    Abschlussblock zusätzlich [B] Template bereitstellen an. Die Aktion öffnet ausschließlich die rein lesende
+    Template-Auswahl und verwendet genau dieses Inventar, ohne einen weiteren Graph-Aufruf, eine erneute Anmeldung oder
+    eine PIM-Aktivierung auszulösen.
+
+    .PARAMETER DeploymentConfiguredMember
+    Optionale strikte Member-Metadaten aus Get-GovernanceStrictConfiguredMember für die rein lesende Zielauswahl.
+
+    .PARAMETER DeploymentTenantGroup
+    Optionale konfigurierte Tenant-Gruppen aus Get-TenantGroupList für die rein lesende Gruppenauswahl.
+
+    .PARAMETER DeploymentOnboardingCandidate
+    Optionaler bereits ermittelter Onboarding-Zustand. Fehlt er, werden alle Member als nicht verifiziert
+    ausgeschlossen; es wird nie behauptet, ein Member sei onboardet.
+
     .OUTPUTS
     Kein Rückgabewert. Kehrt erst nach Eingabe h oder H zurück und zeigt anschließend die Hauptmenü-Überschrift.
 
@@ -7689,7 +9074,8 @@ function Show-GovernanceOperationCompletion {
     Führt weder Authentifizierung noch Graph-Aufrufe aus und verändert keine Ergebnis- oder Sitzungsobjekte. Label und
     Wert werden zentral in genau dieser Funktion mit einem Leerzeichen nach dem Doppelpunkt formatiert; lange Zeilen
     werden an Wortgrenzen umgebrochen und nie gekürzt. Die Aktion [D] Ausgabedetails wechselt ausschließlich zwischen
-    Zusammenfassung und Detailansicht; sie wiederholt keinen Vorgang und startet keine Anmeldung.
+    Zusammenfassung und Detailansicht; sie wiederholt keinen Vorgang und startet keine Anmeldung. Die Aktion [B] ist
+    ausschließlich für die sichtbare Option [2] vorgesehen und bleibt für alle anderen Optionen abwesend.
     #>
     param(
         [Parameter(Mandatory)]
@@ -7716,11 +9102,31 @@ function Show-GovernanceOperationCompletion {
         [object] $Result = $null,
 
         [AllowNull()]
-        [object] $Context = $null
+        [object] $Context = $null,
+
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $DeploymentTemplate = $null,
+
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $DeploymentConfiguredMember = @(),
+
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $DeploymentTenantGroup = @(),
+
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $DeploymentOnboardingCandidate = @()
     )
 
     $title = 'AUSGABE ABGESCHLOSSEN'
     $detailsAvailable = $Selection -in @('1', '2', '3', '4', '5', '6')
+
+    # [B] Template bereitstellen gehört ausschließlich zur sichtbaren Option [2] und nur dann, wenn der Launcher das
+    # bereits vollständig gelesene Inventar ausdrücklich übergibt. Andere Optionen bleiben unverändert.
+    $deploymentAvailable = $Selection -eq '2' -and $null -ne $DeploymentTemplate
 
     # Der Rückfall auf ResultCount wird vor dem Skriptblock ermittelt, weil $PSBoundParameters innerhalb eines
     # Skriptblocks nicht die Parameter dieser Funktion enthält.
@@ -7794,6 +9200,10 @@ function Show-GovernanceOperationCompletion {
         & $writePending
         Write-Log -Message ''
 
+        if ($deploymentAvailable) {
+            Write-GovernanceMenuLine -Text '[B] Template bereitstellen'
+        }
+
         if ($detailsAvailable) {
             Write-GovernanceMenuLine -Text '[D] Ausgabedetails'
         }
@@ -7815,6 +9225,22 @@ function Show-GovernanceOperationCompletion {
             if ($answer.Equals('H', [System.StringComparison]::OrdinalIgnoreCase)) {
                 Show-GovernanceMainMenuSeparator
                 return
+            }
+
+            if ($deploymentAvailable -and $answer.Equals('B', [System.StringComparison]::OrdinalIgnoreCase)) {
+                # Die Auswahl verwendet ausschließlich das bereits vollständig gelesene Inventar. Es entsteht kein
+                # Graph-Aufruf, keine Anmeldung, keine PIM-Aktivierung und keine Bereitstellung.
+                $deploymentSelectionParameters = @{
+                    Template            = @($DeploymentTemplate)
+                    ConfiguredMember    = @($DeploymentConfiguredMember)
+                    TenantGroup         = @($DeploymentTenantGroup)
+                    OnboardingCandidate = @($DeploymentOnboardingCandidate)
+                    HostUi              = $HostUi
+                }
+                Show-GovernanceTemplateDeploymentSelection @deploymentSelectionParameters
+
+                # Nach der Rückkehr erscheint wieder derselbe Abschlussblock mit denselben Angaben.
+                break
             }
 
             if ($detailsAvailable -and $answer.Equals('D', [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -7856,7 +9282,17 @@ function Show-GovernanceOperationCompletion {
                 break
             }
 
-            if ($detailsAvailable) {
+            if ($deploymentAvailable -and $detailsAvailable) {
+                Write-Log -Level WARN -Message (
+                    'Bitte [B] für die Template-Auswahl, [D] für die Ausgabedetails oder [H] für das Hauptmenü eingeben.'
+                )
+            }
+            elseif ($deploymentAvailable) {
+                Write-Log -Level WARN -Message (
+                    'Bitte [B] für die Template-Auswahl oder [H] für das Hauptmenü eingeben.'
+                )
+            }
+            elseif ($detailsAvailable) {
                 Write-Log -Level WARN -Message 'Bitte [D] für die Ausgabedetails oder [H] für das Hauptmenü eingeben.'
             }
             else {
