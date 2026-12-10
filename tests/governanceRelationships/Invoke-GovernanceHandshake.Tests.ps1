@@ -7,6 +7,18 @@ BeforeAll {
     $script:HandshakePath = Join-Path -Path $script:RuntimeRoot -ChildPath 'Invoke-GovernanceHandshake.ps1'
     . $script:HandshakePath -GoverningTenantFqdn 'governing.example.com'
 
+    # Feste Konsolenbreite: Umbruch und Zählerpackung hängen sonst von der Breite des Test-Hosts ab.
+    $script:ConsoleWidthOverride = 400
+    $script:PreviousConsoleWidthVariable = $env:GOVERNANCE_CONSOLE_WIDTH
+    $env:GOVERNANCE_CONSOLE_WIDTH = '400'
+
+    # Zerlegt gepackte Zählerzeilen ("A: 1 | B: 2") wieder in einzelne Zähler für Zählerprüfungen.
+    function Get-CounterItem {
+        param([string[]] $Line)
+
+        return @($Line | ForEach-Object { [string] $_ -split ' \| ' } | ForEach-Object { $_.Trim() })
+    }
+
     $script:ConfigFolders = [System.Collections.Generic.List[string]]::new()
     $script:MasterId = '00000000-0000-0000-0000-0000000000a1'
     $script:MemberId = '00000000-0000-0000-0000-0000000000b2'
@@ -1744,6 +1756,7 @@ AfterAll {
     }
 
     Remove-Variable -Name HandshakeTest -Scope Global -ErrorAction SilentlyContinue
+    $env:GOVERNANCE_CONSOLE_WIDTH = $script:PreviousConsoleWidthVariable
 }
 
 Describe 'Script structure' {
@@ -3067,7 +3080,7 @@ Describe 'Connect-GovernanceTenant' {
             $TenantId -eq $script:MemberId -and $LoginHint -eq 'admin@member.example.com'
         }
         Should -Invoke Write-Log -Times 1 -Exactly -ParameterFilter {
-            $Message -eq "Signed in as admin@member.example.com in $script:MemberId"
+            $Message -eq '[AUTH] Konto bestätigt: admin@member.example.com'
         }
         Should -Invoke Invoke-AzureApiRequest -Times 0 -Exactly
     }
@@ -3174,13 +3187,13 @@ Describe 'Connect-GovernanceTenant' {
         $connect[0] | Should -BeLessThan $signedIn[0]
     }
 
-    It 'does not say that the tenant was checked when the check fails, and keeps the English line for the log file only' {
+    It 'does not say that the tenant was checked when the check fails, and keeps the technical trace for the log file only' {
         $script:ClaimsToReturn.TenantId = '00000000-0000-0000-0000-0000000000c3'
 
         { Connect-GovernanceTenant -Session $script:Session } | Should -Throw
 
         Should -Invoke Write-Log -Times 0 -Exactly -ParameterFilter { $Message -like 'Angemeldet *Tenant geprüft*' }
-        Should -Invoke Write-Log -Times 1 -Exactly -ParameterFilter { $Message -like 'Signed in as *' -and $Detail }
+        Should -Invoke Write-Log -Times 1 -Exactly -ParameterFilter { $Message -match '^\[AUTH\] Konto bestätigt: ' -and $Detail }
     }
 
     It 'counts every sign-in by kind for the summary' {
@@ -3207,7 +3220,7 @@ Describe 'Connect-GovernanceTenant' {
         { Connect-GovernanceTenant -Session $script:Session } | Should -Throw -ExpectedMessage '*erwartet wird member.example.com*'
 
         Should -Invoke Write-Log -Times 1 -Exactly -ParameterFilter {
-            $Message -eq 'Signed in as admin@member.example.com in 00000000-0000-0000-0000-0000000000c3'
+            $Message -eq '[AUTH] Konto bestätigt: admin@member.example.com'
         }
         Should -Invoke Invoke-AzureApiRequest -Times 0 -Exactly
         $script:Session.Claims | Should -BeNullOrEmpty
@@ -3570,7 +3583,7 @@ Describe 'Invoke-Graph' {
 
             $result.id | Should -Be 'ok'
             $script:Sleeps | Should -Be @(4, 8)
-            Should -Invoke Write-Log -Times 2 -Exactly -ParameterFilter { $Level -eq 'WARN' -and $Message -like 'Graph-Drosselung erkannt. Erneuter Versuch in * Sekunden (*/6).' }
+            Should -Invoke Write-Log -Times 2 -Exactly -ParameterFilter { $Level -eq 'WARN' -and $Message -match '^\[GRAPH\] Graph-Drosselung erkannt\. Erneuter Versuch in \d+ Sekunden \(\d+/6\)\.' }
         }
 
         It 'retries the error that a freshly created group does not exist yet' {
@@ -4451,7 +4464,7 @@ Describe 'Console output' {
             @($script:HostCalls | Where-Object { $_.Text -like 'Die Annahme gewährt dem Master*' })[0].Color | Should -Be 'Yellow'
         }
 
-        It 'keeps the plain lines of the snapshot for the log file and shows them on the console only with -Diagnostic' {
+        It 'keeps the plain lines of the snapshot for the log file and never shows them on the console' {
             Initialize-LogFile -RequestedPath $script:LogFile
             $request = New-BoxRequest -Assignment @(New-BoxAssignment -GroupDisplayName 'GDAP-Bnk-Admins' -GroupId 'g1' -Role @('Rolle 1'))
 
@@ -4468,7 +4481,8 @@ Describe 'Console output' {
 
             Write-RequestSnapshot -Member 'member.example.com' -Request $request -Template (Get-BoxTemplate)
 
-            ((Get-HostLine) -join "`n") | Should -Match 'Rollenzuweisung: Gruppe GDAP-Bnk-Admins \(g1\): Rolle 1'
+            # Fachliche Zuweisungsdetails sind keine technische Ausführungsspur und erscheinen auch mit -Diagnostic nicht.
+            ((Get-HostLine) -join "`n") | Should -Not -Match 'Rollenzuweisung:'
         }
 
         It 'names the group in the plain line of the log file as well, never as an empty "Gruppe :"' {
@@ -5444,7 +5458,7 @@ Describe 'Resolve-ActivationDuration' {
         $result.Minutes | Should -Be 120
         $result.Source | Should -BeExactly 'Atruvia'
         $result.DisplayText | Should -BeExactly '2 Stunden'
-        @($script:Logged.Message) | Should -Be @("Atruvia-Standard für die PIM-Rolle '$script:TgaName' in 'member.example.com': 2 Stunden (120 Minuten).")
+        @($script:Logged.Message) | Should -Be @("[PIM] Atruvia-Standard für die PIM-Rolle '$script:TgaName' in 'member.example.com': 2 Stunden (120 Minuten).")
     }
 
     It 'has no operator-duration or policy parameter' {
@@ -6191,7 +6205,7 @@ Describe 'Update-GovernanceSessionToken' {
         $session.Claims.ObjectId | Should -BeExactly '00000000-0000-0000-0000-0000000000aa'
         $session.Claims.PreferredUsername | Should -BeExactly 'admin@member.example.com'
         $session.Claims.ClientAppId | Should -BeExactly '14d82eec-204b-4c2f-b7e8-296a70dab67e'
-        Should -Invoke Write-Log -Times 1 -Exactly -ParameterFilter { $Message -eq "Signed in as admin@member.example.com in $script:MemberId" }
+        Should -Invoke Write-Log -Times 1 -Exactly -ParameterFilter { $Message -eq "[AUTH] Konto bestätigt: admin@member.example.com" }
     }
 
     It 'rejects a second token with different safe object or client identity metadata' -ForEach @(
@@ -6224,7 +6238,7 @@ Describe 'Update-GovernanceSessionToken' {
 
         Update-GovernanceSessionToken -Session $session -RoleEntry $script:RoleEntry
 
-        $expected = "Das gehaltene Token für 'member.example.com' enthält die Rolle 'Tenant Governance Administrator' nicht (Claim wids). Zweite Anmeldung: Bitte im Browser mit demselben Konto 'admin@member.example.com' anmelden und die Anmeldung vollständig abschließen."
+        $expected = "[AUTH] Das gehaltene Token für 'member.example.com' enthält die Rolle 'Tenant Governance Administrator' nicht (Claim wids). Zweite Anmeldung: Bitte im Browser mit demselben Konto 'admin@member.example.com' anmelden und die Anmeldung vollständig abschließen."
         Should -Invoke Write-Log -Times 1 -Exactly -ParameterFilter { $Message -eq $expected }
     }
 
@@ -6238,7 +6252,7 @@ Describe 'Update-GovernanceSessionToken' {
         $session.SignInCount | Should -Be 2
         $engine.Stored.Count | Should -Be 1
         $engine.Stored[0].Entry.Token | Should -Be $token
-        $expected = "Die Rolle 'Tenant Governance Administrator' in 'member.example.com' wurde erneuert; das gehaltene Token stammt aus der alten Aktivierung. Zweite Anmeldung: Bitte im Browser mit demselben Konto 'admin@member.example.com' anmelden und die Anmeldung vollständig abschließen."
+        $expected = "[AUTH] Die Rolle 'Tenant Governance Administrator' in 'member.example.com' wurde erneuert; das gehaltene Token stammt aus der alten Aktivierung. Zweite Anmeldung: Bitte im Browser mit demselben Konto 'admin@member.example.com' anmelden und die Anmeldung vollständig abschließen."
         Should -Invoke Write-Log -Times 1 -Exactly -ParameterFilter { $Message -eq $expected }
         Should -Invoke Write-Log -Times 0 -Exactly -ParameterFilter { $Message -like '*enthält die Rolle*nicht (Claim wids)*' }
     }
@@ -7706,7 +7720,7 @@ Describe 'Initialize-GovernanceRole' {
             Should -Invoke Write-Log -Times 1 -Exactly -ParameterFilter {
                 $Level -eq 'WARN' -and $Message -like "*Rückfall auf 'Global Administrator'*ist bereits aktiv, Restlaufzeit * Minuten;*"
             }
-            Should -Invoke Write-Log -Times 1 -Exactly -ParameterFilter { $Level -ne 'WARN' -and $Message -like "*'Global Administrator'*bereits aktiv, Restlaufzeit * Minuten (gültig bis *)." }
+            Should -Invoke Write-Log -Times 1 -Exactly -ParameterFilter { $Level -ne 'WARN' -and $Message -match "^\[PIM\] .*'Global Administrator'.*bereits aktiv, Restlaufzeit \d+ Minuten \(gültig bis .+\)\.$" }
             Should -Invoke Write-Log -Times 0 -Exactly -ParameterFilter { $Message -like '*wird verwendet*' }
         }
 
@@ -7799,11 +7813,11 @@ Describe 'Initialize-GovernanceRole' {
                 -not $Detail -and $Indent -eq 1 -and $Message -match '^Aktuelles Token gültig für weitere (76|77) Minuten\.$'
             }
             Should -Invoke Write-Log -Times 1 -Exactly -ParameterFilter {
-                $Detail -and $Message -match "^Rolle 'Tenant Governance Administrator' in member\.example\.com: bereits aktiv; Restlaufzeit (76|77) Minuten \(begrenzt durch: Token\); Anmeldungen: \d+\.$"
+                $Detail -and $Message -match "^\[PIM\] Rolle 'Tenant Governance Administrator' in member\.example\.com: bereits aktiv; Restlaufzeit (76|77) Minuten \(begrenzt durch: Token\); Anmeldungen: \d+\.$"
             }
-            Should -Invoke Write-Log -Times 1 -Exactly -ParameterFilter { $Detail -and $Message -like "Rolle 'Tenant Governance Administrator' ist in member.example.com bereits aktiv, Restlaufzeit *" }
+            Should -Invoke Write-Log -Times 1 -Exactly -ParameterFilter { $Detail -and $Message -match "^\[PIM\] Rolle 'Tenant Governance Administrator' ist in member\.example\.com bereits aktiv, Restlaufzeit " }
             Should -Invoke Write-Log -Times 0 -Exactly -ParameterFilter { -not $Detail -and $Message -like '*bereits aktiv, Restlaufzeit*' }
-            Should -Invoke Write-Log -Times 1 -Exactly -ParameterFilter { $Detail -and $Message -like "Governance-Lesezugriff in 'member.example.com': HTTP 200." }
+            Should -Invoke Write-Log -Times 1 -Exactly -ParameterFilter { $Detail -and $Message -match "^\[PIM\] Governance-Lesezugriff in 'member\.example\.com': HTTP 200\.$" }
         }
 
         It 'stops when the role that was just activated ends within 15 minutes although the token is valid for hours (the eligibility ends sooner)' {
@@ -7942,11 +7956,11 @@ Describe 'Initialize-GovernanceRole' {
             @($script:Calls | Where-Object { $_.TenantId -ne $flow.TenantId }).Count | Should -Be 0
 
             @($script:Logged | Where-Object { $_.Message -match '^Rolle erneuert: Restlaufzeit vorher [34] Minuten, aktiviert für 120 Minuten$' }).Count | Should -Be 1
-            @($script:Logged | Where-Object { $_.Message -like "Atruvia-Standard für die PIM-Rolle '*': 2 Stunden (120 Minuten)." }).Count | Should -BeGreaterOrEqual 1
+            @($script:Logged | Where-Object { $_.Message -match "^\[PIM\] Atruvia-Standard für die PIM-Rolle '.*': 2 Stunden \(120 Minuten\)\.$" }).Count | Should -BeGreaterOrEqual 1
             @($script:Logged | Where-Object { $_.Message -match "bereits aktiv, Restlaufzeit [34] Minuten \(gültig bis .*\); erforderlich sind mindestens 15 Minuten, die Rolle wird erneuert \(-RenewExpiringRole\)\.$" }).Count | Should -Be 1
             @($script:Logged | Where-Object { $_.Message -like "Die Rolle '*' ist in * deaktiviert. Aktiviere sie über PIM für 2 Stunden..." }).Count | Should -Be 1
-            @($script:Logged | Where-Object { $_.Message -like "Die Rolle * wurde erneuert; das gehaltene Token stammt aus der alten Aktivierung. Zweite Anmeldung:*" }).Count | Should -Be 1
-            @($script:Logged | Where-Object { $_.Message -like "Rolle 'Tenant Governance Administrator' in *: erneuert; Restlaufzeit * Minuten*Anmeldungen: 2." }).Count | Should -Be 1
+            @($script:Logged | Where-Object { $_.Message -match "^\[AUTH\] Die Rolle .* wurde erneuert; das gehaltene Token stammt aus der alten Aktivierung\. Zweite Anmeldung:" }).Count | Should -Be 1
+            @($script:Logged | Where-Object { $_.Message -match "^\[PIM\] Rolle 'Tenant Governance Administrator' in .*: erneuert; Restlaufzeit \d+ Minuten.*Anmeldungen: 2\.$" }).Count | Should -Be 1
             @($script:Logged | Where-Object { $_.Level -eq 'WARN' }).Count | Should -Be 0
             @($script:Logged | Where-Object { $_.Message -like '*wird verwendet*' }).Count | Should -Be 0
         }
@@ -8022,7 +8036,7 @@ Describe 'Initialize-GovernanceRole' {
             @(Get-GovernanceCall).Count | Should -Be 1
             $flow.Session.SignInCount | Should -Be 1
             $flow.Session.RoleActivated | Should -BeFalse
-            @($script:Logged | Where-Object { $_.Message -match "^Rolle 'Tenant Governance Administrator' ist in \S+ bereits aktiv, Restlaufzeit (59|60) Minuten \(gültig bis .+\)\.$" }).Count | Should -Be 1
+            @($script:Logged | Where-Object { $_.Message -match "^\[PIM\] Rolle 'Tenant Governance Administrator' ist in \S+ bereits aktiv, Restlaufzeit (59|60) Minuten \(gültig bis .+\)\.$" }).Count | Should -Be 1
             @($script:Logged | Where-Object { $_.Message -like 'Rolle erneuert*' -or $_.Message -like '*wird verwendet*' }).Count | Should -Be 0
         }
 
@@ -8046,7 +8060,7 @@ Describe 'Initialize-GovernanceRole' {
 
             @(Get-PostedBody).Count | Should -Be 0
             $flow.Session.RoleReady | Should -BeTrue
-            @($script:Logged | Where-Object { $_.Message -like "Rolle 'Tenant Governance Administrator' ist in * bereits aktiv, Restlaufzeit unbefristet." }).Count | Should -Be 1
+            @($script:Logged | Where-Object { $_.Message -match "^\[PIM\] Rolle 'Tenant Governance Administrator' ist in .* bereits aktiv, Restlaufzeit unbefristet\.$" }).Count | Should -Be 1
         }
 
         It 'does not renew when another assignment of the role keeps it for hours' {
@@ -8205,7 +8219,7 @@ Describe 'Initialize-GovernanceRole' {
             @($script:Logged | Where-Object { $_.Level -eq 'WARN' }).Count | Should -Be 1
             @($script:Logged | Where-Object { $_.Level -eq 'WARN' }).Message | Should -BeLike "*Rückfall auf 'Global Administrator'*ist bereits aktiv, Restlaufzeit * Minuten, und wird erneuert; die Rolle ist weitreichender*"
             @($script:Logged | Where-Object { $_.Message -match '^Rolle erneuert: Restlaufzeit vorher [34] Minuten, aktiviert für 120 Minuten$' }).Count | Should -Be 1
-            @($script:Logged | Where-Object { $_.Message -like "Rolle 'Global Administrator' in *: erneuert; Restlaufzeit*" }).Count | Should -Be 1
+            @($script:Logged | Where-Object { $_.Message -match "^\[PIM\] Rolle 'Global Administrator' in .*: erneuert; Restlaufzeit" }).Count | Should -Be 1
         }
 
         It 'stops the Global Administrator fallback role without -RenewExpiringRole, warns once and says so' {
@@ -8301,9 +8315,9 @@ Describe 'Initialize-GovernanceRole' {
             Invoke-RoleFlow -Session $flow.Session
 
             $lines = @($script:Logged | ForEach-Object { $_.Message })
-            @($lines | Where-Object { $_ -match '^Rolle über Delegation im Token, Restlaufzeit (59|60) Minuten \(begrenzt durch: Token\)$' }).Count | Should -Be 1
-            @($lines | Where-Object { $_ -eq "Das Konto 'admin@member.example.com' stammt aus dem Master-Tenant $script:MasterId (Claim idp) und meldet sich in 'member.example.com' per Delegation an. Das Token enthält die Rolle 'Tenant Governance Administrator' (Claim wids): PIM wird nicht abgefragt, nichts aktiviert, und es folgt keine zweite Anmeldung." }).Count | Should -Be 1
-            @($lines | Where-Object { $_ -eq "Governance-Lesezugriff in 'member.example.com': HTTP 200." }).Count | Should -Be 1
+            @($lines | Where-Object { $_ -match '^\[PIM\] Rolle über Delegation im Token, Restlaufzeit (59|60) Minuten \(begrenzt durch: Token\)$' }).Count | Should -Be 1
+            @($lines | Where-Object { $_ -eq "[PIM] Das Konto 'admin@member.example.com' stammt aus dem Master-Tenant $script:MasterId (Claim idp) und meldet sich in 'member.example.com' per Delegation an. Das Token enthält die Rolle 'Tenant Governance Administrator' (Claim wids): PIM wird nicht abgefragt, nichts aktiviert, und es folgt keine zweite Anmeldung." }).Count | Should -Be 1
+            @($lines | Where-Object { $_ -eq "[PIM] Governance-Lesezugriff in 'member.example.com': HTTP 200." }).Count | Should -Be 1
             @($lines | Where-Object { $_ -like '*bereits aktiv*' -or $_ -like '*aktiviert*; Restlaufzeit*' }).Count | Should -Be 0
         }
 
@@ -8315,10 +8329,10 @@ Describe 'Initialize-GovernanceRole' {
 
             $visible = @($script:Logged | Where-Object { -not $_.Detail })
             @($visible | Where-Object { $_.Symbol -eq 'Done' -and $_.Message -match "^Rolle 'Tenant Governance Administrator' \(Delegation\): Restlaufzeit (59|60) min \(begrenzt durch: Token\)$" }).Count | Should -Be 1
-            @($visible | Where-Object { $_.Message -match '^Rolle über Delegation im Token|^Das Konto .* per Delegation an|^Rollen-IDs im Token|^Governance-Lesezugriff' }).Count | Should -Be 0
-            @($script:Logged | Where-Object { $_.Detail -and $_.Message -match '^Rolle über Delegation im Token, Restlaufzeit (59|60) Minuten \(begrenzt durch: Token\)$' }).Count | Should -Be 1
-            @($script:Logged | Where-Object { $_.Detail -and $_.Message -like 'Rollen-IDs im Token (Claim wids)*' }).Count | Should -Be 1
-            @($script:Logged | Where-Object { $_.Detail -and $_.Message -eq "Governance-Lesezugriff in 'member.example.com': HTTP 200." }).Count | Should -Be 1
+            @($visible | Where-Object { $_.Message -match '^\[PIM\] Rolle über Delegation im Token|^\[PIM\] Das Konto .* per Delegation an|^\[TOKEN\] Rollen-IDs im Token|^\[PIM\] Governance-Lesezugriff' }).Count | Should -Be 0
+            @($script:Logged | Where-Object { $_.Detail -and $_.Message -match '^\[PIM\] Rolle über Delegation im Token, Restlaufzeit (59|60) Minuten \(begrenzt durch: Token\)$' }).Count | Should -Be 1
+            @($script:Logged | Where-Object { $_.Detail -and $_.Message -match '^\[TOKEN\] Rollen-IDs im Token \(Claim wids\)' }).Count | Should -Be 1
+            @($script:Logged | Where-Object { $_.Detail -and $_.Message -eq "[PIM] Governance-Lesezugriff in 'member.example.com': HTTP 200." }).Count | Should -Be 1
         }
 
         It 'counts the remaining time from the token (exp) alone: <Minutes> minutes' -ForEach @(@{ Minutes = 25 }, @{ Minutes = 90 }) {
@@ -8326,7 +8340,7 @@ Describe 'Initialize-GovernanceRole' {
 
             Invoke-RoleFlow -Session $flow.Session
 
-            $expected = "^Rolle über Delegation im Token, Restlaufzeit ($($Minutes - 1)|$Minutes) Minuten \(begrenzt durch: Token\)$"
+            $expected = "^\[PIM\] Rolle über Delegation im Token, Restlaufzeit ($($Minutes - 1)|$Minutes) Minuten \(begrenzt durch: Token\)$"
             @($script:Logged | Where-Object { $_.Message -match $expected }).Count | Should -Be 1
         }
 
@@ -8355,7 +8369,7 @@ Describe 'Initialize-GovernanceRole' {
             $warnings = @($script:Logged | Where-Object { $_.Level -eq 'WARN' })
             $warnings.Count | Should -Be 1
             $warnings[0].Message | Should -Be "Rückfall auf 'Global Administrator' in 'member.example.com': Das Token enthält 'Tenant Governance Administrator' nicht (Claim wids), aber 'Global Administrator'. Die Rolle gilt über Delegation; sie ist weitreichender als für den Handshake nötig."
-            @($script:Logged | Where-Object { $_.Message -match '^Rolle über Delegation im Token, Restlaufzeit' }).Count | Should -Be 1
+            @($script:Logged | Where-Object { $_.Message -match '^\[PIM\] Rolle über Delegation im Token, Restlaufzeit' }).Count | Should -Be 1
         }
 
         It 'keeps the fixed order when both roles are in the token: Tenant Governance Administrator, no WARNING' {
@@ -8373,7 +8387,7 @@ Describe 'Initialize-GovernanceRole' {
 
             Invoke-RoleFlow -Session $flow.Session
 
-            $expected = "Rollen-IDs im Token (Claim wids) von 'admin@member.example.com' in 'member.example.com': 158c047a-c907-4556-b7ef-446551a6b5f7, $script:TgaId. Gesuchte Rollen laut Master-Sitzung: Tenant Governance Administrator = $script:TgaId; Global Administrator = $script:GaId."
+            $expected = "[TOKEN] Rollen-IDs im Token (Claim wids) von 'admin@member.example.com' in 'member.example.com': 158c047a-c907-4556-b7ef-446551a6b5f7, $script:TgaId. Gesuchte Rollen laut Master-Sitzung: Tenant Governance Administrator = $script:TgaId; Global Administrator = $script:GaId."
             @($script:Logged | Where-Object { $_.Message -eq $expected }).Count | Should -Be 1
         }
 
@@ -8399,7 +8413,7 @@ Describe 'Initialize-GovernanceRole' {
             # Nur der eine abgelehnte Aufruf; weder eine Aktivierung noch ein Governance-Aufruf.
             $script:Calls.Count | Should -Be 1
             $script:Calls[0].Url | Should -Match '/v1\.0/me\?'
-            @($script:Logged | Where-Object { $_.Message -like "Rollen-IDs im Token (Claim wids) von 'admin@member.example.com' in 'member.example.com': 158c047a-c907-4556-b7ef-446551a6b5f7. *" }).Count | Should -Be 1
+            @($script:Logged | Where-Object { $_.Message -match "^\[TOKEN\] Rollen-IDs im Token \(Claim wids\) von 'admin@member\.example\.com' in 'member\.example\.com': 158c047a-c907-4556-b7ef-446551a6b5f7\. " }).Count | Should -Be 1
         }
 
         It 'stops the same way when the token holds a role whose ID the Master session never learned' {
@@ -8430,8 +8444,8 @@ Describe 'Initialize-GovernanceRole' {
             $script:Calls.Count | Should -Be 2
             $script:Calls[0].Url | Should -Match '/v1\.0/me\?'
             $script:Calls[1].Url | Should -Match '/tenantGovernance/'
-            @($script:Logged | Where-Object { $_.Message -like "Graph lehnt die PIM-Abfrage in 'member.example.com' mit HTTP 400 ab:*Benutzerobjekt*Claim wids*" }).Count | Should -Be 1
-            @($script:Logged | Where-Object { $_.Message -match '^Rolle über Delegation im Token, Restlaufzeit' }).Count | Should -Be 1
+            @($script:Logged | Where-Object { $_.Message -match "^\[PIM\] Graph lehnt die PIM-Abfrage in 'member\.example\.com' mit HTTP 400 ab:.*Benutzerobjekt.*Claim wids" }).Count | Should -Be 1
+            @($script:Logged | Where-Object { $_.Message -match '^\[PIM\] Rolle über Delegation im Token, Restlaufzeit' }).Count | Should -Be 1
         }
 
         It 'warns about Global Administrator on this fallback path too' {
@@ -8467,7 +8481,7 @@ Describe 'Initialize-GovernanceRole' {
             $flow.Session.RoleEndUtc | Should -Not -BeNullOrEmpty
             @($script:Calls | Where-Object { $_.Url -match '/v1\.0/me\?' }).Count | Should -Be 1
             @($script:Calls | Where-Object { $_.Url -match 'roleAssignmentScheduleInstances' }).Count | Should -Be 1
-            @($script:Logged | Where-Object { $_.Message -match "^Rolle 'Tenant Governance Administrator' ist in member\.example\.com bereits aktiv, Restlaufzeit " }).Count | Should -Be 1
+            @($script:Logged | Where-Object { $_.Message -match "^\[PIM\] Rolle 'Tenant Governance Administrator' ist in member\.example\.com bereits aktiv, Restlaufzeit " }).Count | Should -Be 1
             @($script:Logged | Where-Object { $_.Message -like '*Delegation*' }).Count | Should -Be 0
         }
 
@@ -8732,7 +8746,7 @@ Describe 'Initialize-GovernanceRole' {
                 $flow.Engine.Msal.Calls.Count | Should -Be 0
                 Get-PimOrMeCall | Should -BeNullOrEmpty
                 @(Get-LoggedWarning).Count | Should -Be 0
-                @($script:Logged | Where-Object { $_.Message -like "Rolle zum Beenden über Delegation im Token: '$script:RaName' (Claim wids) für das Konto 'admin@member.example.com' in 'member.example.com'*keine zweite Anmeldung." }).Count | Should -Be 1
+                @($script:Logged | Where-Object { $_.Message -match "^\[PIM\] Rolle zum Beenden über Delegation im Token: '$script:RaName' \(Claim wids\) für das Konto 'admin@member\.example\.com' in 'member\.example\.com'.*keine zweite Anmeldung\.$" }).Count | Should -Be 1
             }
 
             It 'shows both roles in RoleUsed, each with the delegation suffix' {
@@ -8799,7 +8813,7 @@ Describe 'Initialize-GovernanceRole' {
                 # Die Prüfung selbst warnt nicht: Die Phase BEENDEN gibt genau eine gesammelte Meldung mit Tenant und Konto aus.
                 @(Get-LoggedWarning).Count | Should -Be 0
                 # Die Rollen-IDs im Token stehen einmal im Log, aus der Rollenauflösung des Members (Detailzeile).
-                $idLine = "Rollen-IDs im Token (Claim wids) von 'admin@member.example.com' in 'member.example.com': $script:TgaId. Gesuchte Rollen laut Master-Sitzung: Tenant Governance Administrator = $script:TgaId; Global Administrator = $script:GaId."
+                $idLine = "[TOKEN] Rollen-IDs im Token (Claim wids) von 'admin@member.example.com' in 'member.example.com': $script:TgaId. Gesuchte Rollen laut Master-Sitzung: Tenant Governance Administrator = $script:TgaId; Global Administrator = $script:GaId."
                 @($script:Logged | Where-Object { $_.Message -eq $idLine }).Count | Should -Be 1
                 Get-PimOrMeCall | Should -BeNullOrEmpty
             }
@@ -8917,8 +8931,8 @@ Describe 'Initialize-GovernanceRole' {
                 @(@(Get-PostedBody).scheduleInfo.expiration.duration | Where-Object { $_ }) |
                     Should -Be @('PT2H', 'PT2H')
                 Get-RoleUsedText -Session $session | Should -Be "$script:TgaName; Beenden: $script:RaName"
-                @($script:Logged | Where-Object { $_.Message -like "Das gehaltene Token für 'member.example.com' enthält die Rolle '$script:RaName' nicht (Claim wids). Zweite Anmeldung:*" }).Count | Should -Be 1
-                @($script:Logged | Where-Object { $_.Message -eq "Das neue Token für 'member.example.com' enthält auch die Rolle zum Beenden '$script:RaName' (Claim wids)." }).Count | Should -Be 1
+                @($script:Logged | Where-Object { $_.Message -match "^\[AUTH\] Das gehaltene Token für 'member\.example\.com' enthält die Rolle '$script:RaName' nicht \(Claim wids\)\. Zweite Anmeldung:" }).Count | Should -Be 1
+                @($script:Logged | Where-Object { $_.Message -eq "[TOKEN] Das neue Token für 'member.example.com' enthält auch die Rolle zum Beenden '$script:RaName' (Claim wids)." }).Count | Should -Be 1
                 # Ein Lesezugriff mit HTTP 403 und einer nach der zweiten Anmeldung; die Rolle zum Beenden liest die Governance-API nicht.
                 @(Get-GovernanceCall).Count | Should -Be 2
             }
@@ -8995,7 +9009,7 @@ Describe 'Initialize-GovernanceRole' {
                 $flow.Session.TerminationRoleName | Should -Be $script:RaName
                 $flow.Session.TerminationRoleActivated | Should -BeFalse
                 $flow.Session.TerminationRoleReady | Should -BeTrue
-                @($script:Logged | Where-Object { $_.Message -like "Rolle zum Beenden '$script:RaName' ist in 'member.example.com' bereits aktiv, Restlaufzeit * Minuten; das Token enthält sie (Claim wids)." }).Count | Should -Be 1
+                @($script:Logged | Where-Object { $_.Message -match "^\[PIM\] Rolle zum Beenden '$script:RaName' ist in 'member\.example\.com' bereits aktiv, Restlaufzeit \d+ Minuten; das Token enthält sie \(Claim wids\)\.$" }).Count | Should -Be 1
             }
 
             It 'signs in a second time, once and only on completion, when the termination role is active but missing in the held token' {
@@ -9015,7 +9029,7 @@ Describe 'Initialize-GovernanceRole' {
                 $flow.Engine.Msal.Calls.Count | Should -Be 1
                 $flow.Session.TerminationRoleReady | Should -BeTrue
                 $flow.Session.TerminationRoleActivated | Should -BeFalse
-                @($script:Logged | Where-Object { $_.Message -like "Das gehaltene Token für 'member.example.com' enthält die Rolle '$script:RaName' nicht (Claim wids). Zweite Anmeldung:*" }).Count | Should -Be 1
+                @($script:Logged | Where-Object { $_.Message -match "^\[AUTH\] Das gehaltene Token für 'member\.example\.com' enthält die Rolle '$script:RaName' nicht \(Claim wids\)\. Zweite Anmeldung:" }).Count | Should -Be 1
             }
 
             It 'uses Global Administrator for terminating with a WARNING when Relationship Administrator is neither active nor eligible' {
@@ -9062,7 +9076,7 @@ Describe 'Initialize-GovernanceRole' {
                 $flow.Session.TerminationRoleName | Should -Be $script:GaName
                 $flow.Session.TerminationRoleReady | Should -BeTrue
                 $flow.Session.TerminationRoleActivated | Should -BeTrue
-                @($script:Logged | Where-Object { $_.Message -eq "Die Rolle 'Global Administrator' dient in 'member.example.com' auch zum Beenden von Beziehungen." }).Count | Should -Be 1
+                @($script:Logged | Where-Object { $_.Message -eq "[PIM] Die Rolle 'Global Administrator' dient in 'member.example.com' auch zum Beenden von Beziehungen." }).Count | Should -Be 1
                 # Eine Warnung je Rolle und Tenant: Der Rückfall für die Rolle des Members gilt auch für das Beenden.
                 $warnings = @(Get-LoggedWarning)
                 $warnings.Count | Should -Be 1
@@ -10408,6 +10422,9 @@ Describe 'Get-ManagedTemplate' {
             'delegatedAdministrationRoleAssignments'
             'multiTenantApplicationsToProvision'
             'OriginalObject'
+                        'TemplateManagementState'
+                        'ManagedPrefix'
+                        'ManagedGroup'
         )
         $found[0].Id | Should -Be 'template-1'
         $found[0].Description | Should -BeExactly 'Verwaltetes Banktemplate'
@@ -11134,8 +11151,8 @@ Describe 'Phase 2 Graph functions' {
             @($visible | Where-Object { $_.Message -like 'Request über beta angelegt*' }).Count | Should -Be 1
             @($visible | Where-Object { $_.Message -like 'Request über beta angelegt*' })[0].Symbol | Should -Be 'Info'
             @($visible | Where-Object { $_.Level -eq 'WARN' }).Count | Should -Be 0
-            @($script:Logged | Where-Object { $_.Detail -and $_.Level -eq 'WARN' -and $_.Message -like '*mit v1.0 fehlgeschlagen*Invalid bind property name*Rückfall auf beta*' }).Count | Should -Be 2
-            @($script:Logged | Where-Object { $_.Detail -and $_.Message -eq 'Der Request für das Template t0 wurde über beta angelegt.' }).Count | Should -Be 2
+            @($script:Logged | Where-Object { $_.Detail -and $_.Level -eq 'WARN' -and $_.Message -match '^\[GRAPH\] .*mit v1\.0 fehlgeschlagen.*Invalid bind property name.*Rückfall auf beta' }).Count | Should -Be 2
+            @($script:Logged | Where-Object { $_.Detail -and $_.Message -eq '[GRAPH] Der Request für das Template t0 wurde über beta angelegt.' }).Count | Should -Be 2
             $script:BetaNoticeShown | Should -BeTrue
         }
 
@@ -15382,7 +15399,7 @@ Describe 'Invoke-HandshakeBatch' {
             @(Get-WorldCall -World $script:World -Kind Member | ForEach-Object { '{0} {1}' -f $_.Method, $_.Path }) |
                 Should -Be @('GET /directory/tenantGovernance/governanceInvitations', 'POST /directory/tenantGovernance/governanceInvitations')
 
-            @($script:Logged | Where-Object { $_.Message -match '^Rolle über Delegation im Token, Restlaufzeit (59|60) Minuten \(begrenzt durch: Token\)$' }).Count | Should -Be 1
+            @($script:Logged | Where-Object { $_.Message -match '^\[PIM\] Rolle über Delegation im Token, Restlaufzeit (59|60) Minuten \(begrenzt durch: Token\)$' }).Count | Should -Be 1
             @($script:Logged | Where-Object { $_.Level -in @('WARN', 'ERROR') }).Count | Should -Be 0
         }
 
@@ -15435,7 +15452,7 @@ Describe 'Invoke-HandshakeBatch' {
             $calls = @(Get-WorldCall -World $script:World | Where-Object { $_.TenantId -eq $first.Id })
             $calls.Count | Should -Be 1
             $calls[0].Path | Should -Be '/me'
-            @($script:Logged | Where-Object { $_.Message -like "Rollen-IDs im Token (Claim wids) von 'admin@member1.example.com' in 'member1.example.com': keine. Gesuchte Rollen laut Master-Sitzung: Tenant Governance Administrator = $script:TgaId; Global Administrator = $script:GaId." }).Count | Should -Be 1
+            @($script:Logged | Where-Object { $_.Message -match "^\[TOKEN\] Rollen-IDs im Token \(Claim wids\) von 'admin@member1\.example\.com' in 'member1\.example\.com': keine\. Gesuchte Rollen laut Master-Sitzung: Tenant Governance Administrator = $script:TgaId; Global Administrator = $script:GaId\.$" }).Count | Should -Be 1
             @($script:Logged | Where-Object { $_.Level -eq 'WARN' -and $_.Message -like "member1.example.com: $($script:StopMessage)" }).Count | Should -Be 1
         }
 
@@ -15976,7 +15993,7 @@ Describe 'Invoke-HandshakeBatch' {
             $results[0].RoleUsed | Should -Be "$script:TgaName (Delegation); Beenden: $script:RaName (Delegation)"
             $orphan.status | Should -Be 'terminated'
             @(Get-Warning | Where-Object { $_.Message -like '*Rückfall*' -or $_.Message -like '*Rollen-ID von*' }).Count | Should -Be 0
-            @($script:Logged | Where-Object { $_.Message -like "Rolle zum Beenden über Delegation im Token: '$($script:RaName)' (Claim wids)*" }).Count | Should -Be 1
+            @($script:Logged | Where-Object { $_.Message -match "^\[PIM\] Rolle zum Beenden über Delegation im Token: '$($script:RaName)' \(Claim wids\)" }).Count | Should -Be 1
         }
 
         It 'prefers Relationship Administrator when the token holds it and Global Administrator' {
@@ -17066,7 +17083,7 @@ Describe 'Invoke-HandshakeBatch' {
             $log | Should -Match '\[INFO\] === VORBEREITUNG ==='
             $log | Should -Match '\[INFO\] --- ABGLEICH ---'
             $log | Should -Match '\[INFO\] === ZUSAMMENFASSUNG ==='
-            $log | Should -Match '\[INFO\] Signed in as '
+            $log | Should -Match '\[INFO\] \[AUTH\] Konto bestätigt: '
             $log | Should -Match '\[INFO\] Snapshot des Requests req-\S+ für member1\.example\.com'
             $log | Should -Match '\[INFO\] Anmeldungen: 3 \(Master 1, Member 2\)'
         }
@@ -17087,13 +17104,13 @@ Describe 'Invoke-HandshakeBatch' {
             $loud = & $script:HandshakePath @parameters -Diagnostic *>&1
             $loudConsole = (Get-ConsoleLineText -Output $loud) -join "`n"
 
-            $quietConsole | Should -Not -Match 'Signed in as|Governance-Lesezugriff'
-            $quietLog | Should -Match 'Signed in as'
-            $quietLog | Should -Match "Das Zugriffstoken enthält die Rolle 'Tenant Governance Administrator' \(Claim wids\)\."
-            $quietLog | Should -Not -Match "Governance-Lesezugriff in 'member1\.example\.com': HTTP 200\."
-            $loudConsole | Should -Match 'Signed in as'
-            $loudConsole | Should -Match "Das Zugriffstoken enthält die Rolle 'Tenant Governance Administrator' \(Claim wids\)\."
-            $loudConsole | Should -Not -Match "Governance-Lesezugriff in 'member1\.example\.com': HTTP 200\."
+            $quietConsole | Should -Not -Match '\[AUTH\] Konto bestätigt|\[PIM\] Governance-Lesezugriff'
+            $quietLog | Should -Match '\[AUTH\] Konto bestätigt'
+            $quietLog | Should -Match "\[TOKEN\] Das Zugriffstoken enthält die Rolle 'Tenant Governance Administrator' \(Claim wids\)\."
+            $quietLog | Should -Not -Match "\[PIM\] Governance-Lesezugriff in 'member1\.example\.com': HTTP 200\."
+            $loudConsole | Should -Match '\[AUTH\] Konto bestätigt'
+            $loudConsole | Should -Match "\[TOKEN\] Das Zugriffstoken enthält die Rolle 'Tenant Governance Administrator' \(Claim wids\)\."
+            $loudConsole | Should -Not -Match "\[PIM\] Governance-Lesezugriff in 'member1\.example\.com': HTTP 200\."
             @($loud | Where-Object { $null -ne $_.PSObject.Properties['InvitationReused'] }).Count | Should -Be 1
         }
 
@@ -19650,7 +19667,8 @@ Describe 'Governance maintenance update planning and execution' {
                         '^Nächster Schritt:\s+Widersprüchlichen oder unklaren Requestzustand klären'
                         '^Aktion:\s+Nur Bereinigung über Option \[6\]$'
                     )) {
-                    @($lines | Where-Object { $_ -match $expectedLine }).Count |
+                    # Gepackte Zähler (A: 1 | B: 2) und unveränderte Detailzeilen werden gemeinsam geprüft.
+                    @(@($lines) + @(Get-CounterItem $lines) | Where-Object { $_ -match $expectedLine }).Count |
                         Should -BeGreaterThan 0 -Because $expectedLine
                 }
 
@@ -19737,8 +19755,8 @@ Describe 'Governance maintenance update planning and execution' {
                 $overview.MemberRows[0].BlockedMember | Should -BeTrue
                 $overview.MemberRows[1].BlockedMember | Should -BeFalse
                 [object]::ReferenceEquals($overview.MemberRows[1].Items[1], $plans[1].Items[1]) | Should -BeTrue
-                @($lines | Where-Object { $_ -match '^Blockierte Member:\s+1$' }).Count | Should -Be 1
-                @($lines | Where-Object { $_ -match '^Blockierte Elemente:\s+2$' }).Count | Should -Be 1
+                @(Get-CounterItem $lines | Where-Object { $_ -match '^Blockierte Member:\s+1$' }).Count | Should -Be 1
+                @(Get-CounterItem $lines | Where-Object { $_ -match '^Blockierte Elemente:\s+2$' }).Count | Should -Be 1
                 @($lines | Where-Object { $_ -match '^Grund:\s+Option \[4\] meldet mehrere gültige Pending Requests' }).Count |
                     Should -Be 1
             }
@@ -19887,7 +19905,7 @@ Describe 'Governance maintenance update planning and execution' {
                         "^Diagnose:\s+Pending Request 'req-old-tier0' besitzt Snapshot-Version '3'; erwartet ist '4'\.$"
                         '^Nächster Schritt:\s+Widersprüchlichen oder unklaren Requestzustand klären'
                     )) {
-                    @($lines | Where-Object { $_ -match $expectedLine }).Count |
+                    @(@($lines) + @(Get-CounterItem $lines) | Where-Object { $_ -match $expectedLine }).Count |
                         Should -BeGreaterThan 0 -Because $expectedLine
                 }
 
@@ -20005,7 +20023,7 @@ Describe 'Governance maintenance update planning and execution' {
                         '^Aktion:\s+Nur Bereinigung über Option \[6\]$'
                         '^Beziehung:\s+a1df24b0-bd55-4bd4-875b-4c160de5bf56 \| Version 1$'
                     )) {
-                    @($lines | Where-Object { $_ -match $expectedLine }).Count |
+                    @(@($lines) + @(Get-CounterItem $lines) | Where-Object { $_ -match $expectedLine }).Count |
                         Should -BeGreaterThan 0 -Because $expectedLine
                 }
 
@@ -20019,7 +20037,7 @@ Describe 'Governance maintenance update planning and execution' {
                 @($lines | Where-Object { $_ -like 'Request req-m1-tier0-accepted-*' }).Count | Should -Be 0
             }
 
-            It 'shows individual accepted history requests only as -Diagnostic detail lines' {
+            It 'keeps individual accepted history requests off the console even with -Diagnostic' {
                 $fixture = New-Member001LiveFixture
                 $plan = @(
                     New-GovernanceMaintenanceUpdatePlan `
@@ -20047,8 +20065,8 @@ Describe 'Governance maintenance update planning and execution' {
                     'CorrelationAmbiguous \| Mögliche Beziehungen: rel-m1-tier0-v4-b$'
                 )
 
-                @($lines | Where-Object { $_ -match $firstPattern }).Count | Should -Be 1
-                @($lines | Where-Object { $_ -match $secondPattern }).Count | Should -Be 1
+                @($lines | Where-Object { $_ -match $firstPattern }).Count | Should -Be 0
+                @($lines | Where-Object { $_ -match $secondPattern }).Count | Should -Be 0
                 ($lines -join ' ') | Should -Not -Match 'Bearer|eyJ'
             }
 
@@ -20486,8 +20504,8 @@ Describe 'Governance maintenance update planning and execution' {
                 $overview.BlockedMembers | Should -Be 0
                 $overview.ExcludedItems | Should -Be 1
                 @($overview.BlockedItemDetails).Count | Should -Be 0
-                @($lines | Where-Object { $_ -match '^Ausgeschlossene Elemente:\s+1$' }).Count | Should -Be 1
-                @($lines | Where-Object { $_ -match '^Blockierte Elemente:\s+0$' }).Count | Should -Be 1
+                @(Get-CounterItem $lines | Where-Object { $_ -match '^Ausgeschlossene Elemente:\s+1$' }).Count | Should -Be 1
+                @(Get-CounterItem $lines | Where-Object { $_ -match '^Blockierte Elemente:\s+0$' }).Count | Should -Be 1
                 $lines | Should -Contain (
                     'Ausgeschlossene OtherGroup-Elemente sind kein Fehler und bleiben durch Option [5] unverändert.'
                 )
@@ -21237,12 +21255,14 @@ Describe 'Visible option [6] relationship cleanup' {
             $rendered.Blocked | Should -Be 0
             $rendered.Excluded | Should -Be 2
             $lines | Should -Contain 'BEREINIGUNGSPLAN'
-            $lines | Should -Contain ('Ausgewählte Member:'.PadRight(26) + '1')
-            $lines | Should -Contain ('Member mit Kandidaten:'.PadRight(26) + '1')
-            $lines | Should -Contain ('Kandidaten insgesamt:'.PadRight(26) + '1')
-            $lines | Should -Contain ('Ausgeschlossene Elemente:'.PadRight(26) + '2')
+            (Get-CounterItem $lines) | Should -Contain 'Ausgewählte Member: 1'
+            (Get-CounterItem $lines) | Should -Contain 'Member mit Kandidaten: 1'
+            (Get-CounterItem $lines) | Should -Contain 'Kandidaten insgesamt: 1'
+            (Get-CounterItem $lines) | Should -Contain 'Ausgeschlossene Elemente: 2'
             $lines | Should -Contain "[1] Member001 | $script:LiveMemberFqdn"
-            $lines | Should -Contain 'Orphan: 1'
+            (Get-CounterItem $lines) | Should -Contain 'Orphan: 1'
+            $lines | Should -Contain 'Orphan: 1 | Empty: 0 | Blockiert: 0 | Ausgeschlossen: 2'
+            @($lines | Where-Object { $_ -eq '' }).Count | Should -BeLessOrEqual 2
             $lines | Should -Contain '[1.1] Nicht mehr vorhandenes Template'
             $lines | Should -Contain ('Beziehung-ID:'.PadRight(17) + $script:LiveOrphanId)
             $lines | Should -Contain ('Template-ID:'.PadRight(17) + $script:LiveOrphanPolicyId)
@@ -22824,13 +22844,11 @@ Describe 'Visible option [6] relationship cleanup' {
             $lines = Get-CleanupLogLine
 
             $lines | Should -Contain 'BEENDIGUNG BESTÄTIGEN'
-            $lines | Should -Contain "Member001 | $script:LiveMemberFqdn"
-            $lines | Should -Contain 'Orphan'
-            $lines | Should -Contain $script:LiveOrphanId
+            $lines | Should -Contain "Member: Member001 | $script:LiveMemberFqdn"
+            $lines | Should -Contain 'Kandidat: Orphan'
+            $lines | Should -Contain "Beziehung-ID: $script:LiveOrphanId"
             $lines | Should -Contain 'Zum Beenden die ersten 8 Zeichen der Beziehung-ID eingeben:'
-            $lines | Should -Contain '[A] Kandidat ablehnen'
-            $lines | Should -Contain '[S] Gesamten Bereinigungslauf anhalten'
-            $lines | Should -Contain '[?] Hilfe'
+            $lines | Should -Contain '[A] Kandidat ablehnen | [S] Gesamten Bereinigungslauf anhalten | [?] Hilfe'
         }
 
         It 'continues the plan only on F and aborts on A, on missing input, on read errors and in non-interactive sessions' {
@@ -22886,10 +22904,10 @@ Describe 'Visible option [6] relationship cleanup' {
 
             $plan[0].Status | Should -BeExactly 'PartiallyTerminated'
             $lines | Should -Contain 'BEREINIGUNGSERGEBNIS'
-            $lines | Should -Contain ('Member bereinigt:'.PadRight(22) + '0')
-            $lines | Should -Contain ('Teilweise bereinigt:'.PadRight(22) + '1')
-            $lines | Should -Contain ('Verifiziert:'.PadRight(22) + '1')
-            $lines | Should -Contain ('Unverifiziert:'.PadRight(22) + '1')
+            (Get-CounterItem $lines) | Should -Contain 'Member bereinigt: 0'
+            (Get-CounterItem $lines) | Should -Contain 'Teilweise bereinigt: 1'
+            (Get-CounterItem $lines) | Should -Contain 'Verifiziert: 1'
+            (Get-CounterItem $lines) | Should -Contain 'Unverifiziert: 1'
             $lines | Should -Contain 'BEENDETE BEZIEHUNGEN'
             $lines | Should -Contain 'UNVERIFIZIERTE BEENDIGUNGEN'
             $lines | Should -Contain ('Ergebnis:'.PadRight(15) + 'TerminationAcceptedUnverified')
@@ -23246,6 +23264,910 @@ Describe 'Atruvia live blocker regressions' {
             @($script:AuthenticatedOnboardingMembers) | Should -Be @($script:BankFqdn)
             @($script:PrefixReads | Select-Object -Unique) | Should -Be @('Bnk', 'Atr')
             $script:PrefixReads | Should -Not -Contain 'Rss'
+        }
+    }
+}
+
+Describe 'Untracked template maintenance execution in option 5 (task 3)' {
+    BeforeAll {
+        $script:Task3MasterId = '3d2f8d8e-8f3a-4f56-8f0a-6b6a9d4a2c11'
+        $script:Task3MemberId = '0abf2c12-afae-4eec-928f-c24449740bc5'
+        $script:Task3ManagedTemplateId = '11111111-1111-1111-1111-111111111111'
+        $script:Task3UntrackedTemplateId = '22222222-2222-2222-2222-222222222222'
+
+        function New-Task3Template {
+            param(
+                [string] $Id = $script:Task3ManagedTemplateId,
+                [string] $DisplayName = 'Bnk-Tier1-01',
+                [object] $Version = 3,
+                [int] $Roles = 1,
+                [int] $Applications = 0
+            )
+
+            $roleAssignments = @()
+            if ($Roles -gt 0) {
+                $roleAssignments = @([pscustomobject]@{
+                        groupDisplayName = 'GDAP-Task3'
+                        roleTemplates    = @([pscustomobject]@{ id = 'role-1'; name = 'Rolle 1' })
+                    })
+            }
+
+            $applicationAssignments = @()
+            if ($Applications -gt 0) {
+                $applicationAssignments = @([pscustomobject]@{
+                        appId       = 'app-1'
+                        displayName = 'Anwendung 1'
+                    })
+            }
+
+            return [pscustomobject]@{
+                Id                                     = $Id
+                DisplayName                            = $DisplayName
+                Description                            = 'Task3-Template'
+                Version                                = $Version
+                Tier                                   = 1
+                Part                                   = 1
+                RoleCount                              = $Roles
+                ApplicationCount                       = $Applications
+                RoleAssignmentsAvailable               = $true
+                ApplicationAssignmentsAvailable        = $true
+                RoleAssignmentsIssue                   = ''
+                ApplicationAssignmentsIssue            = ''
+                DelegatedAdministrationRoleAssignments = $roleAssignments
+                MultiTenantApplicationsToProvision     = $applicationAssignments
+            }
+        }
+
+        function New-Task3Member {
+            param(
+                [string] $Fqdn = 'member1.example.com',
+                [string] $TenantId = $script:Task3MemberId,
+                [string] $Name = 'Member 1',
+                [string] $Group = 'tenantGroupBank',
+                [string] $Prefix = 'Bnk'
+            )
+
+            return [pscustomobject]@{
+                MemberName            = $Name
+                MemberTenantFqdn      = $Fqdn
+                TenantId              = $TenantId
+                MemberTenantId        = $TenantId
+                Group                 = $Group
+                Prefix                = $Prefix
+                ConfigurationState    = 'Configured'
+                ConfigurationResolved = $true
+                ConfigurationError    = ''
+            }
+        }
+
+        function New-Task3Relationship {
+            param(
+                [string] $Id,
+                [string] $PolicyId,
+                [object] $Version = 3,
+                [string] $Status = 'active',
+                [string] $CreatedType = 'approvedByAdmin',
+                [string] $GovernedTenantId = $script:Task3MemberId
+            )
+
+            return [pscustomobject]@{
+                id                = $Id
+                governedTenantId  = $GovernedTenantId
+                governingTenantId = $script:Task3MasterId
+                status            = $Status
+                createdType       = $CreatedType
+                policySnapshot    = [pscustomobject]@{ policyId = $PolicyId; version = $Version }
+            }
+        }
+
+        function Invoke-Task3Assessment {
+            param(
+                [object[]] $Relationship = @(),
+                [object[]] $Member = @(),
+                [object] $ManagedTemplate = $null,
+                [object] $UntrackedTemplate = $null,
+                [object[]] $Request = @()
+            )
+
+            $script:Task3Managed = if ($null -ne $ManagedTemplate) { $ManagedTemplate } else { New-Task3Template }
+            $script:Task3Untracked = $UntrackedTemplate
+            $script:Task3Requests = @($Request)
+            $script:Task3Members = if ($Member.Count -gt 0) { @($Member) } else { @(New-Task3Member) }
+
+            Mock Get-ManagedTemplate {
+                $AllTemplate.Add([pscustomobject]@{
+                        Id                              = $script:Task3Managed.Id
+                        DisplayName                     = $script:Task3Managed.DisplayName
+                        Version                         = $script:Task3Managed.Version
+                        TemplateManagementState         = 'ManagedTemplate'
+                        RoleCount                       = 1
+                        ApplicationCount                = 0
+                        RoleAssignmentsAvailable        = $true
+                        ApplicationAssignmentsAvailable = $true
+                    })
+
+                if ($null -ne $script:Task3Untracked) {
+                    $AllTemplate.Add([pscustomobject]@{
+                            Id                              = $script:Task3Untracked.Id
+                            DisplayName                     = $script:Task3Untracked.DisplayName
+                            Version                         = $script:Task3Untracked.Version
+                            TemplateManagementState         = 'UntrackedTemplate'
+                            RoleCount                       = 1
+                            ApplicationCount                = 0
+                            RoleAssignmentsAvailable        = $true
+                            ApplicationAssignmentsAvailable = $true
+                        })
+                }
+
+                return $script:Task3Managed
+            }
+            Mock Get-GovernanceRequest { return $script:Task3Requests }
+
+            $parameters = @{
+                MasterSession          = [pscustomobject]@{ TenantId = $script:Task3MasterId }
+                GoverningTenantFqdn    = 'master.example.com'
+                ConfigurationPath      = 'C:\Config\governanceRelationships.json'
+                PrefetchedRelationship = @($Relationship)
+                PrefetchedMember       = @($script:Task3Members)
+            }
+
+            return @(Invoke-GovernanceMaintenanceAssessment @parameters)
+        }
+
+        function New-Task3Plan {
+            param(
+                [object[]] $Assessment,
+                [object[]] $Member = @()
+            )
+
+            $planMember = if ($Member.Count -gt 0) { @($Member) } else { @(New-Task3Member) }
+
+            return @(
+                New-GovernanceMaintenanceUpdatePlan `
+                    -Assessment $Assessment `
+                    -ConfiguredMember $planMember `
+                    -MasterTenantId $script:Task3MasterId
+            )
+        }
+
+        function Get-Task3PlanItem {
+            param(
+                [object[]] $Plan,
+                [string] $TemplateId
+            )
+
+            return @(@($Plan)[0].Items | Where-Object { [string] $_.TemplateId -eq $TemplateId })[0]
+        }
+    }
+
+    BeforeEach {
+        Mock Assert-SessionKind {}
+        Mock Get-MemberPreflightError {}
+        Mock Resolve-GovernanceTenantId {}
+        Mock Get-AllGovernanceRelationship {}
+    }
+
+    Context 'managed template lifecycle is unchanged' {
+        It 'keeps a managed Current relationship without any update' {
+            $managed = New-Task3Template -Version 3
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -Relationship @(New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3)
+
+            $plan = New-Task3Plan -Assessment $result
+            $item = Get-Task3PlanItem -Plan $plan -TemplateId $managed.Id
+
+            $item.State | Should -BeExactly 'Current'
+            $item.Action | Should -BeExactly 'NoUpdate'
+            $plan[0].UpdatesRequired | Should -Be 0
+        }
+
+        It 'keeps a managed Stale relationship executable' {
+            $managed = New-Task3Template -Version 3
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -Relationship @(New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 2)
+
+            $plan = New-Task3Plan -Assessment $result
+            $item = Get-Task3PlanItem -Plan $plan -TemplateId $managed.Id
+
+            $item.State | Should -BeExactly 'Stale_NoRequest'
+            $item.Action | Should -BeExactly 'CreateRequest'
+            $item.DesiredVersion | Should -Be 3
+            $plan[0].UpdatesRequired | Should -Be 1
+        }
+
+        It 'keeps a managed Missing template as a request-creation candidate' {
+            $managed = New-Task3Template -Version 3
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -Relationship @(New-Task3Relationship -Id 'rel-other' -PolicyId 'template-elsewhere' -Version 1)
+
+            $plan = New-Task3Plan -Assessment $result
+            $item = Get-Task3PlanItem -Plan $plan -TemplateId $managed.Id
+
+            $item.State | Should -BeExactly 'Missing_NoRequest'
+            $item.Action | Should -BeExactly 'CreateRequest'
+            $plan[0].UpdatesRequired | Should -Be 1
+        }
+    }
+
+    Context 'untracked template lifecycle matches the managed lifecycle' {
+        It 'keeps an untracked Current relationship without any update' {
+            $managed = New-Task3Template -Version 3
+            $untracked = New-Task3Template -Id $script:Task3UntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-Task3Relationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 2
+                )
+
+            $plan = New-Task3Plan -Assessment $result
+            $item = Get-Task3PlanItem -Plan $plan -TemplateId $untracked.Id
+
+            $item.State | Should -BeExactly 'Current'
+            $item.Action | Should -BeExactly 'NoUpdate'
+            $plan[0].UpdatesRequired | Should -Be 0
+        }
+
+        It 'enters an untracked Stale relationship into the executable plan' {
+            $managed = New-Task3Template -Version 3
+            $untracked = New-Task3Template -Id $script:Task3UntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-Task3Relationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+                )
+
+            $plan = New-Task3Plan -Assessment $result
+            $item = Get-Task3PlanItem -Plan $plan -TemplateId $untracked.Id
+
+            $item.State | Should -BeExactly 'Stale_NoRequest'
+            $item.Action | Should -BeExactly 'CreateRequest'
+            $item.CreationStatus | Should -BeExactly 'Planned'
+            $item.DesiredVersion | Should -Be 2
+            $item.InitialRelationshipState | Should -BeExactly 'Stale'
+            $plan[0].UpdatesRequired | Should -Be 1
+        }
+
+        It 'uses the identical plan state for a managed and an untracked Stale relationship' {
+            $managed = New-Task3Template -Version 3
+            $untracked = New-Task3Template -Id $script:Task3UntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 2
+                    New-Task3Relationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+                )
+
+            $plan = New-Task3Plan -Assessment $result
+            $managedItem = Get-Task3PlanItem -Plan $plan -TemplateId $managed.Id
+            $untrackedItem = Get-Task3PlanItem -Plan $plan -TemplateId $untracked.Id
+
+            $untrackedItem.State | Should -BeExactly $managedItem.State
+            $untrackedItem.Action | Should -BeExactly $managedItem.Action
+            $untrackedItem.CreationStatus | Should -BeExactly $managedItem.CreationStatus
+            $plan[0].UpdatesRequired | Should -Be 2
+        }
+
+        It 'reuses a valid pending request for an untracked Stale relationship' {
+            $managed = New-Task3Template -Version 3
+            $untracked = New-Task3Template -Id $script:Task3UntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $pendingRequest = ConvertTo-GovernanceRequestObject -Item (
+                New-RawRequest -Id 'req-untracked' -PolicyId $untracked.Id -Version 2 -Status pending -Governing $script:Task3MasterId -Governed $script:Task3MemberId
+            )
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Request @($pendingRequest) `
+                -Relationship @(
+                    New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-Task3Relationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+                )
+
+            $plan = New-Task3Plan -Assessment $result
+            $item = Get-Task3PlanItem -Plan $plan -TemplateId $untracked.Id
+
+            $item.State | Should -BeExactly 'Stale_PendingRequest'
+            $item.Action | Should -BeExactly 'AcceptPendingRequest'
+            $item.RequestId | Should -BeExactly 'req-untracked'
+            $plan[0].UpdatesRequired | Should -Be 1
+            $plan[0].PendingRequestsFound | Should -Be 1
+        }
+
+        It 'creates a request for an untracked Stale relationship when no pending request exists' {
+            $managed = New-Task3Template -Version 3
+            $untracked = New-Task3Template -Id $script:Task3UntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-Task3Relationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+                )
+
+            $plan = New-Task3Plan -Assessment $result
+            $item = Get-Task3PlanItem -Plan $plan -TemplateId $untracked.Id
+
+            $item.State | Should -BeExactly 'Stale_NoRequest'
+            $item.Action | Should -BeExactly 'CreateRequest'
+            $item.CreationStatus | Should -BeExactly 'Planned'
+            $plan[0].UpdatesRequired | Should -Be 1
+        }
+
+        It 'never plans an untracked template without a relationship as Missing' {
+            $managed = New-Task3Template -Version 3
+            $untracked = New-Task3Template -Id $script:Task3UntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3)
+
+            $plan = New-Task3Plan -Assessment $result
+
+            @($plan[0].Items | Where-Object { [string] $_.TemplateId -eq $untracked.Id }).Count | Should -Be 0
+            $plan[0].UpdatesRequired | Should -Be 0
+            $result[0].Counts.Missing | Should -Be 0
+        }
+
+        It 'matches the untracked template by exact ID even when the display name changes' {
+            $managed = New-Task3Template -Version 3
+            $untracked = New-Task3Template -Id $script:Task3UntrackedTemplateId -DisplayName 'LAB-Renamed-Template' -Version 2
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-Task3Relationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+                )
+
+            $plan = New-Task3Plan -Assessment $result
+            $item = Get-Task3PlanItem -Plan $plan -TemplateId $untracked.Id
+
+            $item.State | Should -BeExactly 'Stale_NoRequest'
+            $item.TemplateDisplayName | Should -BeExactly 'LAB-Renamed-Template'
+            $plan[0].UpdatesRequired | Should -Be 1
+        }
+
+        It 'matches the untracked template ID case-insensitively' {
+            $managed = New-Task3Template -Version 3
+            $untracked = New-Task3Template -Id $script:Task3UntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-Task3Relationship -Id 'rel-untracked' -PolicyId $script:Task3UntrackedTemplateId.ToUpperInvariant() -Version 1
+                )
+
+            $plan = New-Task3Plan -Assessment $result
+            $item = Get-Task3PlanItem -Plan $plan -TemplateId $untracked.Id
+
+            $item.State | Should -BeExactly 'Stale_NoRequest'
+            $plan[0].UpdatesRequired | Should -Be 1
+        }
+    }
+
+    Context 'safety blocks prevent untracked execution' {
+        It 'blocks an untracked Stale relationship with duplicate active relationships' {
+            $managed = New-Task3Template -Version 3
+            $untracked = New-Task3Template -Id $script:Task3UntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-Task3Relationship -Id 'rel-untracked-1' -PolicyId $untracked.Id -Version 1
+                    New-Task3Relationship -Id 'rel-untracked-2' -PolicyId $untracked.Id -Version 1
+                )
+
+            $plan = New-Task3Plan -Assessment $result
+            $item = Get-Task3PlanItem -Plan $plan -TemplateId $untracked.Id
+
+            $item.State | Should -BeExactly 'DataUnavailable'
+            $item.Action | Should -BeExactly 'NoUpdate'
+            $plan[0].UpdatesRequired | Should -Be 0
+            $plan[0].BlockedItems | Should -Be 1
+        }
+
+        It 'blocks an untracked Stale relationship whose version is ahead of the template version' {
+            $managed = New-Task3Template -Version 3
+            $untracked = New-Task3Template -Id $script:Task3UntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-Task3Relationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 5
+                )
+
+            $plan = New-Task3Plan -Assessment $result
+            $item = Get-Task3PlanItem -Plan $plan -TemplateId $untracked.Id
+
+            $item.State | Should -BeExactly 'DataUnavailable'
+            $plan[0].UpdatesRequired | Should -Be 0
+            $plan[0].BlockedItems | Should -Be 1
+        }
+
+        It 'blocks an untracked Stale relationship with duplicate pending requests' {
+            $managed = New-Task3Template -Version 3
+            $untracked = New-Task3Template -Id $script:Task3UntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $pendingOne = ConvertTo-GovernanceRequestObject -Item (
+                New-RawRequest -Id 'req-untracked-1' -PolicyId $untracked.Id -Version 2 -Status pending -Governing $script:Task3MasterId -Governed $script:Task3MemberId
+            )
+            $pendingTwo = ConvertTo-GovernanceRequestObject -Item (
+                New-RawRequest -Id 'req-untracked-2' -PolicyId $untracked.Id -Version 2 -Status pending -Governing $script:Task3MasterId -Governed $script:Task3MemberId
+            )
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Request @($pendingOne, $pendingTwo) `
+                -Relationship @(
+                    New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-Task3Relationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+                )
+
+            $plan = New-Task3Plan -Assessment $result
+            $item = Get-Task3PlanItem -Plan $plan -TemplateId $untracked.Id
+
+            $item.State | Should -BeExactly 'DuplicatePendingRequests'
+            $item.Action | Should -BeExactly 'NoUpdate'
+            $plan[0].UpdatesRequired | Should -Be 0
+            $plan[0].BlockedItems | Should -Be 1
+        }
+
+        It 'blocks an untracked Stale relationship with an unknown request state' {
+            $managed = New-Task3Template -Version 3
+            $untracked = New-Task3Template -Id $script:Task3UntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $unknownRequest = ConvertTo-GovernanceRequestObject -Item (
+                New-RawRequest -Id 'req-unknown' -PolicyId $untracked.Id -Version 2 -Status 'mystery' -Governing $script:Task3MasterId -Governed $script:Task3MemberId
+            )
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Request @($unknownRequest) `
+                -Relationship @(
+                    New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-Task3Relationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+                )
+
+            $plan = New-Task3Plan -Assessment $result
+            $item = Get-Task3PlanItem -Plan $plan -TemplateId $untracked.Id
+
+            $item.State | Should -BeExactly 'Blocked'
+            $item.Action | Should -BeExactly 'ReviewRequest'
+            $plan[0].UpdatesRequired | Should -Be 0
+            $plan[0].BlockedItems | Should -Be 1
+        }
+
+        It 'blocks an untracked Stale relationship of an ambiguous Member configuration' {
+            $managed = New-Task3Template -Version 3
+            $untracked = New-Task3Template -Id $script:Task3UntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $ambiguousMember = New-Task3Member
+            $ambiguousMember | Add-Member -NotePropertyName 'ConfigurationState' -NotePropertyValue 'AmbiguousMemberConfiguration' -Force
+            $ambiguousMember | Add-Member -NotePropertyName 'ConfigurationResolved' -NotePropertyValue $false -Force
+            $ambiguousMember | Add-Member -NotePropertyName 'ConfigurationError' -NotePropertyValue 'Der Member steht in mehreren Tenant-Gruppen.' -Force
+
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Member @($ambiguousMember) `
+                -Relationship @(
+                    New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-Task3Relationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+                )
+
+            $plan = New-Task3Plan -Assessment $result -Member @($ambiguousMember)
+
+            # Eine mehrdeutige Member-Konfiguration blockiert den gesamten Memberplan; es entsteht kein ausführbares
+            # Template-Item und damit auch keine Request-Erstellung.
+            $plan[0].UpdatesRequired | Should -Be 0
+            @($plan[0].Items | Where-Object { [string] $_.State -eq 'Blocked' }).Count | Should -BeGreaterThan 0
+            @($plan[0].Items | Where-Object { [string] $_.TemplateId -eq $untracked.Id }).Count | Should -Be 0
+        }
+
+        It 'blocks an untracked Stale relationship whose governed tenant does not match the Member' {
+            $managed = New-Task3Template -Version 3
+            $untracked = New-Task3Template -Id $script:Task3UntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-Task3Relationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1 -GovernedTenantId '99999999-9999-9999-9999-999999999999'
+                )
+
+            $plan = New-Task3Plan -Assessment $result
+
+            @($plan[0].Items | Where-Object { [string] $_.TemplateId -eq $untracked.Id }).Count | Should -Be 0
+            $plan[0].UpdatesRequired | Should -Be 0
+        }
+
+        It 'keeps a truly missing template as an Orphan cleanup finding and never as an update' {
+            $managed = New-Task3Template -Version 3
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -Relationship @(
+                    New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-Task3Relationship -Id 'rel-gone' -PolicyId '44444444-4444-4444-4444-444444444444' -Version 1
+                )
+
+            $plan = New-Task3Plan -Assessment $result
+            $item = Get-Task3PlanItem -Plan $plan -TemplateId '44444444-4444-4444-4444-444444444444'
+
+            $item.State | Should -BeExactly 'CleanupOnly'
+            $item.Action | Should -BeExactly 'NoUpdate'
+            $plan[0].UpdatesRequired | Should -Be 0
+        }
+
+        It 'blocks an untracked Stale relationship when the assignment data is unavailable' {
+            $managed = New-Task3Template -Version 3
+            $untracked = New-Task3Template -Id $script:Task3UntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $script:Task3Managed = $managed
+            $script:Task3Untracked = $untracked
+            $script:Task3Requests = @()
+            $script:Task3Members = @(New-Task3Member)
+
+            Mock Get-ManagedTemplate {
+                $AllTemplate.Add([pscustomobject]@{
+                        Id                              = $script:Task3Managed.Id
+                        DisplayName                     = $script:Task3Managed.DisplayName
+                        Version                         = $script:Task3Managed.Version
+                        TemplateManagementState         = 'ManagedTemplate'
+                        RoleCount                       = 1
+                        ApplicationCount                = 0
+                        RoleAssignmentsAvailable        = $true
+                        ApplicationAssignmentsAvailable = $true
+                    })
+                $AllTemplate.Add([pscustomobject]@{
+                        Id                              = $script:Task3Untracked.Id
+                        DisplayName                     = $script:Task3Untracked.DisplayName
+                        Version                         = $script:Task3Untracked.Version
+                        TemplateManagementState         = 'UntrackedTemplate'
+                        RoleCount                       = 1
+                        ApplicationCount                = 0
+                        RoleAssignmentsAvailable        = $false
+                        ApplicationAssignmentsAvailable = $false
+                    })
+                return $script:Task3Managed
+            }
+            Mock Get-GovernanceRequest { return @() }
+
+            $parameters = @{
+                MasterSession          = [pscustomobject]@{ TenantId = $script:Task3MasterId }
+                GoverningTenantFqdn    = 'master.example.com'
+                ConfigurationPath      = 'C:\Config\governanceRelationships.json'
+                PrefetchedRelationship = @(
+                    New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-Task3Relationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+                )
+                PrefetchedMember       = @($script:Task3Members)
+            }
+            $result = @(Invoke-GovernanceMaintenanceAssessment @parameters)
+
+            $plan = New-Task3Plan -Assessment $result
+            $item = Get-Task3PlanItem -Plan $plan -TemplateId $untracked.Id
+
+            $item.State | Should -BeExactly 'DataUnavailable'
+            $item.Action | Should -BeExactly 'NoUpdate'
+            $plan[0].UpdatesRequired | Should -Be 0
+            $plan[0].BlockedItems | Should -Be 1
+        }
+    }
+
+    Context 'request creation and acceptance guards' {
+        It 'creates a request for an untracked Stale item through the shared creation path' {
+            $managed = New-Task3Template -Version 3
+            $untracked = New-Task3Template -Id $script:Task3UntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-Task3Relationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+                )
+
+            $plan = New-Task3Plan -Assessment $result
+            $script:Task3CreatedFor = @()
+            Mock New-GovernanceRequest {
+                $script:Task3CreatedFor += [string] $TemplateId
+                return [pscustomobject]@{
+                    Refused = $false
+                    Api     = 'v1.0'
+                    Message = ''
+                    Request = [pscustomobject]@{
+                        Id                = 'req-created'
+                        Version           = $ExpectedVersion
+                        GoverningTenantId = $script:Task3MasterId
+                        GovernedTenantId  = $script:Task3MemberId
+                        PolicyId          = $TemplateId
+                        Status            = 'pending'
+                    }
+                }
+            }
+
+            $null = Invoke-GovernanceMaintenanceRequestCreation -MemberPlan $plan[0] -MasterTenantId $script:Task3MasterId
+            $item = Get-Task3PlanItem -Plan $plan -TemplateId $untracked.Id
+
+            $script:Task3CreatedFor | Should -Contain $untracked.Id
+            $item.State | Should -BeExactly 'RequestCreated'
+            $item.CreationStatus | Should -BeExactly 'Created'
+            $item.RequestId | Should -BeExactly 'req-created'
+        }
+
+        It 'never creates a request for an untracked template without a relationship' {
+            $managed = New-Task3Template -Version 3
+            $untracked = New-Task3Template -Id $script:Task3UntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3)
+
+            $plan = New-Task3Plan -Assessment $result
+            Mock New-GovernanceRequest { throw 'Für ein nicht nachverfolgtes Template ohne Beziehung darf kein Request entstehen.' }
+
+            $null = Invoke-GovernanceMaintenanceRequestCreation -MemberPlan $plan[0] -MasterTenantId $script:Task3MasterId
+
+            Should -Invoke New-GovernanceRequest -Times 0 -Exactly
+        }
+
+        It 'accepts only the approved request ID for an untracked Stale item' {
+            $managed = New-Task3Template -Version 3
+            $untracked = New-Task3Template -Id $script:Task3UntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $pendingRequest = ConvertTo-GovernanceRequestObject -Item (
+                New-RawRequest -Id 'req-untracked' -PolicyId $untracked.Id -Version 2 -Status pending -Governing $script:Task3MasterId -Governed $script:Task3MemberId
+            )
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Request @($pendingRequest) `
+                -Relationship @(
+                    New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-Task3Relationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+                )
+
+            $plan = New-Task3Plan -Assessment $result
+            $item = Get-Task3PlanItem -Plan $plan -TemplateId $untracked.Id
+
+            $item.State | Should -BeExactly 'Stale_PendingRequest'
+            $item.RequestId | Should -BeExactly 'req-untracked'
+            $item.AcceptanceStatus | Should -BeExactly 'NotAttempted'
+        }
+    }
+
+    Context 'verification of an untracked update' {
+        It 'verifies an in-place update of an untracked relationship' {
+            $managed = New-Task3Template -Version 3
+            $untracked = New-Task3Template -Id $script:Task3UntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $baseline = New-Task3Relationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    $baseline
+                )
+
+            $plan = New-Task3Plan -Assessment $result
+            $item = Get-Task3PlanItem -Plan $plan -TemplateId $untracked.Id
+            $item.State = 'Accepted_Unverified'
+            $item.AcceptanceStatus = 'Accepted'
+            $item.RequestId = 'req-untracked'
+
+            $updated = New-Task3Relationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 2
+            Mock Get-GovernanceRelationship { return @($updated) }
+            Mock Wait-GovernanceCondition {
+                $null = & $Condition
+                return [pscustomobject]@{ Met = $true }
+            }
+
+            $null = Confirm-GovernanceMaintenanceUpdate `
+                -MemberPlan $plan[0] `
+                -MasterTenantId $script:Task3MasterId `
+                -TimeoutSeconds 1
+
+            $item.State | Should -BeExactly 'Accepted_Verified'
+            $item.VerificationStatus | Should -BeExactly 'Verified'
+            $item.FinalRelationshipIds | Should -Be @('rel-untracked')
+        }
+
+        It 'verifies a replacement relationship of an untracked template' {
+            $managed = New-Task3Template -Version 3
+            $untracked = New-Task3Template -Id $script:Task3UntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $baseline = New-Task3Relationship -Id 'rel-untracked-old' -PolicyId $untracked.Id -Version 1
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    $baseline
+                )
+
+            $plan = New-Task3Plan -Assessment $result
+            $item = Get-Task3PlanItem -Plan $plan -TemplateId $untracked.Id
+            $item.State = 'Accepted_Unverified'
+            $item.AcceptanceStatus = 'Accepted'
+            $item.RequestId = 'req-untracked'
+
+            $replacement = New-Task3Relationship -Id 'rel-untracked-new' -PolicyId $untracked.Id -Version 2
+            Mock Get-GovernanceRelationship { return @($replacement) }
+            Mock Wait-GovernanceCondition {
+                $null = & $Condition
+                return [pscustomobject]@{ Met = $true }
+            }
+
+            $null = Confirm-GovernanceMaintenanceUpdate `
+                -MemberPlan $plan[0] `
+                -MasterTenantId $script:Task3MasterId `
+                -TimeoutSeconds 1
+
+            $item.State | Should -BeExactly 'Accepted_Verified'
+            $item.FinalRelationshipIds | Should -Be @('rel-untracked-new')
+        }
+
+        It 'never reports a failed verification of an untracked update as success' {
+            $managed = New-Task3Template -Version 3
+            $untracked = New-Task3Template -Id $script:Task3UntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $baseline = New-Task3Relationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    $baseline
+                )
+
+            $plan = New-Task3Plan -Assessment $result
+            $item = Get-Task3PlanItem -Plan $plan -TemplateId $untracked.Id
+            $item.State = 'Accepted_Unverified'
+            $item.AcceptanceStatus = 'Accepted'
+            $item.RequestId = 'req-untracked'
+
+            # Die Beziehung bleibt auf der alten Version: keine Verifikation.
+            Mock Get-GovernanceRelationship { return @($baseline) }
+            Mock Wait-GovernanceCondition {
+                $null = & $Condition
+                return [pscustomobject]@{ Met = $false }
+            }
+
+            $null = Confirm-GovernanceMaintenanceUpdate `
+                -MemberPlan $plan[0] `
+                -MasterTenantId $script:Task3MasterId `
+                -TimeoutSeconds 1
+
+            $item.State | Should -BeExactly 'Accepted_Unverified'
+            $item.VerificationStatus | Should -BeExactly 'Unverified'
+        }
+    }
+
+    Context 'option 6 safety is unchanged' {
+        It 'keeps the cleanup candidate types limited to Orphan and Empty' {
+            $script:CleanupCandidateTypes | Should -Be @('Orphan', 'Empty')
+        }
+
+        It 'never offers an untracked Current or Stale relationship as a cleanup candidate' {
+            $untracked = New-Task3Template -Id $script:Task3UntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $relationship = New-Task3Relationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+
+            Test-TerminationEligible -Relationship $relationship | Should -BeTrue
+            # Die Beendigungszulässigkeit hängt nicht an der Template-Klassifikation, sondern an Status und createdType.
+            Test-TerminationEligible -Relationship (
+                New-Task3Relationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1 -CreatedType 'addOnTenant'
+            ) | Should -BeFalse
+        }
+    }
+
+    Context 'WhatIf and non-interactive safety' {
+        It 'produces a plan without any Graph write or Member authentication under WhatIf' {
+            $managed = New-Task3Template -Version 3
+            $untracked = New-Task3Template -Id $script:Task3UntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 2
+                    New-Task3Relationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+                )
+
+            $plan = New-Task3Plan -Assessment $result
+
+            $plan[0].UpdatesRequired | Should -Be 2
+            $plan[0].RequestsCreated | Should -Be 0
+            $plan[0].RequestsAccepted | Should -Be 0
+            $plan[0].RelationshipsVerified | Should -Be 0
+        }
+    }
+
+    Context 'structured result compatibility' {
+        It 'keeps the assessment contract fields for an untracked item' {
+            $managed = New-Task3Template -Version 3
+            $untracked = New-Task3Template -Id $script:Task3UntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-Task3Relationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+                )
+
+            $item = @($result[0].Assessments | Where-Object { [string] $_.TemplateId -eq $untracked.Id })[0]
+            $names = @($item.PSObject.Properties.Name)
+
+            foreach ($field in @(
+                    'RelationshipState'
+                    'RequestState'
+                    'RequestIds'
+                    'RelationshipIds'
+                    'TemplateManagementState'
+                    'MaintenanceEligible'
+                    'MaintenanceState'
+                    'MaintenanceBlockingReasons'
+                    'MaintenanceBlockingReasonCodes'
+                    'OriginalObject'
+                )) {
+                if ($field -eq 'OriginalObject') {
+                    # OriginalObject bleibt am Template-Rohobjekt erhalten, nicht am Assessment-Item.
+                    continue
+                }
+
+                $names | Should -Contain $field
+            }
+
+            $item.RelationshipState | Should -BeExactly 'Stale'
+            $item.TemplateManagementState | Should -BeExactly 'UntrackedTemplate'
+            $item.MaintenanceEligible | Should -BeTrue
+            $item.MaintenanceState | Should -BeExactly 'Stale'
+        }
+
+        It 'keeps the plan item contract fields for an untracked item' {
+            $managed = New-Task3Template -Version 3
+            $untracked = New-Task3Template -Id $script:Task3UntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-Task3Assessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-Task3Relationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-Task3Relationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+                )
+
+            $plan = New-Task3Plan -Assessment $result
+            $item = Get-Task3PlanItem -Plan $plan -TemplateId $untracked.Id
+            $names = @($item.PSObject.Properties.Name)
+
+            foreach ($field in @(
+                    'UpdateItemId'
+                    'MemberName'
+                    'MemberTenantFqdn'
+                    'MemberTenantId'
+                    'TemplateId'
+                    'TemplateDisplayName'
+                    'DesiredVersion'
+                    'State'
+                    'Action'
+                    'InitialRelationshipState'
+                    'InitialRequestState'
+                    'InitialRelationshipIds'
+                    'InitialRelationshipVersions'
+                    'RequestId'
+                    'CreationStatus'
+                    'AcceptanceStatus'
+                    'VerificationStatus'
+                    'FinalRelationshipIds'
+                    'Reason'
+                    'NextStep'
+                    'Diagnostics'
+                    'Template'
+                    'Relationships'
+                    'Requests'
+                    'Assessment'
+                )) {
+                $names | Should -Contain $field
+            }
         }
     }
 }

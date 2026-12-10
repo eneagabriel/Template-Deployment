@@ -18,6 +18,15 @@ $ErrorActionPreference = 'Stop'
 # Stammverzeichnis von governanceRelationships oberhalb des Unterordners GovernanceToolkit für den Standard-Modulpfad.
 $script:GovernanceRoot = Split-Path -Path $PSScriptRoot -Parent
 
+# Zwischenspeicher für Direktläufe ohne Toolkit-Kontext; eine gestartete Toolkit-Sitzung führt ihren Cache am Sitzungskontext.
+# Fehlgeschlagene Auflösungen gelten nur für den laufenden Fachlauf, damit ein späterer Menüschritt sie erneut versuchen kann.
+$script:GovernanceTenantIdResolutionCache = [System.Collections.Generic.Dictionary[string, object]]::new(
+    [System.StringComparer]::OrdinalIgnoreCase
+)
+$script:GovernanceTenantIdFailureCache = [System.Collections.Generic.Dictionary[string, bool]]::new(
+    [System.StringComparer]::OrdinalIgnoreCase
+)
+
 # ---------------------------------------------------------------------------
 # Modulprüfung, Cmdlet-Bindung und Lebenszyklus der AzureApiEngine
 # ---------------------------------------------------------------------------
@@ -580,7 +589,9 @@ function Resolve-GovernanceTenantId {
     Kleinbuchstaben) für Master001 und alle Member-Tenants über Resolve-AzureTenantId. Sie liest ausschließlich
     öffentliche OpenID-Metadaten von login.microsoftonline.com, ruft Microsoft Graph nicht auf und verändert keinen
     Tenant-Zustand. Bei ungültigem Bezeichner oder nicht erreichbarem Endpunkt protokolliert sie eine Warnung und gibt
-    $null zurück.
+    $null zurück. Erfolgreiche Auflösungen werden je Toolkit-Sitzung zwischengespeichert, sodass jeder FQDN höchstens
+    einmal über den OpenID-Metadatenendpunkt aufgelöst wird. Fehlgeschlagene Auflösungen werden nur innerhalb des
+    laufenden Fachlaufs gemerkt, damit ein späterer Menüschritt sie nach einer vorübergehenden Störung erneut versuchen kann.
 
     .PARAMETER Tenant
     Der aufzulösende primäre Domänenname (FQDN) oder eine Tenant-GUID.
@@ -590,6 +601,7 @@ function Resolve-GovernanceTenantId {
 
     .NOTES
     Die einheitliche Kleinschreibung stellt sicher, dass spätere MSAL-Cache-Zugriffe denselben Client-Schlüssel treffen.
+    Der Zwischenspeicher enthält ausschließlich Tenant-IDs, keine Tokens und keine Anmeldedaten.
     #>
     param(
         [Parameter(Mandatory)]
@@ -600,7 +612,21 @@ function Resolve-GovernanceTenantId {
         return $null
     }
 
+    $cacheKey = $Tenant.Trim().ToLowerInvariant()
+    $cache = Get-GovernanceTenantIdResolutionCache
+
+    if ($cache.ContainsKey($cacheKey)) {
+        return [string] $cache[$cacheKey]
+    }
+
+    if ($script:GovernanceTenantIdFailureCache.ContainsKey($cacheKey)) {
+        return $null
+    }
+
     # Öffentliche Tenant-Auflösung über die Engine mit festem Zeitlimit ausführen.
+    $resolved = ''
+    $engineFailed = $false
+
     try {
         $resolved = [string] (Invoke-GovernanceEngineCommand -Name 'Resolve-AzureTenantId' -Parameters @{
                 Tenant         = $Tenant.Trim()
@@ -608,19 +634,61 @@ function Resolve-GovernanceTenantId {
             })
     }
     catch {
+        $engineFailed = $true
         $detail = Protect-SensitiveText -Value $_.Exception.Message
         Write-Log -Level WARN -Message "Die Tenant-ID zu '$Tenant' konnte nicht aufgelöst werden: $detail"
-        return $null
     }
 
-    if ($resolved -notmatch $script:GuidPattern) {
+    if (-not $engineFailed -and $resolved -notmatch $script:GuidPattern) {
         Write-Log -Level WARN -Message (
             "Die Auflösung von '$Tenant' lieferte keine gültige Tenant-ID."
         )
+        $resolved = ''
+    }
+
+    if ([string]::IsNullOrWhiteSpace($resolved)) {
+        $script:GovernanceTenantIdFailureCache[$cacheKey] = $true
         return $null
     }
 
-    return ([guid] $resolved).ToString('D')
+    $resolvedTenantId = ([guid] $resolved).ToString('D')
+    $cache[$cacheKey] = $resolvedTenantId
+
+    return $resolvedTenantId
+}
+
+function Get-GovernanceTenantIdResolutionCache {
+    <#
+    .SYNOPSIS
+    Liefert den Zwischenspeicher für erfolgreiche Tenant-ID-Auflösungen der aktuellen Toolkit-Sitzung.
+
+    .DESCRIPTION
+    Diese rein lokale Hilfsfunktion stellt einen fallunabhängigen Zwischenspeicher bereit. Innerhalb einer gestarteten
+    Toolkit-Sitzung hängt er am Sitzungskontext und lebt damit genau so lange wie die Sitzung; er überlebt die
+    fokussierten Skriptaufrufe der Menüoperationen. Bei einem direkten Skriptaufruf ohne Toolkit-Kontext gilt der
+    Zwischenspeicher des jeweiligen Laufs. Gespeichert werden ausschließlich normalisierte Tenant-IDs.
+
+    .OUTPUTS
+    System.Collections.Generic.Dictionary[string, object]. Der gemeinsame Auflösungs-Cache.
+
+    .NOTES
+    Reset-GovernanceRunState leert nur den Zwischenspeicher des Direktlaufs, niemals den der Toolkit-Sitzung.
+    #>
+    param()
+
+    $context = Get-GovernanceToolkitSessionContext
+
+    if ($null -eq $context) {
+        return $script:GovernanceTenantIdResolutionCache
+    }
+
+    if ($null -eq $context.PSObject.Properties['TenantIdResolutionCache']) {
+        $context | Add-Member -MemberType NoteProperty -Name 'TenantIdResolutionCache' -Value (
+            [System.Collections.Generic.Dictionary[string, object]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        )
+    }
+
+    return $context.PSObject.Properties['TenantIdResolutionCache'].Value
 }
 
 # ---------------------------------------------------------------------------
@@ -723,6 +791,12 @@ function Invoke-MgGraphRequest {
 
     $requestCommand = Get-GovernanceEngineCommand -Name 'Invoke-AzureApiRequest'
 
+    # Technische Graph-Spur: Methode, API-Version, Pfad und Tenant-Kontext vor dem ersten Versuch.
+    $traceUri = [string] $Uri
+    $traceApiVersion = if ($traceUri -match '/beta/') { 'beta' } else { 'v1.0' }
+    $tracePath = $traceUri -replace '^https?://[^/]+/', '/'
+    Write-GovernanceTrace -Category GRAPH -Message "$Method $traceApiVersion $tracePath (Tenant: $($session.TenantFqdn))"
+
     for ($attempt = 1; $attempt -le $maximumAttempts; $attempt++) {
         try {
             # Die Engine kann null, genau ein Ergebnisobjekt oder mehrere Ergebnisobjekte liefern. Die äußere
@@ -768,6 +842,23 @@ function Invoke-MgGraphRequest {
         }
 
         if ($reference.Success) {
+            # Technische Erfolgsspur mit Status und, sofern vorhanden, sicheren Korrelationswerten.
+            $traceHeaders = Get-SafeProperty -InputObject $reference -Name 'Headers'
+            $traceRequestId = Get-GraphHeaderValue -Headers $traceHeaders -Name 'request-id'
+            $traceClientRequestId = Get-GraphHeaderValue -Headers $traceHeaders -Name 'client-request-id'
+            $traceStatus = [int] (Get-SafeProperty -InputObject $reference -Name 'StatusCode' -Default 0)
+            $traceText = "HTTP $traceStatus"
+
+            if ($traceRequestId -match $script:SafeIdPattern) {
+                $traceText += " (request-id: $traceRequestId)"
+            }
+
+            if ($traceClientRequestId -match $script:SafeIdPattern) {
+                $traceText += " (client-request-id: $traceClientRequestId)"
+            }
+
+            Write-GovernanceTrace -Category GRAPH -Message $traceText
+
             # Nur auf ausdrücklichen Wunsch sichere Korrelationswerte der erfolgreichen Antwort an den Aufrufer geben.
             if ($null -ne $ResponseMetadata) {
                 $successHeaders = Get-SafeProperty -InputObject $reference -Name 'Headers'
@@ -868,6 +959,13 @@ function Invoke-MgGraphRequest {
         $retryable = $throttled -or $groupNotReplicated -or $notYetVisible -or $forbiddenAfterActivation
 
         if (-not $retryable -or $attempt -eq $maximumAttempts) {
+            # Technische Fehlerspur auf INFO-Ebene: Aufrufer behandeln 403/404 fachlich, die autoritative
+            # Fehlermeldung bleibt der strukturierte ErrorRecord.
+            Write-GovernanceTrace -Category ERROR -Message (
+                "HTTP $statusCode für $Method $tracePath" +
+                $(if ($requestId) { " (request-id: $requestId)" } else { '' }) +
+                $(if ($clientRequestId) { " (client-request-id: $clientRequestId)" } else { '' })
+            )
             throw $record
         }
 
@@ -888,7 +986,7 @@ function Invoke-MgGraphRequest {
             $reason = 'HTTP 403 kurz nach der PIM-Rollenaktivierung (Verzeichnisreplikation); einmaliger weiterer Versuch'
         }
 
-        Write-Log -Level WARN -Message "$reason. Erneuter Versuch in $delay Sekunden ($attempt/$maximumRetries)."
+        Write-GovernanceTrace -Category GRAPH -Level WARN -Message "$reason. Erneuter Versuch in $delay Sekunden ($attempt/$maximumRetries)."
         Start-Sleep -Seconds $delay
     }
 }
@@ -1016,5 +1114,79 @@ function Get-GraphCollection {
 
         $nextLink = Get-SafeProperty -InputObject $page -Name '@odata.nextLink'
         $pageUri = if ($nextLink) { [string] $nextLink } else { $null }
+    }
+}
+
+function Get-GovernanceCompleteGraphCollection {
+    <#
+    .SYNOPSIS
+    Liest eine Microsoft-Graph-Listenressource vollständig paginiert mit Wiederholungsschutz und ID-Deduplizierung.
+
+    .DESCRIPTION
+    Diese lesende Transportfunktion bedient das gemeinsame Live-Inventar (Templates und Beziehungen aus Master001). Sie
+    folgt @odata.nextLink bis zum Ende, merkt besuchte Seitenadressen und bricht bei einem wiederholten nextLink
+    kontrolliert ab, statt endlos zu lesen. Elemente mit derselben ID werden nur einmal übernommen; Elemente ohne ID
+    bleiben als eigenständige Einträge erhalten. Fehler des Graph-Transports werden unverändert an den Aufrufer
+    durchgereicht, damit die bestehende Fehlerführung greift. Die Funktion verändert keinen Tenant-Zustand.
+
+    .PARAMETER Uri
+    Die Start-URL der Graph-Sammlung.
+
+    .PARAMETER IdProperty
+    Die Eigenschaft, über die Seiteninhalte dedupliziert werden (Standard: id).
+
+    .OUTPUTS
+    PSCustomObject mit Items, PageCount, NextLinkRepeated, Complete und Error.
+
+    .NOTES
+    Bei einem wiederholten nextLink bleibt der bis dahin gelesene Datenstand erhalten; Complete ist dann $false und
+    Error nennt die wiederholte Adresse. Das Ergebnis wird als einzelnes Objekt zurückgegeben, nicht aufgerollt.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [string] $Uri,
+
+        [ValidateNotNullOrEmpty()]
+        [string] $IdProperty = 'id'
+    )
+
+    $items = [System.Collections.Generic.List[object]]::new()
+    $seenIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $visitedPages = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    $pageUri = $Uri
+    $pageCount = 0
+    $complete = $true
+    $errorText = ''
+
+    while (-not [string]::IsNullOrWhiteSpace($pageUri)) {
+        if (-not $visitedPages.Add($pageUri)) {
+            $complete = $false
+            $errorText = "Der @odata.nextLink wiederholt sich und die Paginierung wurde abgebrochen: $pageUri"
+            break
+        }
+
+        $pageCount++
+        $page = Invoke-Graph -Method GET -Uri $pageUri
+
+        foreach ($item in @(Get-SafeArray -InputObject $page -Name 'value')) {
+            $itemId = if ($null -eq $item) { '' } else { [string] (Get-SafeProperty -InputObject $item -Name $IdProperty) }
+
+            if (-not [string]::IsNullOrWhiteSpace($itemId) -and -not $seenIds.Add($itemId)) {
+                continue
+            }
+
+            $items.Add($item)
+        }
+
+        $nextLink = [string] (Get-SafeProperty -InputObject $page -Name '@odata.nextLink')
+        $pageUri = if ([string]::IsNullOrWhiteSpace($nextLink)) { '' } else { $nextLink }
+    }
+
+    return [pscustomobject]@{
+        Items            = $items.ToArray()
+        PageCount        = $pageCount
+        NextLinkRepeated = -not $complete
+        Complete         = $complete
+        Error            = $errorText
     }
 }

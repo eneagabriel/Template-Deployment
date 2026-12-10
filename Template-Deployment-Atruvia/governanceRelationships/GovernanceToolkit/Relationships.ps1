@@ -127,6 +127,180 @@ function Get-AllGovernanceRelationship {
     }
 }
 
+function New-GovernanceMasterInventory {
+    <#
+    .SYNOPSIS
+    Erzeugt das gemeinsame vollständige Live-Inventar aus Master001 für Templates, Beziehungen und Konfiguration.
+
+    .DESCRIPTION
+    Diese read-only Kernfunktion liest die vollständigen Policy Templates und Governance Relationships jeweils genau einmal
+    paginiert (mit Wiederholungsschutz für den nextLink), dedupliziert Seiten über die ID und bildet case-insensitive Indizes
+    für Template-ID, Relationship-ID und governedTenantId. Es werden nur Beziehungen übernommen, in denen Master001
+    Governing Tenant ist. Die Konfiguration klassifiziert ausschließlich: unkonfigurierte Tenants bleiben sichtbar und kein
+    Objekt wird aus dem Beziehungsbestand entfernt. Fehlende Tenant-IDs konfigurierter Member werden über den
+    Sitzungs-Cache höchstens einmal je FQDN aufgelöst; ein nicht auflösbarer FQDN bleibt als Diagnose erhalten und bricht die
+    Inventarisierung nicht ab. Ein Member in mehreren Gruppen, widersprüchliche Tenant-IDs oder eine Tenant-ID unter zwei
+    FQDNs werden als mehrdeutig gemeldet und nie einer Gruppe zugeordnet.
+
+    .PARAMETER MasterSession
+    Die aktive Master001-Sitzung.
+
+    .PARAMETER ConfigurationPath
+    Pfad oder Verzeichnis der governanceRelationships.json. Ohne Angabe gilt jeder Tenant als nicht konfiguriert.
+
+    .PARAMETER GoverningTenantFqdn
+    Erwarteter Master001-FQDN zur Prüfung der Konfigurationszugehörigkeit.
+
+    .PARAMETER ResolveOnlyFqdn
+    Beschränkt die Tenant-ID-Auflösung auf diese konfigurierten FQDNs, etwa bei der Ansicht eines einzelnen Members.
+
+    .PARAMETER PrefetchedRelationship
+    Optionale bereits vollständig gelesene Rohbeziehungen.
+
+    .PARAMETER PrefetchedTemplate
+    Optionale bereits vollständig gelesene rohe Policy Templates.
+
+    .OUTPUTS
+    PSCustomObject mit MasterTenantId, Templates, Relationships, TemplateById, RelationshipById,
+    RelationshipsByGovernedTenantId, ConfiguredMembers, ConfiguredMemberByTenantId, ConfiguredMemberByFqdn,
+    AmbiguousMemberByTenantId, TemplateInventoryComplete, TemplateInventoryIssue, RelationshipInventoryComplete,
+    RelationshipInventoryIssue, UnresolvedMembers, AmbiguousConfigurations, TemplateStateCounts und CapturedAt.
+
+    .NOTES
+    Es werden keine Domänen unkonfigurierter Tenants aufgelöst und keine CrossTenantInformation-Scopes verwendet. Ein
+    unvollständiges Template-Inventar darf keine Orphan-Entscheidung begründen.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object] $MasterSession,
+
+        [string] $ConfigurationPath = '',
+
+        [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
+        [string] $GoverningTenantFqdn,
+
+        [AllowEmptyCollection()]
+        [string[]] $ResolveOnlyFqdn = @(),
+
+        [AllowNull()]
+        [object[]] $PrefetchedRelationship,
+
+        [AllowNull()]
+        [object[]] $PrefetchedTemplate
+    )
+
+    $comparer = [System.StringComparer]::OrdinalIgnoreCase
+    $comparison = [System.StringComparison]::OrdinalIgnoreCase
+    $masterTenantId = ([string] (Get-SafeProperty -InputObject $MasterSession -Name 'TenantId')).ToLowerInvariant()
+
+    # Beide Listen werden vollständig und genau einmal gelesen; die Konfiguration verändert sie nicht.
+    $templateInventory = if ($PSBoundParameters.ContainsKey('PrefetchedTemplate')) {
+        Get-GovernanceTemplateInventory -Template $PrefetchedTemplate
+    }
+    else {
+        Get-GovernanceTemplateInventory
+    }
+    $relationshipRead = if ($PSBoundParameters.ContainsKey('PrefetchedRelationship')) {
+        [pscustomobject]@{
+            Items    = @($PrefetchedRelationship)
+            Complete = $true
+            Error    = ''
+        }
+    }
+    else {
+        Get-GovernanceCompleteGraphCollection -Uri $script:RelationshipsEndpoint
+    }
+
+    $relationships = [System.Collections.Generic.List[object]]::new()
+    $relationshipById = [System.Collections.Generic.Dictionary[string, object]]::new($comparer)
+    $relationshipsByTenant = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[object]]]::new($comparer)
+    $foreignGoverningCount = 0
+
+    foreach ($relationship in @($relationshipRead.Items)) {
+        if ($null -eq $relationship) {
+            continue
+        }
+
+        $governingId = [string] (Get-SafeProperty -InputObject $relationship -Name 'governingTenantId')
+
+        if (-not [string]::IsNullOrWhiteSpace($masterTenantId) -and -not [string]::Equals($governingId, $masterTenantId, $comparison)) {
+            $foreignGoverningCount++
+            continue
+        }
+
+        $relationshipId = [string] (Get-SafeProperty -InputObject $relationship -Name 'id')
+        $governedTenantId = ([string] (Get-SafeProperty -InputObject $relationship -Name 'governedTenantId')).ToLowerInvariant()
+
+        if (-not [string]::IsNullOrWhiteSpace($relationshipId) -and -not $relationshipById.ContainsKey($relationshipId)) {
+            $relationshipById[$relationshipId] = $relationship
+        }
+
+        $relationships.Add($relationship)
+        Register-SnapshotRoleId -Snapshot (Get-SafeProperty -InputObject $relationship -Name 'policySnapshot')
+
+        if (-not $relationshipsByTenant.ContainsKey($governedTenantId)) {
+            $relationshipsByTenant[$governedTenantId] = [System.Collections.Generic.List[object]]::new()
+        }
+
+        $relationshipsByTenant[$governedTenantId].Add($relationship)
+    }
+
+    # Konfigurierte Member strikt laden und fehlende Tenant-IDs über den Sitzungs-Cache auflösen.
+    if ([string]::IsNullOrWhiteSpace($ConfigurationPath)) {
+        $configured = [pscustomobject]@{
+            Members                   = @()
+            AmbiguousMembers          = @()
+            UnresolvedMembers         = @()
+            MemberByTenantId          = [System.Collections.Generic.Dictionary[string, object]]::new($comparer)
+            AmbiguousMemberByTenantId = [System.Collections.Generic.Dictionary[string, object]]::new($comparer)
+        }
+    }
+    else {
+        $configuredParameters = @{
+            ConfigurationPath   = $ConfigurationPath
+            GoverningTenantFqdn = $GoverningTenantFqdn
+            ResolveTenantId     = $true
+            ResolveOnlyFqdn     = $ResolveOnlyFqdn
+        }
+        $configured = Get-GovernanceStrictConfiguredMember @configuredParameters
+    }
+
+    $configuredByFqdn = [System.Collections.Generic.Dictionary[string, object]]::new($comparer)
+
+    foreach ($member in @($configured.Members)) {
+        $configuredByFqdn[[string] $member.MemberTenantFqdn] = $member
+    }
+
+    $relationshipIssue = [System.Collections.Generic.List[string]]::new()
+
+    if (-not [bool] $relationshipRead.Complete) {
+        $relationshipIssue.Add("Das Beziehungsinventar ist unvollständig: $([string] $relationshipRead.Error)")
+    }
+
+    return [pscustomobject]@{
+        MasterTenantId                    = $masterTenantId
+        Templates                         = [object[]] $templateInventory.Templates
+        TemplateById                      = $templateInventory.TemplateById
+        TemplateStateCounts               = $templateInventory.StateCounts
+        TemplateInventoryComplete         = [bool] $templateInventory.TemplateInventoryComplete
+        TemplateInventoryIssue            = [string] $templateInventory.TemplateInventoryIssue
+        Relationships                     = $relationships.ToArray()
+        RelationshipById                  = $relationshipById
+        RelationshipsByGovernedTenantId   = $relationshipsByTenant
+        RelationshipInventoryComplete     = $relationshipIssue.Count -eq 0
+        RelationshipInventoryIssue        = $relationshipIssue.ToArray() -join ' '
+        ForeignGoverningRelationshipCount = $foreignGoverningCount
+        ConfiguredMembers                 = [object[]] $configured.Members
+        ConfiguredMemberByTenantId        = $configured.MemberByTenantId
+        ConfiguredMemberByFqdn            = $configuredByFqdn
+        AmbiguousMemberByTenantId         = $configured.AmbiguousMemberByTenantId
+        UnresolvedMembers                 = [object[]] $configured.UnresolvedMembers
+        AmbiguousConfigurations           = [object[]] $configured.AmbiguousMembers
+        CapturedAt                        = [DateTime]::UtcNow
+    }
+}
+
 function Select-GovernanceRelationshipByStatus {
     <#
     .SYNOPSIS
@@ -204,8 +378,10 @@ function ConvertTo-GovernanceRelationshipInventoryObject {
     .DESCRIPTION
     Diese reine Konvertierungsfunktion ergänzt für die sichtbar aktivierte Discovery-Operation [3] stabile
     Automationsfelder für Member-, Template-, Status- und Snapshotdaten. Das unveränderte Graph-Objekt bleibt über
-    OriginalObject zugänglich, sodass unbekannte oder zukünftige Eigenschaften nicht verloren gehen. Sie führt keinen
-    Graph-Aufruf aus, klassifiziert keine Beziehungen als Current/Missing/Stale/Orphan/Empty und verändert den Rohdatensatz nicht.
+    OriginalObject zugänglich, sodass unbekannte oder zukünftige Eigenschaften nicht verloren gehen. Der konfigurierte
+    MemberName hat Vorrang vor dem von Graph gelieferten governedTenantName. Ohne Member-Objekt gilt der Tenant als nicht
+    konfiguriert; ein Member mit ConfigurationResolved = $false gilt als mehrdeutig. Sie führt keinen Graph-Aufruf aus,
+    klassifiziert keine Beziehungen als Current/Missing/Stale/Orphan/Empty und verändert den Rohdatensatz nicht.
 
     .PARAMETER Relationship
     Das rohe Governance-Relationship-Objekt aus Microsoft Graph.
@@ -216,13 +392,19 @@ function ConvertTo-GovernanceRelationshipInventoryObject {
     .PARAMETER TemplateDisplayName
     Bereits aus einer gemeinsamen Policy-Template-Abfrage aufgebaute ID-zu-Anzeigename-Zuordnung.
 
+    .PARAMETER TemplateEntry
+    Optionaler klassifizierter Template-Inventareintrag für TemplateManagementState, TemplateExists und die
+    Systembeziehungserkennung.
+
     .OUTPUTS
     PSCustomObject mit RelationshipId, Status, DisplayName, GovernedTenantId, GovernedTenantName, MemberName,
     MemberTenantFqdn, PolicyTemplateId, PolicyTemplateDisplayName, PolicyTemplateVersion, CreatedDateTime,
-    RelationshipType, DelegatedRoleSnapshot, ApplicationSnapshot und OriginalObject.
+    RelationshipType, CreatedType, DelegatedRoleSnapshot, ApplicationSnapshot, MemberConfigurationState,
+    TemplateManagementState, TemplateExists, IsSystemRelationship und OriginalObject.
 
     .NOTES
     Die historisch direkte Roh-Objekt-Ausgabe bleibt verfügbar; diese Funktion wird nur vom finalen Inventarvertrag genutzt.
+    TemplateExists = $false ist nur belastbar, solange das Template-Inventar vollständig war.
     #>
     param(
         [Parameter(Mandatory)]
@@ -231,42 +413,41 @@ function ConvertTo-GovernanceRelationshipInventoryObject {
         [AllowNull()]
         [object] $Member,
 
-        [hashtable] $TemplateDisplayName = @{}
+        [hashtable] $TemplateDisplayName = @{},
+
+        [AllowNull()]
+        [object] $TemplateEntry
     )
 
+    $comparison = [System.StringComparison]::OrdinalIgnoreCase
     $snapshot = Get-SafeProperty -InputObject $Relationship -Name 'policySnapshot'
     $policyId = [string] (Get-SafeProperty -InputObject $snapshot -Name 'policyId')
     $rawVersion = Get-SafeProperty -InputObject $snapshot -Name 'version'
     $status = [string] (Get-SafeProperty -InputObject $Relationship -Name 'status')
     $governedTenantId = [string] (Get-SafeProperty -InputObject $Relationship -Name 'governedTenantId')
     $governedTenantName = [string] (Get-SafeProperty -InputObject $Relationship -Name 'governedTenantName')
-    $configuredName = if ($null -ne $Member) {
-        [string] (Get-SafeProperty -InputObject $Member -Name 'MemberName')
-    }
-    else {
-        ''
-    }
-    $memberFqdn = if ($null -ne $Member) {
-        [string] (
+    $configuredName = ''
+    $memberFqdn = ''
+    $memberOrder = 0
+
+    if ($null -ne $Member) {
+        $configuredName = [string] (Get-SafeProperty -InputObject $Member -Name 'MemberName')
+        $memberFqdn = [string] (
             Get-SafeProperty -InputObject $Member -Name 'MemberTenantFqdn' -Default (
                 Get-SafeProperty -InputObject $Member -Name 'TenantPrimaryDomain'
             )
         )
+        $memberOrder = [int] (Get-SafeProperty -InputObject $Member -Name 'Order' -Default 0)
     }
-    else {
-        ''
-    }
-    $memberOrder = if ($null -ne $Member) {
-        [int] (Get-SafeProperty -InputObject $Member -Name 'Order' -Default 0)
-    }
-    else {
-        0
-    }
-    $memberName = if (-not [string]::IsNullOrWhiteSpace($governedTenantName)) {
-        $governedTenantName
-    }
-    elseif (-not [string]::IsNullOrWhiteSpace($configuredName)) {
+
+    # D12: Der konfigurierte MemberName hat Vorrang vor dem von Graph gelieferten governedTenantName.
+    $hasFriendlyName = -not [string]::IsNullOrWhiteSpace($configuredName) -and
+        -not [string]::Equals($configuredName, $memberFqdn, $comparison)
+    $memberName = if ($hasFriendlyName) {
         $configuredName
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($governedTenantName)) {
+        $governedTenantName
     }
     elseif (-not [string]::IsNullOrWhiteSpace($memberFqdn)) {
         $memberFqdn
@@ -290,14 +471,10 @@ function ConvertTo-GovernanceRelationshipInventoryObject {
     }
 
     if ([string]::IsNullOrWhiteSpace($templateName)) {
-        $templateName = if ([string]::Equals($status, 'terminated', [System.StringComparison]::OrdinalIgnoreCase)) {
-            'Nicht mehr vorhanden'
-        }
-        else {
-            'Nicht verfügbar'
-        }
+        $templateName = if ([string]::Equals($status, 'terminated', $comparison)) { 'Nicht mehr vorhanden' } else { 'Nicht verfügbar' }
     }
 
+    $createdType = [string] (Get-SafeProperty -InputObject $Relationship -Name 'createdType')
     $relationshipType = [string] (
         Get-SafeProperty -InputObject $Relationship -Name 'relationshipType' -Default (
             Get-SafeProperty -InputObject $Relationship -Name 'createdType' -Default (
@@ -308,6 +485,24 @@ function ConvertTo-GovernanceRelationshipInventoryObject {
     $createdValue = Get-SafeProperty -InputObject $Relationship -Name 'creationDateTime' -Default (
         Get-SafeProperty -InputObject $Relationship -Name 'createdDateTime'
     )
+    $configurationState = if ($null -eq $Member) {
+        'Nicht konfiguriert'
+    }
+    elseif (-not [bool] (Get-SafeProperty -InputObject $Member -Name 'ConfigurationResolved' -Default $true)) {
+        'Mehrdeutig'
+    }
+    else {
+        'Konfiguriert'
+    }
+    $templateState = if ($null -ne $TemplateEntry) {
+        [string] (Get-SafeProperty -InputObject $TemplateEntry -Name 'TemplateManagementState')
+    }
+    else {
+        $null
+    }
+    $isSystemRelationship = [string]::Equals($policyId, $script:DefaultTemplateId, $comparison) -or
+        [string]::Equals($createdType, 'addOnTenant', $comparison) -or
+        [string]::Equals($templateState, 'DefaultTemplate', $comparison)
 
     return [pscustomobject]@{
         RelationshipId            = [string] (Get-SafeProperty -InputObject $Relationship -Name 'id')
@@ -324,8 +519,13 @@ function ConvertTo-GovernanceRelationshipInventoryObject {
         PolicyTemplateVersion     = ConvertTo-TemplateVersionNumber -Value $rawVersion
         CreatedDateTime           = ConvertTo-UtcDateTime -Value $createdValue
         RelationshipType          = $relationshipType
+        CreatedType               = $createdType
         DelegatedRoleSnapshot     = [object[]] @(Get-SafeArray -InputObject $snapshot -Name 'delegatedAdministrationRoleAssignments')
         ApplicationSnapshot       = [object[]] @(Get-SafeArray -InputObject $snapshot -Name 'multiTenantApplicationsToProvision')
+        MemberConfigurationState  = $configurationState
+        TemplateManagementState   = $templateState
+        TemplateExists            = $null -ne $TemplateEntry
+        IsSystemRelationship      = [bool] $isSystemRelationship
         OriginalObject            = $Relationship
     }
 }
@@ -677,6 +877,482 @@ function Get-RelationshipPolicy {
     }
 }
 
+function Test-GovernanceRelationshipMaintenanceEligibility {
+    <#
+    .SYNOPSIS
+    Bewertet rein lesend, ob eine bereits bestehende Governance-Beziehung für die Wartung zulässig ist.
+
+    .DESCRIPTION
+    Diese gemeinsame, reine Prüffunktion trennt die Template-Klassifikation von der Wartungszulässigkeit einer bereits
+    bestehenden Beziehung. Sie verwendet ausschließlich stabile Identitäten (GoverningTenantId, GovernedTenantId,
+    RelationshipId, PolicyTemplateId), die konfigurierte Member-Identität, den vollständigen Master-Template-Bestand
+    sowie die vorhandenen Versions- und Sicherheitsprüfungen. Der Template-Name, ein Bnk/Atr/Rss-Präfix, die Tier-Nummer,
+    das Namensmuster und der TemplateManagementState entscheiden nie über die Zulässigkeit; der TemplateManagementState
+    wird ausschließlich als informative Metadaten zurückgegeben. Die Funktion entdeckt keine fehlenden Beziehungen,
+    erzeugt keine Bereitstellungskandidaten, legt keine Requests an, akzeptiert keine Requests, verändert keine Beziehung
+    und ruft Microsoft Graph nicht auf.
+
+    .PARAMETER Relationship
+    Die zu bewertende bestehende Beziehung aus Microsoft Graph.
+
+    .PARAMETER GoverningTenantId
+    Die erwartete Tenant-ID des Masters.
+
+    .PARAMETER GovernedTenantId
+    Die aufgelöste Tenant-ID des Members, zu dem die Beziehung gehören muss.
+
+    .PARAMETER ConfiguredMember
+    Konfiguriertes Member-Metadatenobjekt aus Get-GovernanceStrictConfiguredMember mit MemberTenantId,
+    ConfigurationResolved und ConfigurationState.
+
+    .PARAMETER TemplateInventory
+    Vollständiger Master-Template-Bestand aus Get-GovernanceTemplateInventory. Alternativ eine bereits vollständig
+    gelesene Template-Sammlung; diese gilt dann als vollständig.
+
+    .PARAMETER RelationshipInventory
+    Optionale vollständige Beziehungsliste des Masters für die Duplikaterkennung. Ohne Angabe wird die Duplikatprüfung
+    übersprungen, weil sie ohne vollständige Liste nicht verlässlich möglich ist.
+
+    .PARAMETER RelationshipInventoryComplete
+    Kennzeichnet, ob die übergebene Beziehungsliste vollständig gelesen wurde. Bei $false blockiert die Funktion die
+    Bewertung, statt aus unvollständigen Daten eine Zulässigkeit abzuleiten.
+
+    .OUTPUTS
+    PSCustomObject mit RelationshipId, GovernedTenantId, GoverningTenantId, PolicyTemplateId, TemplateManagementState,
+    RelationshipVersion, CurrentTemplateVersion, MaintenanceEligible, MaintenanceState, BlockingReasons,
+    BlockingReasonCodes und RelationshipStateHint.
+
+    .NOTES
+    MaintenanceState ist Current, Stale oder Blocked. Eine höhere Beziehungsversion als die aktuelle Template-Version
+    wird nie als Stale gewertet, sondern als Inkonsistenz blockiert. Eine fehlende Vorlage bleibt ein Orphan-Kandidat
+    des bestehenden Vergleichsmodells und wird nie automatisch als wartungszulässig eingestuft. BlockingReasons tragen
+    das Format "Code: Klartext"; BlockingReasonCodes enthält nur den Code.
+    #>
+    param(
+        [AllowNull()]
+        [object] $Relationship,
+
+        [Parameter(Mandatory)]
+        [AllowEmptyString()]
+        [string] $GoverningTenantId,
+
+        [Parameter(Mandatory)]
+        [AllowEmptyString()]
+        [string] $GovernedTenantId,
+
+        [AllowNull()]
+        [object] $ConfiguredMember = $null,
+
+        [AllowNull()]
+        [object] $TemplateInventory = $null,
+
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $RelationshipInventory = @(),
+
+        # Kennzeichnet eine vollständig gelesene Beziehungsliste. Ohne den Schalter bleibt die Duplikatprüfung optional;
+        # mit -RelationshipInventoryComplete:$false blockiert die Funktion, statt aus Teil Daten zu entscheiden.
+        [switch] $RelationshipInventoryComplete
+    )
+
+    $comparison = [System.StringComparison]::OrdinalIgnoreCase
+    $comparer = [System.StringComparer]::OrdinalIgnoreCase
+    $blockingReasons = [System.Collections.Generic.List[string]]::new()
+
+    # Blockgründe werden über ihren Code dedupliziert, damit derselbe Sachverhalt nicht mehrfach erscheint.
+    $addBlockingReason = {
+        param(
+            [Parameter(Mandatory)]
+            [string] $Code,
+
+            [Parameter(Mandatory)]
+            [string] $Message
+        )
+
+        foreach ($existingReason in $blockingReasons) {
+            if ($existingReason.StartsWith("${Code}:", [System.StringComparison]::Ordinal)) {
+                return
+            }
+        }
+
+        $blockingReasons.Add("${Code}: $Message")
+    }
+
+    $relationshipId = [string] (Get-SafeProperty -InputObject $Relationship -Name 'id')
+    $relationshipGoverningTenantId = [string] (
+        Get-SafeProperty -InputObject $Relationship -Name 'governingTenantId'
+    )
+    $relationshipGovernedTenantId = [string] (
+        Get-SafeProperty -InputObject $Relationship -Name 'governedTenantId'
+    )
+    $relationshipStatus = [string] (Get-SafeProperty -InputObject $Relationship -Name 'status')
+    $relationshipCreatedType = [string] (Get-SafeProperty -InputObject $Relationship -Name 'createdType')
+    $policyTemplateId = ''
+    $relationshipVersion = $null
+
+    if ($null -ne $Relationship) {
+        $policy = Get-RelationshipPolicy -Relationship $Relationship
+        $policyTemplateId = [string] $policy.PolicyId
+        $relationshipVersion = $policy.Version
+    }
+
+    # 1. Konfigurierter Member: muss vorhanden, eindeutig und aufgelöst sein.
+    if ($null -eq $ConfiguredMember) {
+        & $addBlockingReason 'MemberNotConfigured' (
+            'Der Member ist nicht in governanceRelationships.json konfiguriert.'
+        )
+    }
+    else {
+        $configurationState = [string] (
+            Get-SafeProperty -InputObject $ConfiguredMember -Name 'ConfigurationState'
+        )
+        $configurationResolved = [bool] (
+            Get-SafeProperty -InputObject $ConfiguredMember -Name 'ConfigurationResolved' -Default $false
+        )
+        $configuredTenantId = [string] (
+            Get-SafeProperty -InputObject $ConfiguredMember -Name 'MemberTenantId'
+        )
+
+        if ([string]::IsNullOrWhiteSpace($configuredTenantId)) {
+            $configuredTenantId = [string] (
+                Get-SafeProperty -InputObject $ConfiguredMember -Name 'TenantId'
+            )
+        }
+
+        if ($configurationState -eq 'AmbiguousMemberConfiguration') {
+            & $addBlockingReason 'MemberConfigurationAmbiguous' (
+                'Die Member-Konfiguration ist mehrdeutig; es wird nie der erste Eintrag geraten.'
+            )
+        }
+        elseif (-not $configurationResolved) {
+            & $addBlockingReason 'MemberIdentityUnresolved' (
+                'Die Member-Identität ist nicht eindeutig aufgelöst.'
+            )
+        }
+        elseif ([string]::IsNullOrWhiteSpace($configuredTenantId)) {
+            & $addBlockingReason 'MemberIdentityUnresolved' (
+                'Die konfigurierte Member-Tenant-ID ist nicht verfügbar.'
+            )
+        }
+        elseif (
+            [string]::IsNullOrWhiteSpace($GovernedTenantId) -or
+            -not [string]::Equals($configuredTenantId, $GovernedTenantId, $comparison)
+        ) {
+            & $addBlockingReason 'GovernedTenantMismatch' (
+                "Die aufgelöste Member-Tenant-ID '$GovernedTenantId' stimmt nicht mit der konfigurierten Tenant-ID '$configuredTenantId' überein."
+            )
+        }
+    }
+
+    # 2. Die Beziehung muss zum erwarteten Member gehören.
+    if ([string]::IsNullOrWhiteSpace($relationshipGovernedTenantId)) {
+        & $addBlockingReason 'RelationshipDataUnavailable' (
+            'Die Beziehung liefert keine lesbare governedTenantId.'
+        )
+    }
+    elseif (
+        -not [string]::IsNullOrWhiteSpace($GovernedTenantId) -and
+        -not [string]::Equals($relationshipGovernedTenantId, $GovernedTenantId, $comparison)
+    ) {
+        & $addBlockingReason 'GovernedTenantMismatch' (
+            'Die governedTenantId der Beziehung weicht von der aufgelösten Member-Tenant-ID ab.'
+        )
+    }
+
+    # 3. Die Beziehung muss zum erwarteten Master gehören.
+    if ([string]::IsNullOrWhiteSpace($GoverningTenantId)) {
+        & $addBlockingReason 'GoverningTenantMismatch' (
+            'Es wurde keine erwartete Master-Tenant-ID übergeben.'
+        )
+    }
+    elseif ([string]::IsNullOrWhiteSpace($relationshipGoverningTenantId)) {
+        & $addBlockingReason 'RelationshipDataUnavailable' (
+            'Die Beziehung liefert keine lesbare governingTenantId.'
+        )
+    }
+    elseif (-not [string]::Equals($relationshipGoverningTenantId, $GoverningTenantId, $comparison)) {
+        & $addBlockingReason 'GoverningTenantMismatch' (
+            'Die governingTenantId der Beziehung weicht von der erwarteten Master-Tenant-ID ab.'
+        )
+    }
+
+    # 4. Nur aktive, nicht automatisch erzeugte Beziehungen dürfen gewartet werden.
+    if ([string]::IsNullOrWhiteSpace($relationshipStatus)) {
+        & $addBlockingReason 'RelationshipDataUnavailable' (
+            'Die Beziehung liefert keinen lesbaren Status.'
+        )
+    }
+    elseif (-not [string]::Equals($relationshipStatus, 'active', $comparison)) {
+        & $addBlockingReason 'RelationshipNotActive' (
+            "Die Beziehung ist nicht aktiv (Status '$relationshipStatus')."
+        )
+    }
+
+    if ([string]::Equals($relationshipCreatedType, 'addOnTenant', $comparison)) {
+        & $addBlockingReason 'AutomaticRelationship' (
+            'Die Beziehung wurde automatisch erzeugt (createdType addOnTenant) und ist nicht administrierbar.'
+        )
+    }
+
+    # 5. Stabile Beziehungsidentität.
+    if ([string]::IsNullOrWhiteSpace($relationshipId)) {
+        & $addBlockingReason 'RelationshipIdMissing' (
+            'Die Beziehung besitzt keine lesbare RelationshipId.'
+        )
+    }
+    elseif ($relationshipId -notmatch $script:SafeIdPattern) {
+        & $addBlockingReason 'RelationshipIdInvalid' (
+            "Die RelationshipId '$relationshipId' entspricht nicht dem zulässigen Identitätsformat."
+        )
+    }
+
+    # 6. Stabile Template-Identität.
+    if ([string]::IsNullOrWhiteSpace($policyTemplateId)) {
+        & $addBlockingReason 'PolicyTemplateIdMissing' (
+            'Die Beziehung besitzt keine lesbare PolicyTemplateId.'
+        )
+    }
+    elseif ($policyTemplateId -notmatch $script:SafeIdPattern) {
+        & $addBlockingReason 'PolicyTemplateIdInvalid' (
+            "Die PolicyTemplateId '$policyTemplateId' entspricht nicht dem zulässigen Identitätsformat."
+        )
+    }
+
+    # 7. Vollständiger Master-Template-Bestand. Ein Inventarobjekt liefert den Index und den Vollständigkeitsnachweis;
+    # eine einfache, bereits vollständig gelesene Sammlung wird lokal indiziert und gilt als vollständig.
+    $templateById = $null
+    $inventoryComplete = $false
+
+    if ($null -ne $TemplateInventory) {
+        $indexProperty = $TemplateInventory.PSObject.Properties['TemplateById']
+
+        if ($null -ne $indexProperty -and $indexProperty.Value -is [System.Collections.IDictionary]) {
+            $templateById = $indexProperty.Value
+            $inventoryComplete = [bool] (
+                Get-SafeProperty -InputObject $TemplateInventory -Name 'TemplateInventoryComplete' -Default $false
+            )
+        }
+        else {
+            $templateById = [System.Collections.Generic.Dictionary[string, object]]::new($comparer)
+            $inventoryComplete = $true
+
+            foreach ($candidateTemplate in @($TemplateInventory)) {
+                $candidateTemplateId = [string] (
+                    Get-SafeProperty -InputObject $candidateTemplate -Name 'Id'
+                )
+
+                if (
+                    -not [string]::IsNullOrWhiteSpace($candidateTemplateId) -and
+                    -not $templateById.ContainsKey($candidateTemplateId)
+                ) {
+                    $templateById[$candidateTemplateId] = $candidateTemplate
+                }
+            }
+        }
+    }
+
+    if ($null -eq $templateById) {
+        & $addBlockingReason 'TemplateInventoryIncomplete' (
+            'Es wurde kein Master-Template-Bestand übergeben.'
+        )
+    }
+    elseif (-not $inventoryComplete) {
+        & $addBlockingReason 'TemplateInventoryIncomplete' (
+            'Der Master-Template-Bestand ist unvollständig; eine sichere Template-Zuordnung ist nicht möglich.'
+        )
+    }
+
+    $templateEntry = $null
+
+    if (
+        $null -ne $templateById -and
+        -not [string]::IsNullOrWhiteSpace($policyTemplateId) -and
+        $templateById.ContainsKey($policyTemplateId)
+    ) {
+        $templateEntry = $templateById[$policyTemplateId]
+    }
+
+    # 8. Fehlende Vorlage bleibt ein Orphan-Kandidat des bestehenden Vergleichsmodells und ist nie wartungszulässig.
+    if (
+        $null -ne $templateById -and
+        $inventoryComplete -and
+        -not [string]::IsNullOrWhiteSpace($policyTemplateId) -and
+        $null -eq $templateEntry
+    ) {
+        & $addBlockingReason 'TemplateMissing' (
+            "Die Beziehung verweist auf die im Master nicht vorhandene Template-ID '$policyTemplateId' und bleibt ein Orphan-Kandidat des bestehenden Vergleichsmodells."
+        )
+    }
+
+    # 9. Template-Identität muss exakt übereinstimmen.
+    if ($null -ne $templateEntry) {
+        $templateEntryId = [string] (Get-SafeProperty -InputObject $templateEntry -Name 'Id')
+
+        if (-not [string]::Equals($templateEntryId, $policyTemplateId, $comparison)) {
+            & $addBlockingReason 'TemplateIdentityMismatch' (
+                "Der gefundene Template-Eintrag '$templateEntryId' stimmt nicht exakt mit der PolicyTemplateId '$policyTemplateId' überein."
+            )
+        }
+    }
+
+    # 10. Beide Versionen müssen verlässlich lesbar sein.
+    $currentTemplateVersion = $null
+
+    if ($null -ne $templateEntry) {
+        $currentTemplateVersion = ConvertTo-TemplateVersionNumber -Value (
+            Get-SafeProperty -InputObject $templateEntry -Name 'Version'
+        )
+    }
+
+    if ($null -eq $relationshipVersion) {
+        & $addBlockingReason 'RelationshipVersionUnavailable' (
+            'Die Snapshot-Version der Beziehung ist nicht lesbar.'
+        )
+    }
+
+    if ($null -ne $templateEntry -and $null -eq $currentTemplateVersion) {
+        & $addBlockingReason 'TemplateVersionUnavailable' (
+            'Die aktuelle Version des referenzierten Templates ist nicht lesbar.'
+        )
+    }
+
+    # 11. Mehrere aktive Beziehungen zur selben Template-ID machen das Ziel uneindeutig. Die geprüfte Beziehung zählt
+    # immer mit, auch wenn sie in der übergebenen Liste fehlt. Eine ausdrücklich als unvollständig gekennzeichnete
+    # Beziehungsliste blockiert die Bewertung, weil eine Duplikatentscheidung dann nicht verlässlich ist.
+    if ($RelationshipInventoryComplete -and -not $PSBoundParameters.ContainsKey('RelationshipInventory')) {
+        & $addBlockingReason 'RelationshipInventoryIncomplete' (
+            'Die Beziehungsliste wurde als vollständig gekennzeichnet, aber nicht übergeben.'
+        )
+    }
+    elseif ($PSBoundParameters.ContainsKey('RelationshipInventoryComplete') -and -not $RelationshipInventoryComplete) {
+        & $addBlockingReason 'RelationshipInventoryIncomplete' (
+            'Das Beziehungsinventar ist unvollständig; eine sichere Duplikat- und Zulässigkeitsentscheidung ist nicht möglich.'
+        )
+    }
+
+    if (
+        -not [string]::IsNullOrWhiteSpace($policyTemplateId) -and
+        -not [string]::IsNullOrWhiteSpace($relationshipGovernedTenantId)
+    ) {
+        $matchingRelationshipIds = [System.Collections.Generic.HashSet[string]]::new($comparer)
+
+        foreach ($candidateRelationship in @($RelationshipInventory | Where-Object { $null -ne $_ })) {
+            $candidateStatus = [string] (
+                Get-SafeProperty -InputObject $candidateRelationship -Name 'status'
+            )
+            $candidateGovernedTenantId = [string] (
+                Get-SafeProperty -InputObject $candidateRelationship -Name 'governedTenantId'
+            )
+            $candidatePolicyId = [string] (
+                Get-RelationshipPolicy -Relationship $candidateRelationship
+            ).PolicyId
+
+            if (
+                [string]::Equals($candidateStatus, 'active', $comparison) -and
+                [string]::Equals($candidateGovernedTenantId, $relationshipGovernedTenantId, $comparison) -and
+                [string]::Equals($candidatePolicyId, $policyTemplateId, $comparison)
+            ) {
+                $candidateRelationshipId = [string] (
+                    Get-SafeProperty -InputObject $candidateRelationship -Name 'id'
+                )
+
+                if (-not [string]::IsNullOrWhiteSpace($candidateRelationshipId)) {
+                    $null = $matchingRelationshipIds.Add($candidateRelationshipId)
+                }
+            }
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($relationshipId)) {
+            $null = $matchingRelationshipIds.Add($relationshipId)
+        }
+
+        if ($matchingRelationshipIds.Count -gt 1) {
+            & $addBlockingReason 'DuplicateActiveRelationships' (
+                "Für die Template-ID '$policyTemplateId' bestehen $($matchingRelationshipIds.Count) aktive Beziehungen; das Ziel ist nicht eindeutig."
+            )
+        }
+    }
+
+    # 12. Eine höhere Beziehungsversion als die aktuelle Template-Version ist eine Inkonsistenz und niemals Stale.
+    if ($null -ne $relationshipVersion -and $null -ne $currentTemplateVersion) {
+        if ($relationshipVersion -gt $currentTemplateVersion) {
+            & $addBlockingReason 'RelationshipVersionAhead' (
+                "Die Beziehung verwendet Version '$relationshipVersion', das Template ist jedoch nur Version '$currentTemplateVersion'. Diese Inkonsistenz wird nicht als Stale gewertet."
+            )
+        }
+    }
+
+    $blockingReasonCodes = [string[]] @(
+        $blockingReasons |
+            ForEach-Object { ($_ -split ':', 2)[0] }
+    )
+    $maintenanceEligible = $blockingReasons.Count -eq 0
+    $maintenanceState = 'Blocked'
+
+    if ($maintenanceEligible) {
+        $maintenanceState = if (
+            Test-VersionEqual -Left $relationshipVersion -Right $currentTemplateVersion
+        ) {
+            'Current'
+        }
+        else {
+            'Stale'
+        }
+    }
+
+    # Der TemplateManagementState ist ausschließlich informativ und entscheidet nie über die Zulässigkeit.
+    $templateManagementState = ''
+
+    if ($null -ne $templateEntry) {
+        $templateManagementState = [string] (
+            Get-SafeProperty -InputObject $templateEntry -Name 'TemplateManagementState'
+        )
+
+        if ([string]::IsNullOrWhiteSpace($templateManagementState)) {
+            $templateManagementState = [string] (
+                Get-GovernanceTemplateManagementClassification -Template $templateEntry
+            ).TemplateManagementState
+        }
+    }
+
+    # Der Zustandshinweis ordnet einen Blockbefund dem bestehenden Vergleichsmodell zu, ohne es zu verändern. Eine
+    # Beziehung ohne lesbare Template- oder Beziehungsidentität gilt dort als DataUnavailable.
+    $relationshipStateHint = if ($blockingReasonCodes -contains 'TemplateMissing') {
+        'Orphan'
+    }
+    elseif (
+        $blockingReasonCodes -contains 'RelationshipDataUnavailable' -or
+        $blockingReasonCodes -contains 'TemplateInventoryIncomplete' -or
+        $blockingReasonCodes -contains 'RelationshipInventoryIncomplete' -or
+        $blockingReasonCodes -contains 'RelationshipVersionUnavailable' -or
+        $blockingReasonCodes -contains 'TemplateVersionUnavailable' -or
+        $blockingReasonCodes -contains 'PolicyTemplateIdMissing' -or
+        $blockingReasonCodes -contains 'PolicyTemplateIdInvalid' -or
+        $blockingReasonCodes -contains 'RelationshipIdMissing' -or
+        $blockingReasonCodes -contains 'RelationshipIdInvalid'
+    ) {
+        'DataUnavailable'
+    }
+    else {
+        ''
+    }
+
+    return [pscustomobject]@{
+        RelationshipId          = $relationshipId
+        GovernedTenantId        = $relationshipGovernedTenantId
+        GoverningTenantId       = $relationshipGoverningTenantId
+        PolicyTemplateId        = $policyTemplateId
+        TemplateManagementState = $templateManagementState
+        RelationshipVersion     = $relationshipVersion
+        CurrentTemplateVersion  = $currentTemplateVersion
+        MaintenanceEligible     = [bool] $maintenanceEligible
+        MaintenanceState        = $maintenanceState
+        BlockingReasons         = [string[]] $blockingReasons.ToArray()
+        BlockingReasonCodes     = $blockingReasonCodes
+        RelationshipStateHint   = $relationshipStateHint
+    }
+}
+
 function ConvertTo-GovernanceRequestObject {
     <#
     .SYNOPSIS
@@ -985,7 +1661,7 @@ function New-GovernanceRequest {
             }
         }
 
-        Write-Log -Level WARN -Detail -Message (
+        Write-GovernanceTrace -Category GRAPH -Level WARN -Message (
             "Das Anlegen des Requests für das Template $TemplateId ist mit v1.0 fehlgeschlagen ($v1Text). " +
             'Einmaliger Rückfall auf beta (Schlüssel governancePolicyTemplate@odata.bind).'
         )
@@ -1043,7 +1719,7 @@ function New-GovernanceRequest {
             )
         }
 
-        Write-Log -Detail -Message "Der Request für das Template $TemplateId wurde über beta angelegt."
+        Write-GovernanceTrace -Category GRAPH -Message "Der Request für das Template $TemplateId wurde über beta angelegt."
 
         if (-not $script:BetaNoticeShown) {
             $script:BetaNoticeShown = $true
@@ -3736,16 +4412,13 @@ function Get-GovernanceTemplatePrefixForName {
         [string[]] $Prefix
     )
 
+    $nameMatch = Get-GovernanceManagedTemplateNameMatch -DisplayName $DisplayName -Prefix $Prefix
     $templatePrefixMatches = @(
         foreach ($candidate in @($Prefix)) {
-            $pattern = '^{0}-Tier[0-9]+-[0-9]+$' -f [regex]::Escape($candidate)
-
-            if ([regex]::IsMatch(
-                    [string] $DisplayName,
-                    $pattern,
-                    [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor
-                    [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
-                )) {
+            if (
+                $nameMatch.Success -and
+                [string]::Equals([string] $nameMatch.Prefix, [string] $candidate, [System.StringComparison]::OrdinalIgnoreCase)
+            ) {
                 $candidate
             }
         }
@@ -3901,8 +4574,17 @@ function New-GovernanceMaintenanceAssessmentItem {
     .PARAMETER Request
     Bereits vollständig gelesene Requests des Members.
 
+    .PARAMETER TemplateManagementState
+    Informative Template-Klassifikation des referenzierten Templates. Sie entscheidet nie über die Wartungszulässigkeit.
+
+    .PARAMETER MaintenanceEligibility
+    Optionales Ergebnis von Test-GovernanceRelationshipMaintenanceEligibility für die ausgewählte Beziehung. Fehlt es,
+    bleiben die additiven Wartungsfelder leer und die bestehende Klassifikation ist unverändert.
+
     .OUTPUTS
-    PSCustomObject mit Template, Beziehungen, Requests, separaten Zuständen, IDs, Zählern, Grund und Diagnostik.
+    PSCustomObject mit Template, Beziehungen, Requests, separaten Zuständen, IDs, Zählern, Grund und Diagnostik sowie
+    additiv TemplateManagementState, MaintenanceEligible, MaintenanceState, MaintenanceBlockingReasons und
+    MaintenanceBlockingReasonCodes.
 
     .NOTES
     Der Legacy-Reconciliation-Plan bleibt unverändert; dieses Objekt ist die additive Quelle für sichtbare Option [4].
@@ -3918,7 +4600,13 @@ function New-GovernanceMaintenanceAssessmentItem {
         [object[]] $Relationship = @(),
 
         [AllowEmptyCollection()]
-        [object[]] $Request = @()
+        [object[]] $Request = @(),
+
+        [AllowEmptyString()]
+        [string] $TemplateManagementState = '',
+
+        [AllowNull()]
+        [object] $MaintenanceEligibility = $null
     )
 
     $comparison = [System.StringComparison]::OrdinalIgnoreCase
@@ -4100,6 +4788,31 @@ function New-GovernanceMaintenanceAssessmentItem {
         Template                           = $Template
         Relationships                      = [object[]] $activeMatching
         Requests                           = [object[]] $requestState.MatchingRequests
+        TemplateManagementState            = $TemplateManagementState
+        MaintenanceEligible                = if ($null -ne $MaintenanceEligibility) {
+            [bool] (Get-SafeProperty -InputObject $MaintenanceEligibility -Name 'MaintenanceEligible' -Default $false)
+        }
+        else {
+            $null
+        }
+        MaintenanceState                   = if ($null -ne $MaintenanceEligibility) {
+            [string] (Get-SafeProperty -InputObject $MaintenanceEligibility -Name 'MaintenanceState')
+        }
+        else {
+            ''
+        }
+        MaintenanceBlockingReasons         = if ($null -ne $MaintenanceEligibility) {
+            [string[]] @(Get-SafeArray -InputObject $MaintenanceEligibility -Name 'BlockingReasons')
+        }
+        else {
+            [string[]] @()
+        }
+        MaintenanceBlockingReasonCodes     = if ($null -ne $MaintenanceEligibility) {
+            [string[]] @(Get-SafeArray -InputObject $MaintenanceEligibility -Name 'BlockingReasonCodes')
+        }
+        else {
+            [string[]] @()
+        }
     }
 }
 
@@ -4423,8 +5136,10 @@ function Invoke-GovernanceMaintenanceAssessment {
     indiziert nach Tenant-/Template-/Request-ID und liest Requests einmal je ausgewähltem Member. Konfigurierte
     Member-Identitäten werden einmalig nach Tenant-ID mit FQDN-Fallback indiziert und an alle Assessment-Ebenen vererbt.
     Der FQDN wird niemals als MemberName erzeugt. Jeder Member erhält AssessmentState Maintenance,
-    InitialOnboardingRequired, PendingOnboarding oder Failed. Die Funktion erzeugt nur sichere Diagnosedaten, führt
-    keine Member-Anmeldung aus und sendet keine Schreibanforderung.
+    InitialOnboardingRequired, PendingOnboarding oder Failed. Bestehende Beziehungen zu nicht nachverfolgten Templates
+    werden über die gemeinsame Wartungszulässigkeit als Current oder Stale bewertet, statt als OtherGroup oder Orphan zu
+    verschwinden; ein nicht nachverfolgtes Template ohne Beziehung erzeugt kein Missing. Die Funktion erzeugt nur sichere
+    Diagnosedaten, führt keine Member-Anmeldung aus und sendet keine Schreibanforderung.
 
     .PARAMETER MasterSession
     Aktive Master001-Sitzung.
@@ -4454,7 +5169,9 @@ function Invoke-GovernanceMaintenanceAssessment {
     .NOTES
     Ein gemeinsamer Template-Inventarfehler kann den vollständigen Lauf abbrechen, weil Orphan-Bewertung dann unsicher ist.
     Die Inventar- und Rohbeziehungsfelder dienen ausschließlich der Bereinigung (Option [4] bleibt unverändert) und
-    erzeugen keinen zusätzlichen Microsoft-Graph-Aufruf.
+    erzeugen keinen zusätzlichen Microsoft-Graph-Aufruf. Nicht nachverfolgte Templates werden ausschließlich lesend
+    bewertet; eine bestehende Beziehung erreicht danach denselben Wartungslebenszyklus wie eine verwaltete Beziehung,
+    ein nicht nachverfolgtes Template ohne Beziehung erzeugt jedoch nie ein Missing.
     #>
     param(
         [Parameter(Mandatory)]
@@ -4976,11 +5693,24 @@ function Invoke-GovernanceMaintenanceAssessment {
         foreach ($managedTemplate in $templates) {
             $managedId = [string] $managedTemplate.Id
             $null = $managedIds.Add($managedId)
+            $managedTemplateState = [string] (
+                Get-SafeProperty -InputObject $managedTemplate -Name 'TemplateManagementState'
+            )
+
+            # Fehlt die additiv mitgeführte Klassifikation, wird sie aus demselben Objekt nachgezogen; der Name allein
+            # entscheidet nie über die Wartungszulässigkeit.
+            if ([string]::IsNullOrWhiteSpace($managedTemplateState)) {
+                $managedTemplateState = [string] (
+                    Get-GovernanceTemplateManagementClassification -Template $managedTemplate
+                ).TemplateManagementState
+            }
+
             $assessmentParameters = @{
-                Member       = $member
-                Template     = $managedTemplate
-                Relationship = $memberRelationships
-                Request      = $requests
+                Member                  = $member
+                Template                = $managedTemplate
+                Relationship            = $memberRelationships
+                Request                 = $requests
+                TemplateManagementState = $managedTemplateState
             }
             $assessmentItem = New-GovernanceMaintenanceAssessmentItem @assessmentParameters
             $assessments.Add($assessmentItem)
@@ -5007,10 +5737,156 @@ function Invoke-GovernanceMaintenanceAssessment {
             $anomalousRelationshipsByPolicy[$policyId].Add($activeRelationship)
         }
 
+        # Vollständiger Template-Bestand als Index für die gemeinsame Wartungszulässigkeit. Der Bestand enthält alle
+        # gelesenen Templates einschließlich nicht nachverfolgter; die Konfiguration entfernt kein Objekt.
+        $knownTemplateById = [System.Collections.Generic.Dictionary[string, object]]::new(
+            [System.StringComparer]::OrdinalIgnoreCase
+        )
+
+        foreach ($knownTemplate in $allKnownTemplates) {
+            $knownTemplateKey = [string] (Get-SafeProperty -InputObject $knownTemplate -Name 'Id')
+
+            if (
+                -not [string]::IsNullOrWhiteSpace($knownTemplateKey) -and
+                -not $knownTemplateById.ContainsKey($knownTemplateKey)
+            ) {
+                $knownTemplateById[$knownTemplateKey] = $knownTemplate
+            }
+        }
+
+        $templateInventoryComplete = $templatesWithInvalidIdentity -eq 0
+
         foreach ($policyId in @($anomalousRelationshipsByPolicy.Keys)) {
             $anomalousRelationships = @($anomalousRelationshipsByPolicy[$policyId])
             $selectedAnomaly = $anomalousRelationships[0]
             $policyIdentityAvailable = -not [string]::IsNullOrWhiteSpace([string] $policyId)
+            $knownTemplateEntry = if ($policyIdentityAvailable -and $knownTemplateById.ContainsKey($policyId)) {
+                $knownTemplateById[$policyId]
+            }
+            else {
+                $null
+            }
+            $knownTemplateState = if ($null -ne $knownTemplateEntry) {
+                [string] (Get-SafeProperty -InputObject $knownTemplateEntry -Name 'TemplateManagementState')
+            }
+            else {
+                ''
+            }
+
+            # Fehlt die additiv mitgeführte Klassifikation, wird sie aus demselben vollständigen Bestand nachgezogen.
+            if ($null -ne $knownTemplateEntry -and [string]::IsNullOrWhiteSpace($knownTemplateState)) {
+                $knownTemplateState = [string] (
+                    Get-GovernanceTemplateManagementClassification -Template $knownTemplateEntry
+                ).TemplateManagementState
+            }
+
+            # Ein vorhandenes, aber nicht nachverfolgtes Template wird über die gemeinsame Wartungszulässigkeit als
+            # Current oder Stale bewertet. OtherGroup bleibt ausschließlich einem vorhandenen verwalteten Template einer
+            # anderen konfigurierten Tenant-Gruppe vorbehalten.
+            if (
+                $null -ne $knownTemplateEntry -and
+                $knownTemplateState -eq 'UntrackedTemplate'
+            ) {
+                $eligibilityParameters = @{
+                    Relationship                = $selectedAnomaly
+                    GoverningTenantId           = [string] $MasterSession.TenantId
+                    GovernedTenantId            = $memberTenantId
+                    ConfiguredMember            = $member
+                    TemplateInventory           = [pscustomobject]@{
+                        TemplateById              = $knownTemplateById
+                        TemplateInventoryComplete = $templateInventoryComplete
+                    }
+                    # Die Duplikatfrage ist auf genau diesen Member begrenzt. Die Member-Liste entstammt demselben
+                    # vollständigen Beziehungslesevorgang und ist für diese Frage deshalb vollständig; ein zusätzlicher
+                    # Graph-Aufruf entsteht nicht.
+                    RelationshipInventory       = $memberRelationships
+                    RelationshipInventoryComplete = $true
+                }
+                $eligibility = Test-GovernanceRelationshipMaintenanceEligibility @eligibilityParameters
+                $untrackedRequestState = Get-GovernanceComparisonRequestState -Request $requests -TemplateId $policyId
+                $untrackedRelationshipState = if ($eligibility.MaintenanceEligible) {
+                    [string] $eligibility.MaintenanceState
+                }
+                else {
+                    'DataUnavailable'
+                }
+                $untrackedDiagnostics = [System.Collections.Generic.List[string]]::new()
+
+                foreach ($eligibilityReason in @($eligibility.BlockingReasons)) {
+                    $untrackedDiagnostics.Add([string] $eligibilityReason)
+                }
+
+                foreach ($untrackedRequestDiagnostic in @($untrackedRequestState.Diagnostics)) {
+                    $untrackedDiagnostics.Add([string] $untrackedRequestDiagnostic)
+                }
+
+                $untrackedReason = if ($eligibility.MaintenanceEligible) {
+                    if ($untrackedRelationshipState -eq 'Current') {
+                        "Die aktive Beziehung verwendet bereits die aktuelle Version '$($eligibility.CurrentTemplateVersion)' des nicht nachverfolgten Templates."
+                    }
+                    else {
+                        "Die aktive Beziehung verwendet Version '$($eligibility.RelationshipVersion)', das nicht nachverfolgte Template Version '$($eligibility.CurrentTemplateVersion)'."
+                    }
+                }
+                else {
+                    (@($eligibility.BlockingReasons) -join ' ')
+                }
+
+                $assessments.Add([pscustomobject]@{
+                        MemberName                       = $member.MemberName
+                        MemberTenantFqdn                 = $memberFqdn
+                        MemberTenantId                   = $memberTenantId
+                        TemplateId                       = $policyId
+                        TemplateDisplayName              = [string] (
+                            Get-SafeProperty -InputObject $knownTemplateEntry -Name 'DisplayName'
+                        )
+                        DesiredTemplateVersion           = $eligibility.CurrentTemplateVersion
+                        RelationshipState                = $untrackedRelationshipState
+                        RequestState                     = [string] $untrackedRequestState.State
+                        RelationshipIds                  = [string[]] @(
+                            $anomalousRelationships |
+                                ForEach-Object { [string] (Get-SafeProperty -InputObject $_ -Name 'id') }
+                        )
+                        ActiveRelationshipCount          = $anomalousRelationships.Count
+                        SelectedRelationshipId           = [string] (
+                            Get-SafeProperty -InputObject $selectedAnomaly -Name 'id'
+                        )
+                        CurrentRelationshipVersion       = $eligibility.RelationshipVersion
+                        RequestIds                       = [string[]] $untrackedRequestState.RequestIds
+                        PendingRequestIds                = [string[]] $untrackedRequestState.PendingRequestIds
+                        PendingRequestCount              = [int] $untrackedRequestState.PendingRequestCount
+                        DuplicateActiveRelationships     = $anomalousRelationships.Count -gt 1
+                        DuplicatePendingRequests         = $untrackedRequestState.State -eq 'DuplicatePending'
+                        # Die Zuweisungsverfügbarkeit stammt aus demselben vollständigen Inventar wie Version und
+                        # Klassifikation; sie wird nie angenommen, sondern nur aus vorhandenen Fakten abgeleitet.
+                        AssignmentDataAvailable          = (
+                            [bool] (Get-SafeProperty -InputObject $knownTemplateEntry -Name 'RoleAssignmentsAvailable' -Default $true) -and
+                            [bool] (Get-SafeProperty -InputObject $knownTemplateEntry -Name 'ApplicationAssignmentsAvailable' -Default $true)
+                        )
+                        TemplateDataAvailable            = $true
+                        TemplateEmpty                    = (
+                            [int] (Get-SafeProperty -InputObject $knownTemplateEntry -Name 'RoleCount' -Default 0) -eq 0 -and
+                            [int] (Get-SafeProperty -InputObject $knownTemplateEntry -Name 'ApplicationCount' -Default 0) -eq 0
+                        )
+                        ActionRequired                   = (
+                            $untrackedRelationshipState -eq 'Stale' -or
+                            $anomalousRelationships.Count -gt 1 -or
+                            $untrackedRequestState.State -in @('Pending', 'DuplicatePending', 'Unknown')
+                        )
+                        ClassificationReason             = $untrackedReason
+                        Diagnostics                      = [string[]] $untrackedDiagnostics.ToArray()
+                        Template                         = $knownTemplateEntry
+                        Relationships                    = [object[]] $anomalousRelationships
+                        Requests                         = [object[]] $untrackedRequestState.MatchingRequests
+                        TemplateManagementState          = 'UntrackedTemplate'
+                        MaintenanceEligible              = [bool] $eligibility.MaintenanceEligible
+                        MaintenanceState                 = [string] $eligibility.MaintenanceState
+                        MaintenanceBlockingReasons       = [string[]] @($eligibility.BlockingReasons)
+                        MaintenanceBlockingReasonCodes   = [string[]] @($eligibility.BlockingReasonCodes)
+                    })
+                continue
+            }
+
             $relationshipState = if (-not $policyIdentityAvailable) {
                 'DataUnavailable'
             }
@@ -6496,7 +7372,9 @@ function New-GovernanceMaintenanceUpdatePlan {
     ist keiner aktiven oder beendeten Beziehung zuordenbar (AcceptedAwaitingVerification, dann nur Master-Verifikation).
     OtherGroup wird als Excluded ausgeschlossen und nicht blockiert. Onboarding, Cleanup, Datenfehler, mehrdeutige
     Beziehungen/Requests und Konfigurationsfehler werden als Blocked, CleanupOnly oder OnboardingOnly markiert und
-    erreichen niemals Request-Erstellung oder Annahme.
+    erreichen niemals Request-Erstellung oder Annahme. Eine bestehende Missing- oder Stale-Beziehung wird unabhängig von
+    der Template-Klassifikation über denselben Lebenszyklus geplant; der Template-Name und der TemplateManagementState
+    entscheiden nie über die Ausführbarkeit.
 
     .PARAMETER Assessment
     Frische Ergebnisse von Invoke-GovernanceMaintenanceAssessment.
@@ -7741,6 +8619,7 @@ function Get-GovernanceMaintenanceUpdatePlanItemCounts {
         if ($countedState -eq 'OnboardingOnly') {
             $itemCounts['OnboardingOnly'] += 1
         }
+
     }
 
     return [pscustomobject] $itemCounts
@@ -10534,7 +11413,7 @@ function Invoke-MemberPhase2 {
         Terminated = 0; TerminationFailed = 0; TerminationSkipped = 0; TerminationDeclined = 0
     }
 
-    Write-Log -Detail -Message "${memberFqdn}: Phase 2 (Abgleich, Request und Annahme) mit $($managed.Count) verwalteten Templates."
+    Write-Log -OperationalDetail -Message "${memberFqdn}: Phase 2 (Abgleich, Request und Annahme) mit $($managed.Count) verwalteten Templates."
 
     # Beziehungen und offene Requests des Members in Master001 lesen und Soll-Ist-Abgleich erstellen.
     try {
@@ -12012,7 +12891,7 @@ function Invoke-HandshakeBatch {
                 }
 
                 Write-Phase -Title "MEMBER $index von $total $($script:ConsoleDot) $($plan.MemberFqdn) ($($plan.Mode))" -Kind Member
-                Write-Log -Detail -Message "Member $index von ${total}: $($plan.MemberFqdn) (Modus $($plan.Mode))."
+                Write-GovernanceTrace -Category PHASE -Message "Member $index von ${total}: $($plan.MemberFqdn) (Modus $($plan.Mode))."
 
                 try {
                     $workflowParameters = @{

@@ -7,12 +7,15 @@
 .DESCRIPTION
     Dieses Discovery-Skript (Menüpunkt [2] im Governance Relationship Toolkit) initialisiert die AzureApiEngine,
     authentifiziert automatisch an Master001, stellt die erforderliche Verzeichnisrolle bereit und liest
-    GET /v1.0/directory/tenantGovernance/governancePolicyTemplates mit vollständiger Pagination genau einmal. Die
-    verwalteten Präfixe Bnk, Atr und Rss werden lokal klassifiziert. Das Skript kann entweder auf ein Gruppenpräfix
-    (-Prefix Bnk, Atr oder Rss), auf die Tenant-Gruppe höchstens eines Members (-GovernedTenantFqdn zusammen mit
-    -ConfigurationPath) oder ohne Filter auf alle verwalteten Gruppen angewendet werden. Direkte unpräfixierte
-    Aufrufe benötigen keine Konfigurationsdatei. Es verändert niemals Governance Policy Templates, Einladungen,
-    Requests oder Beziehungen und authentifiziert niemals einen Member-Tenant.
+    GET /v1.0/directory/tenantGovernance/governancePolicyTemplates mit vollständiger Pagination genau einmal. Alle
+    gelesenen Templates werden lokal klassifiziert (verwaltet, nicht nachverfolgt, System, fehlerhafte Daten); die
+    Konfiguration entfernt kein Template aus dem Inventar. Der Standardumfang Managed liefert wie bisher nur die
+    verwalteten Templates der Präfixe Bnk, Atr und Rss; -TemplateScope All liefert das vollständige Inventar. Das Skript
+    kann auf ein Gruppenpräfix (-Prefix Bnk, Atr oder Rss), auf die Tenant-Gruppe höchstens eines Members
+    (-GovernedTenantFqdn zusammen mit -ConfigurationPath) oder ohne Filter auf alle verwalteten Gruppen angewendet werden;
+    ausgelassene Templates werden mit Anzahl ausgewiesen. Direkte unpräfixierte Aufrufe benötigen keine Konfigurationsdatei.
+    Es verändert niemals Governance Policy Templates, Einladungen, Requests oder Beziehungen und authentifiziert niemals
+    einen Member-Tenant.
 
 .PARAMETER GoverningTenantFqdn
     Primärer Domänenname (FQDN) oder Tenant-GUID des Master001-Tenants. Fehlt der Wert im interaktiven Aufruf, fragt
@@ -27,6 +30,10 @@
 
 .PARAMETER ConfigurationPath
     Optionaler Pfad zu governanceRelationships.json (erforderlich, wenn -GovernedTenantFqdn angegeben ist).
+
+.PARAMETER TemplateScope
+    Managed (Standard) liefert wie bisher nur die verwalteten Templates; All liefert das vollständige Inventar mit den
+    Abschnitten Verwaltet, Nicht nachverfolgt, System (default) und Fehlerhafte Daten sowie Zählern je Zustand.
 
 .PARAMETER EngineModulePath
     Pfad zum bereitgestellten Modulordner der AzureApiEngine (Standard: Unterordner AzureApiEngine neben dem Skript).
@@ -57,9 +64,10 @@
     Zeigt zusätzliche Diagnose-Detailzeilen gedämpft auf der Konsole an.
 
 .OUTPUTS
-    PSCustomObject je verwaltetem Template mit stabilen bisherigen Feldern, Description, Verfügbarkeitszustand beider
+    PSCustomObject je angezeigtem Template mit stabilen bisherigen Feldern, Description, Verfügbarkeitszustand beider
     Zuweisungssammlungen, OriginalObject sowie den vollständigen Rollen- und Anwendungszuweisungen aus den Graph-
-    Sammlungen delegatedAdministrationRoleAssignments und multiTenantApplicationsToProvision.
+    Sammlungen delegatedAdministrationRoleAssignments und multiTenantApplicationsToProvision. Zusätzlich tragen die
+    Objekte TemplateManagementState, ManagedPrefix und ManagedGroup.
 
 .NOTES
     Rein lesende Governance-Discovery-Operation gegen Master001 ohne Member-Anmeldung. Eine gegebenenfalls erforderliche
@@ -80,6 +88,10 @@ param(
 
     [Parameter()]
     [string] $ConfigurationPath = '',
+
+    [Parameter()]
+    [ValidateSet('Managed', 'All')]
+    [string] $TemplateScope = 'Managed',
 
     [Parameter()]
     [ValidateNotNullOrEmpty()]
@@ -175,16 +187,68 @@ $operationParameters = @{
     TimeoutMinutes              = $TimeoutMinutes
     AccessCapability            = 'TemplateManagement'
     Operation                   = {
-        $templateQueryParameters = @{
+        # Genau ein vollständiger Graph-Abruf für alle Umfänge. Die Klassifikation entfernt nichts; der Umfang und die
+        # Filter steuern ausschließlich, welche Templates angezeigt werden.
+        $selectionParameters = @{
             Prefix              = $requestedPrefix
             GovernedTenantFqdn  = $requestedMembers
             ConfigurationPath   = $ConfigurationPath
             GoverningTenantFqdn = $GoverningTenantFqdn
         }
-        $templates = @(Get-MasterGovernanceTemplate @templateQueryParameters)
-        # Detaildarstellung und Automationsergebnis bewusst trennen: Die Konsole erhält die aufbereiteten Details,
+        $selection = Resolve-GovernanceTemplatePrefixSelection @selectionParameters
+        $inventory = Get-GovernanceTemplateInventory
+        $selectedPrefix = [System.Collections.Generic.HashSet[string]]::new(
+            [string[]] $selection.Prefix,
+            [System.StringComparer]::OrdinalIgnoreCase
+        )
+
+        if ($TemplateScope -eq 'All') {
+            # Verwaltete Templates anderer Gruppen entfallen nur bei aktivem Präfix- oder Member-Filter.
+            $templates = @(
+                $inventory.Templates | Where-Object {
+                    [string] $_.TemplateManagementState -ne 'ManagedTemplate' -or $selectedPrefix.Contains([string] $_.ManagedPrefix)
+                }
+            )
+        }
+        else {
+            $managedParameters = @{
+                Prefix              = $requestedPrefix
+                GovernedTenantFqdn  = $requestedMembers
+                ConfigurationPath   = $ConfigurationPath
+                GoverningTenantFqdn = $GoverningTenantFqdn
+                Template            = @($inventory.Templates | ForEach-Object { $_.OriginalObject })
+            }
+            $templates = @(Get-MasterGovernanceTemplate @managedParameters)
+        }
+
+        $shownIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+        foreach ($shownTemplate in $templates) {
+            $null = $shownIds.Add([string] $shownTemplate.Id)
+        }
+
+        $omittedTemplates = @(
+            $inventory.Templates | Where-Object {
+                [string]::IsNullOrWhiteSpace([string] $_.Id) -or -not $shownIds.Contains([string] $_.Id)
+            }
+        )
+
+        # Detaildarstellung und Automationsergebnis bewusst trennen: Die Konsole erhält die kompakte Inventarliste,
         # während direkte Skriptaufrufe dieselben vollständigen, verschachtelten Template-Objekte zurückbekommen.
-        Write-GovernanceTemplateList -GoverningTenantFqdn $GoverningTenantFqdn -Template $templates
+        # -Diagnostic steuert ausschließlich die technische Ausführungsspur und erweitert keine Fachinventare.
+        $templateListParameters = @{
+            GoverningTenantFqdn = $GoverningTenantFqdn
+            Template            = $templates
+            Scope               = $TemplateScope
+            OmittedTemplate     = $omittedTemplates
+            FilterText          = [string] $selection.FilterText
+        }
+        Write-GovernanceTemplateList @templateListParameters
+
+        if (-not [bool] $inventory.TemplateInventoryComplete) {
+            Write-Log -Symbol Warning -Message "Template-Inventar: $([string] $inventory.TemplateInventoryIssue)"
+        }
+
         $templates
     }
 }
