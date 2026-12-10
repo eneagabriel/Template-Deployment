@@ -6008,12 +6008,14 @@ function Show-GovernanceTemplateDeploymentSelection {
 
             # [W] führt zur rein lesenden Zielauswahl; die Template-Identität bleibt dabei unverändert.
             if ($answer.Equals('W', [System.StringComparison]::OrdinalIgnoreCase)) {
-                $targetOutcome = Show-GovernanceTemplateDeploymentTarget `
-                    -Template $selection.Selection `
-                    -ConfiguredMember @($ConfiguredMember) `
-                    -TenantGroup @($TenantGroup) `
-                    -OnboardingCandidate @($OnboardingCandidate) `
-                    -HostUi $HostUi
+                $targetParameters = @{
+                    Template            = $selection.Selection
+                    ConfiguredMember    = @($ConfiguredMember)
+                    TenantGroup         = @($TenantGroup)
+                    OnboardingCandidate = @($OnboardingCandidate)
+                    HostUi              = $HostUi
+                }
+                $targetOutcome = Show-GovernanceTemplateDeploymentTarget @targetParameters
 
                 if ($targetOutcome -eq 'MainMenu') {
                     Show-GovernanceMainMenuSeparator
@@ -6067,9 +6069,11 @@ function Get-GovernanceTemplateDeploymentTenantGroup {
     }
 
     try {
-        $configuration = Read-GovernanceConfiguration `
-            -ConfigurationPath $configurationPath `
-            -GoverningTenantFqdn $governingTenantFqdn
+        $configurationParameters = @{
+            ConfigurationPath   = $configurationPath
+            GoverningTenantFqdn = $governingTenantFqdn
+        }
+        $configuration = Read-GovernanceConfiguration @configurationParameters
     }
     catch {
         Write-Log -Level WARN -Message (
@@ -6154,7 +6158,6 @@ function Get-GovernanceTemplateDeploymentTargetMember {
         [object[]] $OnboardingCandidate = @()
     )
 
-    $comparison = [System.StringComparison]::OrdinalIgnoreCase
     $members = @($ConfiguredMember | Where-Object { $null -ne $_ })
     $candidates = @($OnboardingCandidate | Where-Object { $null -ne $_ })
 
@@ -6427,6 +6430,9 @@ function Write-GovernanceTemplateDeploymentScopeMenu {
 
     .OUTPUTS
     Kein Rückgabewert. Schreibt ausschließlich über Write-Log.
+
+    .NOTES
+    Die Funktion wählt keinen Umfang automatisch; der Operator muss ihn ausdrücklich auswählen.
     #>
     param(
         [Parameter(Mandatory)]
@@ -6461,6 +6467,9 @@ function Read-GovernanceTemplateDeploymentScope {
 
     .OUTPUTS
     System.String. SingleMember, TenantGroup oder Back.
+
+    .NOTES
+    Es wird nie ein Umfang automatisch gewählt; eine leere oder ungültige Eingabe wird wiederholt.
     #>
     param(
         [AllowNull()]
@@ -6472,6 +6481,11 @@ function Read-GovernanceTemplateDeploymentScope {
     while ($true) {
         Write-Log -Symbol Wait -Message 'Auswahl:'
         $answer = if ($null -eq ($rawAnswer = $ui.ReadLine())) { '' } else { ([string] $rawAnswer).Trim() }
+
+        # Eine leere Eingabe wählt bewusst keinen Umfang; es wird nie automatisch ein Umfang bestimmt.
+        if ([string]::IsNullOrWhiteSpace($answer)) {
+            return 'Back'
+        }
 
         if ($answer.Equals('H', [System.StringComparison]::OrdinalIgnoreCase)) {
             return 'Back'
@@ -6504,6 +6518,9 @@ function Write-GovernanceTemplateDeploymentMemberSelection {
 
     .OUTPUTS
     Kein Rückgabewert. Schreibt ausschließlich über Write-Log.
+
+    .NOTES
+    Nur bereitstellungsfähige Member erhalten eine Nummer; ausgeschlossene Member bleiben mit Grund sichtbar.
     #>
     param(
         [AllowNull()]
@@ -6577,6 +6594,9 @@ function Read-GovernanceTemplateDeploymentMemberSelection {
 
     .OUTPUTS
     PSCustomObject mit Decision (Selected, Back) und Selection.
+
+    .NOTES
+    Die Auswahl wird ausschließlich über die exakte Tenant-ID aufgelöst; freie FQDN-Eingaben sind nicht möglich.
     #>
     param(
         [AllowNull()]
@@ -6633,6 +6653,9 @@ function Write-GovernanceTemplateDeploymentGroupSelection {
 
     .OUTPUTS
     Kein Rückgabewert. Schreibt ausschließlich über Write-Log.
+
+    .NOTES
+    Die Gruppen stammen ausschließlich aus dem vorhandenen Konfigurationsmodell; keine Gruppe wird erfunden.
     #>
     param(
         [AllowNull()]
@@ -6687,6 +6710,9 @@ function Read-GovernanceTemplateDeploymentGroupSelection {
 
     .OUTPUTS
     PSCustomObject mit Decision (Selected, Back) und Selection.
+
+    .NOTES
+    Die Auswahl wird ausschließlich über den exakten konfigurierten Gruppennamen aufgelöst.
     #>
     param(
         [AllowNull()]
@@ -6747,6 +6773,9 @@ function Write-GovernanceTemplateDeploymentTargetResult {
 
     .OUTPUTS
     Kein Rückgabewert. Schreibt ausschließlich über Write-Log.
+
+    .NOTES
+    Ausgeschlossene Member erscheinen mit ihrem tatsächlichen Grund; es wird nichts erfunden.
     #>
     param(
         [Parameter(Mandatory)]
@@ -6892,11 +6921,11 @@ function Show-GovernanceTemplateDeploymentTarget {
     )
 
     $ui = if ($null -ne $HostUi) { $HostUi } else { $Host.UI }
-    $evaluatedMembers = @(
-        Get-GovernanceTemplateDeploymentTargetMember `
-            -ConfiguredMember @($ConfiguredMember) `
-            -OnboardingCandidate @($OnboardingCandidate)
-    )
+    $evaluationParameters = @{
+        ConfiguredMember    = @($ConfiguredMember)
+        OnboardingCandidate = @($OnboardingCandidate)
+    }
+    $evaluatedMembers = @(Get-GovernanceTemplateDeploymentTargetMember @evaluationParameters)
 
     while ($true) {
         Write-GovernanceTemplateDeploymentScopeMenu -Template $Template
@@ -6910,35 +6939,43 @@ function Show-GovernanceTemplateDeploymentTarget {
 
         if ($scope -eq 'SingleMember') {
             Write-GovernanceTemplateDeploymentMemberSelection -Member $evaluatedMembers
-            $memberSelection = Read-GovernanceTemplateDeploymentMemberSelection `
-                -Member $evaluatedMembers `
-                -HostUi $HostUi
+            $memberSelectionParameters = @{
+                Member = $evaluatedMembers
+                HostUi = $HostUi
+            }
+            $memberSelection = Read-GovernanceTemplateDeploymentMemberSelection @memberSelectionParameters
 
             if ($memberSelection.Decision -ne 'Selected') {
                 continue
             }
 
-            $target = New-GovernanceTemplateDeploymentTarget `
-                -Template $Template `
-                -DeploymentScope 'SingleMember' `
-                -SelectedMemberTenantId ([string] $memberSelection.Selection.MemberTenantId) `
-                -Member $evaluatedMembers
+            $targetParameters = @{
+                Template                = $Template
+                DeploymentScope         = 'SingleMember'
+                SelectedMemberTenantId  = [string] $memberSelection.Selection.MemberTenantId
+                Member                  = $evaluatedMembers
+            }
+            $target = New-GovernanceTemplateDeploymentTarget @targetParameters
         }
         else {
             Write-GovernanceTemplateDeploymentGroupSelection -TenantGroup $TenantGroup
-            $groupSelection = Read-GovernanceTemplateDeploymentGroupSelection `
-                -TenantGroup $TenantGroup `
-                -HostUi $HostUi
+            $groupSelectionParameters = @{
+                TenantGroup = $TenantGroup
+                HostUi      = $HostUi
+            }
+            $groupSelection = Read-GovernanceTemplateDeploymentGroupSelection @groupSelectionParameters
 
             if ($groupSelection.Decision -ne 'Selected') {
                 continue
             }
 
-            $target = New-GovernanceTemplateDeploymentTarget `
-                -Template $Template `
-                -DeploymentScope 'TenantGroup' `
-                -SelectedTenantGroup ([string] $groupSelection.Selection.Name) `
-                -Member $evaluatedMembers
+            $targetParameters = @{
+                Template               = $Template
+                DeploymentScope        = 'TenantGroup'
+                SelectedTenantGroup    = [string] $groupSelection.Selection.Name
+                Member                 = $evaluatedMembers
+            }
+            $target = New-GovernanceTemplateDeploymentTarget @targetParameters
         }
 
         # Das Ergebnis bleibt sichtbar, bis der Operator ausdrücklich zurück oder ins Hauptmenü wechselt.
@@ -9020,6 +9057,16 @@ function Show-GovernanceOperationCompletion {
     Template-Auswahl und verwendet genau dieses Inventar, ohne einen weiteren Graph-Aufruf, eine erneute Anmeldung oder
     eine PIM-Aktivierung auszulösen.
 
+    .PARAMETER DeploymentConfiguredMember
+    Optionale strikte Member-Metadaten aus Get-GovernanceStrictConfiguredMember für die rein lesende Zielauswahl.
+
+    .PARAMETER DeploymentTenantGroup
+    Optionale konfigurierte Tenant-Gruppen aus Get-TenantGroupList für die rein lesende Gruppenauswahl.
+
+    .PARAMETER DeploymentOnboardingCandidate
+    Optionaler bereits ermittelter Onboarding-Zustand. Fehlt er, werden alle Member als nicht verifiziert
+    ausgeschlossen; es wird nie behauptet, ein Member sei onboardet.
+
     .OUTPUTS
     Kein Rückgabewert. Kehrt erst nach Eingabe h oder H zurück und zeigt anschließend die Hauptmenü-Überschrift.
 
@@ -9059,7 +9106,19 @@ function Show-GovernanceOperationCompletion {
 
         [AllowNull()]
         [AllowEmptyCollection()]
-        [object[]] $DeploymentTemplate = $null
+        [object[]] $DeploymentTemplate = $null,
+
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $DeploymentConfiguredMember = @(),
+
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $DeploymentTenantGroup = @(),
+
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]] $DeploymentOnboardingCandidate = @()
     )
 
     $title = 'AUSGABE ABGESCHLOSSEN'
@@ -9171,7 +9230,14 @@ function Show-GovernanceOperationCompletion {
             if ($deploymentAvailable -and $answer.Equals('B', [System.StringComparison]::OrdinalIgnoreCase)) {
                 # Die Auswahl verwendet ausschließlich das bereits vollständig gelesene Inventar. Es entsteht kein
                 # Graph-Aufruf, keine Anmeldung, keine PIM-Aktivierung und keine Bereitstellung.
-                Show-GovernanceTemplateDeploymentSelection -Template @($DeploymentTemplate) -HostUi $HostUi
+                $deploymentSelectionParameters = @{
+                    Template            = @($DeploymentTemplate)
+                    ConfiguredMember    = @($DeploymentConfiguredMember)
+                    TenantGroup         = @($DeploymentTenantGroup)
+                    OnboardingCandidate = @($DeploymentOnboardingCandidate)
+                    HostUi              = $HostUi
+                }
+                Show-GovernanceTemplateDeploymentSelection @deploymentSelectionParameters
 
                 # Nach der Rückkehr erscheint wieder derselbe Abschlussblock mit denselben Angaben.
                 break
