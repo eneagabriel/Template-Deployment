@@ -21,8 +21,8 @@ At the time of this audit:
 - 21 first-party PowerShell runtime files are present: 13 top-level entry points and 8 shared modules.
 - 3 tenant configuration files are present. They are labelled `Entwicklung` or `Integration`; no production
   configuration is included.
-- 62 files form the extracted AzureApiEngine runtime; `AzureApiEngine.zip` is its 7.48 MB packaging duplicate.
-- The complete working folder is approximately 32.75 MB.
+- 62 files form the extracted AzureApiEngine runtime.
+- The complete working folder is approximately 25.4 MB.
 - `GovernanceToolkit.Tests.ps1` and `Invoke-GovernanceHandshake.Tests.ps1` have been removed from the Atruvia
   delivery. They are development-only Pester suites and remain available in earlier Git history; they are now
   maintained outside the delivery folder in `tests/governanceRelationships/` at the repository root.
@@ -37,9 +37,8 @@ At the time of this audit:
    `Find-GovernanceRelationshipCandidate.ps1` as legacy direct-action compatibility scripts, not as the visible menu
    operations with the same number.
 4. Keep the extracted `AzureApiEngine\` directory because the scripts use it at runtime.
-5. `AzureApiEngine.zip` is not read by the scripts. It was regenerated from the extracted `AzureApiEngine\` directory
-   and verified byte-for-byte across all 62 files. Do not point `-EngineModulePath` at the ZIP; point it at the
-   extracted directory.
+5. The byte-identical `AzureApiEngine.zip` packaging copy was removed. It was never read by any script, and tests
+   and operators both point `-EngineModulePath` at the extracted directory.
 6. Review the tenant configuration chosen for the Atruvia environment before use. All three included JSON files are
    development or integration examples with empty `tenantId` values, and the toolkit resolves those IDs at runtime.
 7. The runtime requires PowerShell 7.6, interactive delegated authentication where a user sign-in is needed, consented
@@ -101,7 +100,6 @@ direct run. Do not silently use a development mapping in a production session.
 
 | File | Purpose | Delivery classification |
 | --- | --- | --- |
-| [AzureApiEngine.zip](./AzureApiEngine.zip) | Regenerated compressed copy of the extracted `AzureApiEngine\` directory. It contains the same 62-file engine build byte-for-byte and is not loaded by the scripts. | Optional packaging copy; retained in this package. |
 | [AzureApiEngine/AzureApiEngine.psd1](./AzureApiEngine/AzureApiEngine.psd1) | PowerShell module manifest (module 1.0.0, Atruvia AG). Lists exported cmdlets and required assembly/type/format files. | Keep with engine runtime. |
 | [AzureApiEngine/AzureApiEngine.dll](./AzureApiEngine/AzureApiEngine.dll) | Compiled AzureApiEngine binary used by the toolkit. | Keep. Required runtime binary. |
 | [AzureApiEngine/AzureApiEngine.deps.json](./AzureApiEngine/AzureApiEngine.deps.json) | .NET dependency manifest consumed when the module loads. | Keep. Runtime metadata. |
@@ -192,7 +190,6 @@ The removed files are still recoverable from Git history. The following validati
 | Toolkit/menu Pester suite | 291 passed, 0 failed |
 | AzureApiEngine .NET suite | 104 passed, 0 failed |
 | PSScriptAnalyzer with the repository rule set | 0 findings |
-| Regenerated AzureApiEngine ZIP against extracted runtime | 62/62 files matched by SHA-256 |
 | `git diff --check` | Clean |
 
 ## Atruvia presentation
@@ -223,7 +220,6 @@ Before a production handover:
 - choose and validate one Atruvia configuration file;
 - correct or remove the obsolete e06 duplicate-group mapping;
 - decide whether the `6hys28` lab configuration belongs in the production package;
-- decide whether the delivery should retain the byte-identical ZIP copy in addition to the extracted engine directory;
 - run one controlled Atruvia validation for the exact tenant, roles, scopes and Graph data shape;
 - execute `Unblock-File` on supplied binaries if Windows marks the downloaded package as untrusted;
 - obtain the same AzureApiEngine build approval required by the engine owner.

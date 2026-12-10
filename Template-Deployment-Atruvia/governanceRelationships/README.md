@@ -139,7 +139,7 @@ $PSVersionTable.PSVersion
 
 ### AzureApiEngine
 
-Der entpackte Ordner `AzureApiEngine` ist eine Laufzeitabhängigkeit und muss erhalten bleiben. Die Skripte laden nicht aus `AzureApiEngine.zip`.
+Der entpackte Ordner `AzureApiEngine` ist eine Laufzeitabhängigkeit und muss erhalten bleiben.
 
 Standardpfad:
 
