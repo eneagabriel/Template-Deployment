@@ -10,6 +10,18 @@ BeforeAll {
 
     . $script:LauncherPath
 
+    # Feste Konsolenbreite: Umbruch und Zählerpackung hängen sonst von der Breite des Test-Hosts ab.
+    $script:ConsoleWidthOverride = 400
+    $script:PreviousConsoleWidthVariable = $env:GOVERNANCE_CONSOLE_WIDTH
+    $env:GOVERNANCE_CONSOLE_WIDTH = '400'
+
+    # Zerlegt gepackte Zählerzeilen ("A: 1 | B: 2") wieder in einzelne Zähler für Zählerprüfungen.
+    function Get-CounterItem {
+        param([string[]] $Line)
+
+        return @($Line | ForEach-Object { [string] $_ -split ' \| ' } | ForEach-Object { $_.Trim() })
+    }
+
     $script:MasterId = '00000000-0000-0000-0000-0000000000a1'
     $script:MemberId = '00000000-0000-0000-0000-0000000000b2'
     $script:TgaRoleId = '00000000-0000-0000-0000-0000000000d1'
@@ -469,8 +481,13 @@ Describe 'Toolkit file structure, architecture and German documentation' {
     }
 }
 
+AfterAll {
+    $env:GOVERNANCE_CONSOLE_WIDTH = $script:PreviousConsoleWidthVariable
+}
+
 Describe 'Operator menu display and routing' {
     BeforeEach {
+        $script:ConsoleLastLineKind = 'Text'
         $script:CommonOpts = @{
             EngineModulePath            = 'C:\EngineStub'
             RoleActivationJustification = 'Toolkit-Test'
@@ -609,7 +626,7 @@ Describe 'Operator menu display and routing' {
         $noUi.ReadCount | Should -Be 1
     }
 
-    It 'renders the target menu with active 1-6 and planned 7 operations' {
+    It 'renders the compact menu with categories, options 1-7, the planned option 7 and Q/help' {
         $captured = Show-GovernanceToolkitMenu *>&1
         $lines = @((Get-CapturedConsoleLines -Output $captured) | ForEach-Object { $_.Trim() })
         $joined = $lines -join "`n"
@@ -622,34 +639,30 @@ Describe 'Operator menu display and routing' {
         $plainLines | Should -Not -Contain 'ERMITTLUNG UND VERGLEICH'
         $plainLines | Should -Not -Contain 'ANFRAGEN UND ABGLEICH'
         $plainLines | Should -Not -Contain 'VOLLSTÄNDIGER ABLAUF'
-        $plainLines | Should -Contain '[1] Invoke-GovernanceTenantOnboarding'
-        $plainLines | Should -Contain 'Noch nicht verwaltete Member-Tenants über den 3-Wege-Handshake onboarden'
-        $plainLines | Should -Contain '[2] Get-GovernanceTemplate'
-        $plainLines | Should -Contain 'Verwaltete Governance Policy Templates und Zuweisungen anzeigen'
-        $plainLines | Should -Contain '[3] Get-GovernanceRelationship'
-        $plainLines | Should -Contain 'Governance-Beziehungen für alle oder einen bestimmten Member anzeigen'
-        $plainLines | Should -Contain 'Filter: aktiv, beendet oder alle'
-        $plainLines | Should -Contain '[4] Compare-GovernanceRelationship'
-        $plainLines | Should -Contain 'Bestehende Beziehungen mit den aktuellen Templates vergleichen'
-        $plainLines | Should -Contain '[5] Update-GovernanceRelationship'
-        $plainLines | Should -Contain 'Fehlende oder veraltete Beziehungen aktualisieren'
-        $plainLines | Should -Contain '[6] Remove-GovernanceRelationshipCandidate'
-        $plainLines | Should -Contain 'Verwaiste oder leere Beziehungen nach Bestätigung beenden'
-        $plainLines | Should -Contain '[7] Remove-GovernanceRelationship'
-        $plainLines | Should -Contain 'Eine oder alle aktiven Beziehungen eines Members nach Bestätigung beenden'
-        $plainLines | Should -Contain '[Q] Toolkit beenden'
-        @($plainLines | Where-Object { $_ -eq 'Status: In Vorbereitung' }).Count | Should -Be 1
-        $statusIndex = [Array]::IndexOf($plainLines, 'Status: In Vorbereitung')
-        $plainLines[$statusIndex - 2] | Should -BeExactly '[7] Remove-GovernanceRelationship'
+        $plainLines | Should -Contain '[1] Member onboarden'
+        $plainLines | Should -Contain '[2] Templates anzeigen'
+        $plainLines | Should -Contain '[3] Beziehungen anzeigen'
+        $plainLines | Should -Contain '[4] Beziehungen vergleichen'
+        $plainLines | Should -Contain '[5] Beziehungen aktualisieren'
+        $plainLines | Should -Contain '[6] Verwaiste/leere Beziehungen beenden'
+        $plainLines | Should -Contain '[7] Beziehungen gezielt beenden (In Vorbereitung)'
+        $plainLines | Should -Contain '[Q] Beenden | [?] Hilfe'
+        @($plainLines | Where-Object { $_ -like '*In Vorbereitung*' }).Count | Should -Be 1
         $plainLines | Should -Not -Contain 'GOVERNANCE RELATIONSHIP TOOLKIT'
         $plainLines | Should -Not -Contain 'DISCOVERY'
         $plainLines | Should -Not -Contain 'RECONCILIATION'
         $plainLines | Should -Not -Contain 'END-TO-END'
         $plainLines | Should -Not -Contain 'DIAGNOSE'
         $joined | Should -Not -Match '\[8\]|\[9\]|\[10\]|\[11\]'
-        $joined | Should -Not -Match 'Get-GovernanceRelationshipForMember|New-GovernanceRelationshipRequest|Approve-GovernanceRelationshipRequest|Invoke-GovernanceRelationship'
         $joined | Should -Not -Match 'Vorhandene Governance Policy Templates anzeigen'
         $joined | Should -Not -Match 'AzureApiEngine'
+
+        # Kompakt: keine Funktionsnamen, keine Beschreibungen, keine Trennlinien und höchstens fünf Leerzeilen.
+        $joined | Should -Not -Match 'Get-Governance|Invoke-Governance|Compare-Governance|Update-Governance|Remove-Governance'
+        $joined | Should -Not -Match '3-Wege-Handshake|Filter: aktiv, beendet oder alle'
+        @($plainLines | Where-Object { $_ -match '^-{3,}$|^={3,}$' }).Count | Should -Be 0
+        @($plainLines | Where-Object { $_ -eq '' }).Count | Should -BeLessOrEqual 6
+        $plainLines.Count | Should -BeLessOrEqual 20
 
         $displayedNumbers = @(
             [regex]::Matches($joined, '(?m)^\s*\[(?<Number>\d+)\]') |
@@ -686,6 +699,49 @@ Describe 'Operator menu display and routing' {
         @($definitions | Where-Object { $_.Availability -eq 'Planned' -and $_.Handler }).Count | Should -Be 0
     }
 
+    It 'shows the original function names and detailed descriptions in the help display and keeps option 7 planned' {
+        $captured = Show-GovernanceToolkitHelp *>&1
+        $lines = @((Get-CapturedConsoleLines -Output $captured) | ForEach-Object { $_.Trim() })
+
+        $lines | Should -Contain 'HILFE'
+        $lines | Should -Contain '[1] Invoke-GovernanceTenantOnboarding'
+        $lines | Should -Contain 'Noch nicht verwaltete Member-Tenants über den 3-Wege-Handshake onboarden'
+        $lines | Should -Contain '[2] Get-GovernanceTemplate'
+        $lines | Should -Contain 'Alle Governance Policy Templates im Master anzeigen, einschließlich'
+        $lines | Should -Contain 'verwalteter, nicht nachverfolgter und System-Templates'
+        $lines | Should -Contain '[3] Get-GovernanceRelationship'
+        $lines | Should -Contain 'Governance-Beziehungen für alle oder einen bestimmten Member anzeigen'
+        $lines | Should -Contain 'Filter: aktiv, beendet oder alle'
+        $lines | Should -Contain '[4] Compare-GovernanceRelationship'
+        $lines | Should -Contain 'Bestehende Beziehungen mit den aktuellen Templates vergleichen'
+        $lines | Should -Contain '[5] Update-GovernanceRelationship'
+        $lines | Should -Contain 'Fehlende oder veraltete Beziehungen aktualisieren'
+        $lines | Should -Contain '[6] Remove-GovernanceRelationshipCandidate'
+        $lines | Should -Contain 'Verwaiste oder leere Beziehungen nach Bestätigung beenden'
+        $lines | Should -Contain '[7] Remove-GovernanceRelationship'
+        $lines | Should -Contain 'Eine oder alle aktiven Beziehungen eines Members nach Bestätigung beenden'
+        $lines | Should -Contain '[Q] Toolkit beenden'
+        @($lines | Where-Object { $_ -eq 'Status: In Vorbereitung' }).Count | Should -Be 1
+        $statusIndex = [Array]::IndexOf($lines, 'Status: In Vorbereitung')
+        $lines[$statusIndex - 2] | Should -BeExactly '[7] Remove-GovernanceRelationship'
+        @($lines | Where-Object { $_ -match '^\[\d+\]' }).Count | Should -Be 7
+    }
+
+    It 'shows the help on [?] and keeps asking for the main menu selection' {
+        $ui = New-FakeHostUi -Answers @('?', '3')
+
+        $captured = @(Read-GovernanceToolkitMenuSelection -HostUi $ui *>&1)
+        $choice = @($captured | Where-Object { $_ -is [string] })[-1]
+        $lines = @((Get-CapturedConsoleLines -Output $captured) | ForEach-Object { $_.Trim() })
+
+        $choice | Should -BeExactly '3'
+        $ui.ReadCount | Should -Be 2
+        $lines | Should -Contain 'HILFE'
+        $lines | Should -Contain '[3] Get-GovernanceRelationship'
+        @($lines | Where-Object { $_ -like '*Auswahl:*' }).Count | Should -Be 2
+        @($lines | Where-Object { $_ -like '*Bitte eine gültige Menüoption eingeben*' }).Count | Should -Be 0
+    }
+
     It 'shows the reusable planned-operation screen and accepts H/h after repeating invalid input: <_>' -ForEach @(
         'H'
         'h'
@@ -703,10 +759,10 @@ Describe 'Operator menu display and routing' {
         $lines | Should -Contain 'Funktion: Update-GovernanceRelationship'
         $lines | Should -Contain 'Ziel:     Fehlende oder veraltete Beziehungen aktualisieren'
         $lines | Should -Contain 'Es wurden keine Änderungen in Microsoft Entra vorgenommen.'
-        $lines | Should -Contain '[H] Zurück zum Hauptmenü'
+        $lines | Should -Contain '[H] Hauptmenü'
         @($lines | Where-Object { $_ -like '*Bitte [[]H] eingeben, um zum Hauptmenü zurückzukehren.*' }).Count |
             Should -Be 2
-        @($lines | Where-Object { $_ -like '*Auswahl eingeben:*' }).Count | Should -Be 3
+        @($lines | Where-Object { $_ -like '*Auswahl:*' }).Count | Should -Be 3
         @($captured | Where-Object {
                 $null -ne $_.PSObject.Properties['Member'] -or
                 $null -ne $_.PSObject.Properties['MemberTenantFqdn'] -or
@@ -719,10 +775,11 @@ Describe 'Operator menu display and routing' {
         Should -Invoke Invoke-Graph -Times 0 -Exactly
     }
 
-    It 'selects all configured Members by default and maps scope choices <Answer>' -ForEach @(
-        @{ Answer = ''; Expected = 'AllConfiguredMembers' }
-        @{ Answer = '1'; Expected = 'AllConfiguredMembers' }
-        @{ Answer = '2'; Expected = 'OneMember' }
+    It 'selects all relationships in the Master by default and maps scope choices <Answer>' -ForEach @(
+            @{ Answer = ''; Expected = 'AllInMaster' }
+            @{ Answer = '1'; Expected = 'AllInMaster' }
+            @{ Answer = '2'; Expected = 'ConfiguredMembers' }
+            @{ Answer = '3'; Expected = 'OneMember' }
         @{ Answer = 'h'; Expected = $null }
     ) {
         $ui = New-FakeHostUi -Answers @($Answer)
@@ -734,7 +791,7 @@ Describe 'Operator menu display and routing' {
     }
 
     It 'repeats invalid relationship scope input with the exact warning' {
-        $ui = New-FakeHostUi -Answers @('x', '2')
+        $ui = New-FakeHostUi -Answers @('x', '3')
 
         $captured = @(Read-GovernanceRelationshipScope -HostUi $ui *>&1)
         $scope = @($captured | Where-Object { $_ -is [string] })[-1]
@@ -791,13 +848,17 @@ Describe 'Operator menu display and routing' {
         $captured = @(Show-GovernanceOperationCompletion -OperationName 'Governance-Beziehungen anzeigen' -ResultCount 4 -ResultLabel 'Angezeigte Ergebnisse' -HostUi $ui *>&1)
         $lines = @(Get-CapturedConsoleLines -Output $captured)
 
-        @($lines | Where-Object { $_ -like '| *AUSGABE ABGESCHLOSSEN*|' }).Count | Should -Be 1
-        ($lines -join [Environment]::NewLine) | Should -Match 'Vorgang:.*Governance-Beziehungen anzeigen'
-        ($lines -join [Environment]::NewLine) | Should -Match 'Angezeigte Ergebnisse:\s+4'
-        $lines | Should -Contain '[H] Zurück zum Hauptmenü'
-        $lines | Should -Not -Contain '[Q] Toolkit beenden'
-        @($lines | Where-Object { $_ -eq ('=' * 73) }).Count | Should -Be 2
-        $lines | Should -Contain ' HAUPTMENÜ'
+        $trimmed = @($lines | ForEach-Object { $_.Trim() })
+
+        @($trimmed | Where-Object { $_ -eq 'AUSGABE ABGESCHLOSSEN' }).Count | Should -Be 1
+        $trimmed | Should -Contain 'Vorgang: Governance-Beziehungen anzeigen'
+        $trimmed | Should -Contain 'Angezeigte Ergebnisse: 4'
+        $trimmed | Should -Contain '[H] Hauptmenü'
+        $trimmed | Should -Not -Contain '[Q] Toolkit beenden'
+        $trimmed | Should -Not -Contain '[H] Zurück zum Hauptmenü'
+        @($trimmed | Where-Object { $_ -eq ('=' * 73) }).Count | Should -Be 0
+        $trimmed | Should -Contain 'HAUPTMENÜ'
+        $trimmed.IndexOf('AUSGABE ABGESCHLOSSEN') | Should -BeLessThan $trimmed.IndexOf('HAUPTMENÜ')
         $ui.ReadCount | Should -Be 1
     }
 
@@ -830,7 +891,7 @@ Describe 'Operator menu display and routing' {
         $lines = @(Get-CapturedConsoleLines -Output $captured)
 
         @($lines | Where-Object { $_ -like '*Bitte [[]H] eingeben, um zum Hauptmenü zurückzukehren.*' }).Count | Should -Be 2
-        @($lines | Where-Object { $_ -like '*Auswahl eingeben:*' }).Count | Should -Be 3
+        @($lines | Where-Object { $_ -like '*Auswahl:*' }).Count | Should -Be 3
         ($lines -join [Environment]::NewLine) | Should -Match 'Angezeigte Templates:.*0'
         $ui.ReadCount | Should -Be 3
     }
@@ -1096,15 +1157,28 @@ Describe 'Operator menu display and routing' {
                     Empty          = 0
                     OtherGroup     = 0
                 }
-                Assessments         = @()
+                Assessments         = @(
+                    [pscustomobject]@{
+                        TemplateDisplayName = 'Bnk-Tier0-01'
+                        TemplateId          = 'tpl-1'
+                        RelationshipState   = 'Missing'
+                        RequestState        = 'None'
+                        DesiredTemplateVersion = 2
+                        TemplateEmpty       = $false
+                        ClassificationReason = 'Für das Template fehlt eine aktive Governance-Beziehung.'
+                    }
+                )
                 Error               = ''
             })
 
         $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $result *>&1)
         $joined = (Get-CapturedConsoleLines -Output $captured) -join [Environment]::NewLine
 
-        $joined | Should -Match 'Option \[5\] Update-GovernanceRelationship verwenden\.'
+        # Missing bleibt ein Bewertungsbefund und erscheint als rein informatives Bereitstellungsangebot ohne Auswahl.
+        $joined | Should -Match 'Optional bereitstellen:'
+        $joined | Should -Match '1\. Bnk-Tier0-01 \| v2'
         $joined | Should -Not -Match 'Option \[5\].*sobald die Funktion aktiviert ist'
+        $joined | Should -Not -Match 'Aktualisieren:'
     }
 
     It 'aggregates request creation using explicit pending, created and failed fields' {
@@ -1508,6 +1582,7 @@ Describe 'Operator menu display and routing' {
         $listParameters = @{
             GoverningTenantFqdn = 'master.example.com'
             Template            = @($firstTemplate, $emptyTemplate)
+            Detailed            = $true
         }
         $captured = Write-GovernanceTemplateList @listParameters *>&1
         $lines = @((Get-CapturedConsoleLines -Output $captured) | ForEach-Object { $_.Trim() })
@@ -1517,9 +1592,11 @@ Describe 'Operator menu display and routing' {
         $lines | Should -Contain 'Bnk-Tier1-01'
         $lines | Should -Contain 'Template-ID: tpl-first'
         $lines | Should -Contain 'Beschreibung: Governance-Rollen und Anwendungen für Bank-Member'
-        $lines | Should -Contain 'Version: 2'
-        $lines | Should -Contain 'Rollenzuweisungen: 2'
-        $lines | Should -Contain 'Anwendungszuweisungen: 1'
+        $lines | Should -Contain 'Version: 2 | Tier: 0 | Teil: 1'
+        $lines | Should -Contain 'Rollenzuweisungen: 2 | Anwendungszuweisungen: 1'
+        $lines | Should -Contain 'Version: 3 | Tier: 1 | Teil: 1'
+        $lines | Should -Contain 'Rollenzuweisungen: 0 | Anwendungszuweisungen: 0'
+        @($lines | Where-Object { $_ -in @('Version: 2', 'Rollenzuweisungen: 2', 'Anwendungszuweisungen: 1') }).Count | Should -Be 0
         $lines | Should -Contain 'Rollenzuweisungen (2):'
         $lines | Should -Contain '[1] Global Administrator'
         $lines | Should -Contain 'Rollen-ID: role-1'
@@ -1563,18 +1640,356 @@ Describe 'Operator menu display and routing' {
             multiTenantApplicationsToProvision      = @()
         }
 
-        $captured = Write-GovernanceTemplateList -GoverningTenantFqdn 'master.example.com' -Template @($template) *>&1
+        $captured = Write-GovernanceTemplateList -GoverningTenantFqdn 'master.example.com' -Template @($template) -Detailed *>&1
         $lines = @((Get-CapturedConsoleLines -Output $captured) | ForEach-Object { $_.Trim() })
 
         $lines | Should -Contain 'Beschreibung: Unvollständige Graph-Antwort'
-        @($lines | Where-Object { $_ -eq 'Rollenzuweisungen: nicht verfügbar' }).Count | Should -Be 1
-        @($lines | Where-Object { $_ -eq 'Anwendungszuweisungen: nicht verfügbar' }).Count | Should -Be 1
+        @($lines | Where-Object { $_ -eq 'Rollenzuweisungen: nicht verfügbar | Anwendungszuweisungen: nicht verfügbar' }).Count | Should -Be 1
         @($lines | Where-Object { $_ -eq 'Die Eigenschaft wurde von Microsoft Graph nicht geliefert.' }).Count |
             Should -Be 2
-        $lines | Should -Not -Contain 'Rollenzuweisungen: 0'
-        $lines | Should -Not -Contain 'Anwendungszuweisungen: 0'
+        @($lines | Where-Object { $_ -like '*Rollenzuweisungen: 0*' -or $_ -like '*Anwendungszuweisungen: 0*' }).Count | Should -Be 0
         $lines | Should -Not -Contain 'Keine Rollenzuweisungen vorhanden.'
         $lines | Should -Not -Contain 'Keine Anwendungszuweisungen vorhanden.'
+    }
+
+    It 'renders the complete template inventory as a compact non-interactive list in normal mode' {
+        $templates = @(
+            [pscustomobject]@{
+                Id               = 'tpl-bnk-0'
+                DisplayName      = 'Bnk-Tier0-01'
+                Version          = 4
+                Tier             = 0
+                Part             = 1
+                RoleCount        = 4
+                ApplicationCount = 1
+                TemplateManagementState = 'ManagedTemplate'
+                delegatedAdministrationRoleAssignments = @(
+                    [pscustomobject]@{ group = [pscustomobject]@{ id = 'g1' }; roleTemplates = @([pscustomobject]@{ id = 'r1' }) }
+                    [pscustomobject]@{ group = [pscustomobject]@{ id = 'g2' }; roleTemplates = @([pscustomobject]@{ id = 'r2' }) }
+                    [pscustomobject]@{ group = [pscustomobject]@{ id = 'g3' }; roleTemplates = @([pscustomobject]@{ id = 'r3' }) }
+                    [pscustomobject]@{ group = [pscustomobject]@{ id = 'g4' }; roleTemplates = @([pscustomobject]@{ id = 'r4' }) }
+                )
+                multiTenantApplicationsToProvision = @(
+                    [pscustomobject]@{ appId = 'app-1' }
+                )
+            }
+            [pscustomobject]@{
+                Id               = 'tpl-bnk-1'
+                DisplayName      = 'Bnk-Tier1-01'
+                Version          = 2
+                Tier             = 1
+                Part             = 1
+                RoleCount        = 2
+                ApplicationCount = 0
+                TemplateManagementState = 'ManagedTemplate'
+                delegatedAdministrationRoleAssignments = @(
+                    [pscustomobject]@{ group = [pscustomobject]@{ id = 'g5' }; roleTemplates = @([pscustomobject]@{ id = 'r5' }) }
+                    [pscustomobject]@{ group = [pscustomobject]@{ id = 'g6' }; roleTemplates = @([pscustomobject]@{ id = 'r6' }) }
+                )
+                multiTenantApplicationsToProvision = @()
+            }
+            [pscustomobject]@{
+                Id               = 'tpl-bnk-3'
+                DisplayName      = 'Bnk-Tier3-01'
+                Version          = 1
+                Tier             = 3
+                Part             = 1
+                RoleCount        = 1
+                ApplicationCount = 0
+                TemplateManagementState = 'ManagedTemplate'
+                delegatedAdministrationRoleAssignments = @(
+                    [pscustomobject]@{ group = [pscustomobject]@{ id = 'g7' }; roleTemplates = @([pscustomobject]@{ id = 'r7' }) }
+                )
+                multiTenantApplicationsToProvision = @()
+            }
+            [pscustomobject]@{
+                Id               = 'tpl-app-1'
+                DisplayName      = 'App-Tier1-Demo-AppTemplate-01'
+                Version          = 2
+                RoleCount        = 0
+                ApplicationCount = 1
+                TemplateManagementState = 'UntrackedTemplate'
+                delegatedAdministrationRoleAssignments = @()
+                multiTenantApplicationsToProvision = @(
+                    [pscustomobject]@{ appId = 'app-2' }
+                )
+            }
+            [pscustomobject]@{
+                Id               = 'tpl-lab-1'
+                DisplayName      = 'LAB-DirectoryReaders'
+                Version          = 1
+                RoleCount        = 1
+                ApplicationCount = 0
+                TemplateManagementState = 'UntrackedTemplate'
+                delegatedAdministrationRoleAssignments = @(
+                    [pscustomobject]@{ group = [pscustomobject]@{ id = 'g8' }; roleTemplates = @([pscustomobject]@{ id = 'r8' }) }
+                )
+                multiTenantApplicationsToProvision = @()
+            }
+            [pscustomobject]@{
+                Id               = 'tpl-nikita'
+                DisplayName      = "Nikita`s App"
+                Version          = 1
+                RoleCount        = 0
+                ApplicationCount = 1
+                TemplateManagementState = 'UntrackedTemplate'
+                delegatedAdministrationRoleAssignments = @()
+                multiTenantApplicationsToProvision = @(
+                    [pscustomobject]@{ appId = 'app-3' }
+                )
+            }
+            [pscustomobject]@{
+                Id               = 'default'
+                DisplayName      = 'Default'
+                Version          = 5
+                RoleCount        = 1
+                ApplicationCount = 0
+                TemplateManagementState = 'DefaultTemplate'
+                delegatedAdministrationRoleAssignments = @(
+                    [pscustomobject]@{ group = [pscustomobject]@{ id = 'g9' }; roleTemplates = @([pscustomobject]@{ id = 'r9' }) }
+                )
+                multiTenantApplicationsToProvision = @()
+            }
+        )
+
+        $captured = Write-GovernanceTemplateList -GoverningTenantFqdn 'master.example.com' -Template $templates -Scope 'All' *>&1
+        $lines = @((Get-CapturedConsoleLines -Output $captured) | ForEach-Object { $_.Trim() })
+
+        $lines | Should -Contain 'TEMPLATE-INVENTAR'
+        $lines | Should -Contain '-----------------'
+        $lines | Should -Contain 'VERWALTET (Bnk/Atr/Rss)'
+        $lines | Should -Contain 'NICHT NACHVERFOLGT'
+        $lines | Should -Contain 'SYSTEM (default)'
+        $lines | Should -Contain 'Bnk-Tier0-01 | v4 | Rollen: 4 | Apps: 1'
+        $lines | Should -Contain 'Bnk-Tier1-01 | v2 | Rollen: 2 | Apps: 0'
+        $lines | Should -Contain 'Bnk-Tier3-01 | v1 | Rollen: 1 | Apps: 0'
+        $lines | Should -Contain 'App-Tier1-Demo-AppTemplate-01 | v2 | Rollen: 0 | Apps: 1'
+        $lines | Should -Contain 'LAB-DirectoryReaders | v1 | Rollen: 1 | Apps: 0'
+        $lines | Should -Contain "Nikita`s App | v1 | Rollen: 0 | Apps: 1"
+        $lines | Should -Contain 'Default | v5 | Rollen: 1 | Apps: 0'
+        @($lines | Where-Object { $_ -match '^\[\d+\] ' }).Count | Should -Be 0
+        @($lines | Where-Object { $_ -like '*Template-ID:*' }).Count | Should -Be 0
+        @($lines | Where-Object { $_ -like '*Rollen-ID:*' -or $_ -like '*Gruppen-ID:*' -or $_ -like '*Anwendungs-ID*' }).Count | Should -Be 0
+        @($lines | Where-Object { $_ -like '*Berechtigung:*' }).Count | Should -Be 0
+        @($lines | Where-Object { $_ -like '*[D] Details*' -or $_ -like '*[E] Auswählen*' -or $_ -like '*[+] Technische Details*' }).Count | Should -Be 0
+        @($lines | Where-Object { $_ -like '*[H] Hauptmenü*' }).Count | Should -Be 0
+    }
+
+    It 'renders unavailable template counts as Nicht verfügbar in compact mode' {
+        $template = [pscustomobject]@{
+            Id                                      = 'tpl-unavailable'
+            DisplayName                             = 'Bnk-Tier1-01'
+            Version                                 = 1
+            RoleCount                               = 0
+            ApplicationCount                        = 0
+            RoleAssignmentsAvailable                = $false
+            RoleAssignmentsState                    = 'Unavailable'
+            RoleAssignmentsIssue                    = 'Die Eigenschaft wurde von Microsoft Graph nicht geliefert.'
+            ApplicationAssignmentsAvailable         = $false
+            ApplicationAssignmentsState             = 'Unavailable'
+            ApplicationAssignmentsIssue             = 'Die Eigenschaft wurde von Microsoft Graph nicht geliefert.'
+            delegatedAdministrationRoleAssignments  = @()
+            multiTenantApplicationsToProvision      = @()
+        }
+
+        $captured = Write-GovernanceTemplateList -GoverningTenantFqdn 'master.example.com' -Template @($template) *>&1
+        $lines = @((Get-CapturedConsoleLines -Output $captured) | ForEach-Object { $_.Trim() })
+
+        $lines | Should -Contain 'Bnk-Tier1-01 | v1 | Rollen: Nicht verfügbar | Apps: Nicht verfügbar'
+        @($lines | Where-Object { $_ -like '*Rollen: 0*' -or $_ -like '*Apps: 0*' }).Count | Should -Be 0
+    }
+
+    It 'renders malformed and unknown templates with a concise warning in compact mode' {
+        $templates = @(
+            [pscustomobject]@{
+                Id               = 'invalid/id'
+                DisplayName      = 'Bnk-Tier3-01'
+                Version          = 1
+                RoleCount        = 0
+                ApplicationCount = 0
+                TemplateManagementState = 'MalformedManagedTemplate'
+                delegatedAdministrationRoleAssignments = @()
+                multiTenantApplicationsToProvision = @()
+            }
+            [pscustomobject]@{
+                Id               = 'bad/id'
+                DisplayName      = 'Hand made'
+                Version          = 1
+                RoleCount        = 0
+                ApplicationCount = 0
+                TemplateManagementState = 'UnknownTemplateData'
+                delegatedAdministrationRoleAssignments = @()
+                multiTenantApplicationsToProvision = @()
+            }
+        )
+
+        $captured = Write-GovernanceTemplateList -GoverningTenantFqdn 'master.example.com' -Template $templates -Scope 'All' *>&1
+        $lines = @((Get-CapturedConsoleLines -Output $captured) | ForEach-Object { $_.Trim() })
+
+        $lines | Should -Contain 'FEHLERHAFTE DATEN'
+        @($lines | Where-Object { $_ -like '*Bnk-Tier3-01 | Template-ID: invalid/id*' }).Count | Should -BeGreaterThan 0
+        @($lines | Where-Object { $_ -like '*Hand made | Template-ID: bad/id*' }).Count | Should -BeGreaterThan 0
+        @($lines | Where-Object { $_ -like '*Grund: Der Name entspricht der Konvention*' }).Count | Should -Be 1
+        @($lines | Where-Object { $_ -like '*Grund: Das Template liefert keine nutzbare Template-ID*' }).Count | Should -Be 1
+    }
+
+    It 'keeps the structured template objects unchanged after compact rendering' {
+        $template = [pscustomobject]@{
+            Id               = 'tpl-bnk-0'
+            DisplayName      = 'Bnk-Tier0-01'
+            Version          = 4
+            RoleCount        = 2
+            ApplicationCount = 1
+            TemplateManagementState = 'ManagedTemplate'
+            delegatedAdministrationRoleAssignments = @(
+                [pscustomobject]@{ group = [pscustomobject]@{ id = 'g1' }; roleTemplates = @([pscustomobject]@{ id = 'r1' }) }
+            )
+            multiTenantApplicationsToProvision = @(
+                [pscustomobject]@{ appId = 'app-1' }
+            )
+        }
+        $before = $template | ConvertTo-Json -Depth 10 -Compress
+
+        $null = Write-GovernanceTemplateList -GoverningTenantFqdn 'master.example.com' -Template @($template) *>&1
+
+        ($template | ConvertTo-Json -Depth 10 -Compress) | Should -BeExactly $before
+    }
+
+    It 'hides zero-value template error counters and keeps the total template count' {
+        $templates = @(
+            [pscustomobject]@{
+                Id               = 'tpl-bnk-0'
+                DisplayName      = 'Bnk-Tier0-01'
+                Version          = 4
+                RoleCount        = 4
+                ApplicationCount = 1
+                TemplateManagementState = 'ManagedTemplate'
+                delegatedAdministrationRoleAssignments = @()
+                multiTenantApplicationsToProvision = @()
+            }
+            [pscustomobject]@{
+                Id               = 'tpl-lab'
+                DisplayName      = 'LAB-DirectoryReaders'
+                Version          = 1
+                RoleCount        = 1
+                ApplicationCount = 0
+                TemplateManagementState = 'UntrackedTemplate'
+                delegatedAdministrationRoleAssignments = @()
+                multiTenantApplicationsToProvision = @()
+            }
+            [pscustomobject]@{
+                Id               = 'default'
+                DisplayName      = 'Default'
+                Version          = 5
+                RoleCount        = 1
+                ApplicationCount = 0
+                TemplateManagementState = 'DefaultTemplate'
+                delegatedAdministrationRoleAssignments = @()
+                multiTenantApplicationsToProvision = @()
+            }
+        )
+
+        $captured = Write-GovernanceTemplateList -GoverningTenantFqdn 'master.example.com' -Template $templates -Scope 'All' *>&1
+        $lines = @((Get-CapturedConsoleLines -Output $captured) | ForEach-Object { $_.Trim() })
+        $counters = @(Get-CounterItem $lines)
+
+        $counters | Should -Contain 'Templates: 3'
+        $counters | Should -Contain 'Verwaltet: 1'
+        $counters | Should -Contain 'Nicht nachverfolgt: 1'
+        $counters | Should -Contain 'System: 1'
+        @($counters | Where-Object { $_ -like 'Fehlerhafte Daten*' }).Count | Should -Be 0
+        @($lines | Where-Object { $_ -like '*MalformedManagedTemplate*' -or $_ -like '*UnknownTemplateData*' }).Count |
+            Should -Be 0
+    }
+
+    It 'keeps nonzero malformed and unknown template counters visible' {
+        $templates = @(
+            [pscustomobject]@{
+                Id               = 'tpl-bnk-0'
+                DisplayName      = 'Bnk-Tier0-01'
+                Version          = 4
+                RoleCount        = 4
+                ApplicationCount = 1
+                TemplateManagementState = 'ManagedTemplate'
+                delegatedAdministrationRoleAssignments = @()
+                multiTenantApplicationsToProvision = @()
+            }
+            [pscustomobject]@{
+                Id               = 'invalid/id'
+                DisplayName      = 'Bnk-Tier9-01'
+                Version          = 1
+                RoleCount        = 0
+                ApplicationCount = 0
+                TemplateManagementState = 'MalformedManagedTemplate'
+                delegatedAdministrationRoleAssignments = @()
+                multiTenantApplicationsToProvision = @()
+            }
+            [pscustomobject]@{
+                Id               = 'bad/id'
+                DisplayName      = 'Hand made'
+                Version          = 1
+                RoleCount        = 0
+                ApplicationCount = 0
+                TemplateManagementState = 'UnknownTemplateData'
+                delegatedAdministrationRoleAssignments = @()
+                multiTenantApplicationsToProvision = @()
+            }
+        )
+
+        $captured = Write-GovernanceTemplateList -GoverningTenantFqdn 'master.example.com' -Template $templates -Scope 'All' *>&1
+        $lines = @((Get-CapturedConsoleLines -Output $captured) | ForEach-Object { $_.Trim() })
+        $counters = @(Get-CounterItem $lines)
+
+        $counters | Should -Contain 'Templates: 3'
+        $counters | Should -Contain 'Verwaltet: 1'
+        $counters | Should -Contain 'Fehlerhafte Daten, verwaltet: 1'
+        $counters | Should -Contain 'Fehlerhafte Daten, unbekannt: 1'
+        $lines | Should -Contain 'FEHLERHAFTE DATEN'
+        @($lines | Where-Object { $_ -like '*Bnk-Tier9-01 | Template-ID: invalid/id*' }).Count | Should -BeGreaterThan 0
+        @($lines | Where-Object { $_ -like '*Hand made | Template-ID: bad/id*' }).Count | Should -BeGreaterThan 0
+    }
+
+    It 'keeps the complete template statistics in the structured result while hiding zero counters' {
+        $templates = @(
+            [pscustomobject]@{
+                Id               = 'tpl-bnk-0'
+                DisplayName      = 'Bnk-Tier0-01'
+                Version          = 4
+                RoleCount        = 4
+                ApplicationCount = 1
+                TemplateManagementState = 'ManagedTemplate'
+                delegatedAdministrationRoleAssignments = @(
+                    [pscustomobject]@{ group = [pscustomobject]@{ id = 'g1' }; roleTemplates = @([pscustomobject]@{ id = 'r1' }) }
+                    [pscustomobject]@{ group = [pscustomobject]@{ id = 'g2' }; roleTemplates = @([pscustomobject]@{ id = 'r2' }) }
+                    [pscustomobject]@{ group = [pscustomobject]@{ id = 'g3' }; roleTemplates = @([pscustomobject]@{ id = 'r3' }) }
+                    [pscustomobject]@{ group = [pscustomobject]@{ id = 'g4' }; roleTemplates = @([pscustomobject]@{ id = 'r4' }) }
+                )
+                multiTenantApplicationsToProvision = @(
+                    [pscustomobject]@{ appId = 'app-1' }
+                )
+            }
+            [pscustomobject]@{
+                Id               = 'default'
+                DisplayName      = 'Default'
+                Version          = 5
+                RoleCount        = 1
+                ApplicationCount = 0
+                TemplateManagementState = 'DefaultTemplate'
+                delegatedAdministrationRoleAssignments = @(
+                    [pscustomobject]@{ group = [pscustomobject]@{ id = 'g9' }; roleTemplates = @([pscustomobject]@{ id = 'r9' }) }
+                )
+                multiTenantApplicationsToProvision = @()
+            }
+        )
+        $before = $templates | ConvertTo-Json -Depth 10 -Compress
+
+        $captured = Write-GovernanceTemplateList -GoverningTenantFqdn 'master.example.com' -Template $templates -Scope 'All' *>&1
+        $lines = @((Get-CapturedConsoleLines -Output $captured) | ForEach-Object { $_.Trim() })
+
+        ($templates | ConvertTo-Json -Depth 10 -Compress) | Should -BeExactly $before
+        @($lines | Where-Object { $_ -like '*Fehlerhafte Daten*' }).Count | Should -Be 0
+        $lines | Should -Contain 'Bnk-Tier0-01 | v4 | Rollen: 4 | Apps: 1'
+        $lines | Should -Contain 'Default | v5 | Rollen: 1 | Apps: 0'
     }
 
     It 'renders filtered relationship summaries and missing historical templates without changing the objects' {
@@ -1604,27 +2019,24 @@ Describe 'Operator menu display and routing' {
         $emptyLines = @((Get-CapturedConsoleLines -Output $emptyCaptured) | ForEach-Object { $_.Trim() })
 
         $lines | Should -Contain 'BEZIEHUNGEN'
-        $lines | Should -Contain 'Member-Filter:       Alle konfigurierten Member'
-        $lines | Should -Contain 'Statusfilter:        Alle'
-        $lines | Should -Contain 'Gefundene Beziehungen: 2'
-        $lines | Should -Contain '[1] Bnk-Tier0-01'
-        $lines | Should -Contain 'Template-ID:   tpl-1'
-        $lines | Should -Contain 'Member:        Member002'
-        $lines | Should -Contain '[2] Nicht mehr vorhanden'
-        $lines | Should -Contain 'Template:      Nicht mehr vorhanden'
-        $lines | Should -Contain 'Template-ID:   tpl-deleted'
-        $memberLines | Should -Contain 'Member-Filter:       Member002'
-        $memberLines | Should -Contain 'Member-FQDN:         member.example.com'
-        $memberLines | Should -Contain "Member-Tenant-ID:    $($script:MemberId)"
-        $memberLines | Should -Contain 'Statusfilter:        Aktiv'
-        $memberLines | Should -Contain 'Gefundene Beziehungen: 1'
-        $emptyLines | Should -Contain 'Member-FQDN:         member.example.com'
-        $emptyLines | Should -Contain "Member-Tenant-ID:    $($script:MemberId)"
+        $lines | Should -Contain 'Master: master.example.com | Filter: Alle | Beziehungen: 2'
+        $lines | Should -Contain 'Member: Alle konfigurierten Member'
+        $lines | Should -Contain '[1] Bnk-Tier0-01 | v2 | active'
+        $lines | Should -Contain 'ID: rel-active'
+        $lines | Should -Contain "Member: Member002 | Tenant-ID: $($script:MemberId)"
+        $lines | Should -Contain '[2] Nicht mehr vorhanden | v1 | terminated'
+        $lines | Should -Contain 'ID: rel-terminated'
+        @($lines | Where-Object { $_ -like 'Template-ID:*' -or $_ -like 'Erstellt:*' }).Count | Should -Be 0
+        $memberLines | Should -Contain 'Member: Member002 | member.example.com'
+        $memberLines | Should -Contain "Tenant-ID: $($script:MemberId)"
+        $memberLines | Should -Contain 'Master: master.example.com | Filter: Aktiv | Beziehungen: 1'
+        $emptyLines | Should -Contain 'Member: member.example.com'
+        $emptyLines | Should -Contain "Tenant-ID: $($script:MemberId)"
         $emptyLines | Should -Contain 'Keine Governance-Beziehungen entsprechen dem ausgewählten Filter.'
         ($active | ConvertTo-Json -Depth 10 -Compress) | Should -BeExactly $originalActive
     }
 
-    It 'groups normalized relationship inventory by configured Member order and sorts relationships deterministically' {
+    It 'groups normalized relationship inventory by configured Member order, then ambiguous and unconfigured tenants, and keeps counters equal to the printed rows' {
         $members = @(
             [pscustomobject]@{ Order = 1; MemberName = 'Member002'; MemberTenantFqdn = 'member2.example.com'; TenantPrimaryDomain = 'member2.example.com'; TenantId = 'id-2' }
             [pscustomobject]@{ Order = 2; MemberName = 'Member001'; MemberTenantFqdn = 'member1.example.com'; TenantPrimaryDomain = 'member1.example.com'; TenantId = 'id-1' }
@@ -1633,28 +2045,109 @@ Describe 'Operator menu display and routing' {
             [pscustomobject]@{ RelationshipId = 'rel-2'; GovernedTenantId = 'id-2'; MemberTenantFqdn = 'member2.example.com'; PolicyTemplateDisplayName = 'Bnk-Tier1-01'; PolicyTemplateVersion = 1; PolicyTemplateId = 'tpl-1'; Status = 'active'; CreatedDateTime = [DateTime]::UtcNow }
             [pscustomobject]@{ RelationshipId = 'rel-1'; GovernedTenantId = 'id-1'; MemberTenantFqdn = 'member1.example.com'; PolicyTemplateDisplayName = 'Bnk-Tier0-01'; PolicyTemplateVersion = 4; PolicyTemplateId = 'tpl-0'; Status = 'futureStatus'; CreatedDateTime = [DateTime]::UtcNow }
             [pscustomobject]@{ RelationshipId = 'rel-0'; GovernedTenantId = 'id-2'; MemberTenantFqdn = 'member2.example.com'; PolicyTemplateDisplayName = 'Bnk-Tier0-01'; PolicyTemplateVersion = 4; PolicyTemplateId = 'tpl-0'; Status = 'terminated'; CreatedDateTime = [DateTime]::UtcNow }
+            [pscustomobject]@{ RelationshipId = 'rel-zeta'; GovernedTenantId = 'id-9'; GovernedTenantName = 'Zeta'; MemberConfigurationState = 'Nicht konfiguriert'; PolicyTemplateDisplayName = 'Bnk-Tier1-01'; PolicyTemplateVersion = 2; PolicyTemplateId = 'tpl-1'; Status = 'active'; CreatedDateTime = [DateTime]::UtcNow }
+            [pscustomobject]@{ RelationshipId = 'rel-alpha-2'; GovernedTenantId = 'id-8'; GovernedTenantName = 'Alpha'; MemberConfigurationState = 'Nicht konfiguriert'; PolicyTemplateDisplayName = 'Nicht verfügbar'; PolicyTemplateVersion = 1; PolicyTemplateId = 'tpl-gone'; Status = 'active'; CreatedDateTime = [DateTime]::UtcNow }
+            [pscustomobject]@{ RelationshipId = 'rel-alpha-1'; GovernedTenantId = 'id-8'; GovernedTenantName = 'Alpha'; MemberConfigurationState = 'Nicht konfiguriert'; PolicyTemplateDisplayName = 'Bnk-Tier1-01'; PolicyTemplateVersion = 2; PolicyTemplateId = 'tpl-1'; Status = 'active'; CreatedDateTime = [DateTime]::UtcNow }
+            [pscustomobject]@{ RelationshipId = 'rel-twice'; GovernedTenantId = 'id-7'; GovernedTenantName = 'Twice'; MemberName = 'Twice'; MemberTenantFqdn = 'twice.example.com'; MemberConfigurationState = 'Mehrdeutig'; PolicyTemplateDisplayName = 'Bnk-Tier1-01'; PolicyTemplateVersion = 2; PolicyTemplateId = 'tpl-1'; Status = 'active'; CreatedDateTime = [DateTime]::UtcNow }
         )
+        $inventoryParameters = @{
+            Member             = $members
+            RelationshipStatus = 'All'
+            Relationship       = $relationships
+        }
 
-        $captured = Write-GovernanceRelationshipInventory `
-            -Member $members `
-            -RelationshipStatus 'All' `
-            -Relationship $relationships *>&1
+        $captured = Write-GovernanceRelationshipInventory @inventoryParameters *>&1
         $lines = @((Get-CapturedConsoleLines -Output $captured) | ForEach-Object { $_.Trim() })
+        $numberedRows = @($lines | Where-Object { $_ -match '^\[\d+\.\d+\] ' })
 
         $lines | Should -Contain 'GOVERNANCE-BEZIEHUNGEN'
-        $lines | Should -Contain 'Konfigurierte Member: 2'
-        $lines | Should -Contain 'Gefundene Beziehungen: 3'
+        $lines | Should -Contain 'Umfang: Alle Beziehungen im Master | Filter: Alle'
+        $lines | Should -Contain 'Beziehungen: 7 | Konfiguriert: 3 | Nicht konfiguriert: 3 | Mehrdeutig: 1'
         $lines | Should -Contain '[1] Member002 | member2.example.com'
-        $lines | Should -Contain 'Beziehungen: 2'
+        $lines | Should -Contain 'Tenant-ID: id-2'
+        $lines | Should -Contain 'Status: Konfiguriert | Beziehungen: 2'
         $lines | Should -Contain '[2] Member001 | member1.example.com'
+        $lines | Should -Contain 'MEHRDEUTIGE KONFIGURATION'
+        $lines | Should -Contain 'NICHT KONFIGURIERTE TENANTS'
+        $lines | Should -Contain '[1] Alpha | id-8'
+        $lines | Should -Contain '[2] Zeta | id-9'
         $firstMember = [array]::IndexOf($lines, '[1] Member002 | member2.example.com')
         $secondMember = [array]::IndexOf($lines, '[2] Member001 | member1.example.com')
-        $tier0 = [array]::IndexOf($lines, '[1.1] Bnk-Tier0-01 | Version 4 | Status: terminated')
-        $tier1 = [array]::IndexOf($lines, '[1.2] Bnk-Tier1-01 | Version 1 | Status: active')
+        $ambiguousSection = [array]::IndexOf($lines, 'MEHRDEUTIGE KONFIGURATION')
+        $unconfiguredSection = [array]::IndexOf($lines, 'NICHT KONFIGURIERTE TENANTS')
+        $alpha = [array]::IndexOf($lines, '[1] Alpha | id-8')
+        $zeta = [array]::IndexOf($lines, '[2] Zeta | id-9')
+        $indexOfLike = {
+            param([string] $Pattern)
+
+            for ($position = 0; $position -lt $lines.Count; $position++) {
+                if ($lines[$position] -like $Pattern) {
+                    return $position
+                }
+            }
+
+            return -1
+        }
+        $tier0 = & $indexOfLike '[[]1.1] Bnk-Tier0-01 | v4 | terminated | *'
+        $tier1 = & $indexOfLike '[[]1.2] Bnk-Tier1-01 | v1 | active | *'
 
         $firstMember | Should -BeLessThan $secondMember
+        $secondMember | Should -BeLessThan $ambiguousSection
+        $ambiguousSection | Should -BeLessThan $unconfiguredSection
+        $unconfiguredSection | Should -BeLessThan $alpha
+        $alpha | Should -BeLessThan $zeta
         $tier0 | Should -BeLessThan $tier1
-        $lines | Should -Contain '[2.1] Bnk-Tier0-01 | Version 4 | Status: futureStatus'
+        (& $indexOfLike '[[]2.1] Bnk-Tier0-01 | v4 | futureStatus | *') | Should -BeGreaterThan -1
+        (& $indexOfLike '[[]1.1] Bnk-Tier1-01 | v2 | active | *') | Should -BeGreaterThan -1
+        $numberedRows.Count | Should -Be 7
+        @($lines | Where-Object { $_ -like 'ID: rel-*' }).Count | Should -Be 7
+    }
+
+    It 'prints the Member identity once per Member and never repeats Member metadata per relationship' {
+        $member = [pscustomobject]@{ Order = 1; MemberName = 'Member001'; MemberTenantFqdn = 'member1.example.com'; TenantPrimaryDomain = 'member1.example.com'; TenantId = 'id-1' }
+        $relationships = @(
+            [pscustomobject]@{ RelationshipId = 'rel-1'; GovernedTenantId = 'id-1'; MemberName = 'Member001'; MemberTenantFqdn = 'member1.example.com'; MemberConfigurationState = 'Konfiguriert'; PolicyTemplateDisplayName = 'Bnk-Tier0-01'; PolicyTemplateVersion = 1; Status = 'active' }
+            [pscustomobject]@{ RelationshipId = 'rel-2'; GovernedTenantId = 'id-2'; MemberName = 'Other'; GovernedTenantName = 'Other'; MemberConfigurationState = 'Nicht konfiguriert'; PolicyTemplateDisplayName = 'Bnk-Tier0-01'; PolicyTemplateVersion = 1; Status = 'active' }
+        )
+
+        $captured = Write-GovernanceRelationshipInventory -Member @($member) -Relationship $relationships *>&1
+        $lines = @((Get-CapturedConsoleLines -Output $captured) | ForEach-Object { $_.Trim() })
+
+        @($lines | Where-Object { $_ -like '*member1.example.com*' }).Count | Should -Be 1
+        @($lines | Where-Object { $_ -like 'FQDN:*' -or $_ -like 'Member:*' -or $_ -like 'MemberName:*' }).Count | Should -Be 0
+        @($lines | Where-Object { $_ -like 'GovernedTenantId:*' -or $_ -like 'Governed-Tenant-ID:*' -or $_ -like 'TenantName:*' }).Count | Should -Be 0
+        @($lines | Where-Object { $_ -like 'Konfiguration:*' -or $_ -like 'Tenant-Name:*' }).Count | Should -Be 0
+        $lines | Should -Contain '[1] Member001 | member1.example.com'
+        $lines | Should -Contain '[1] Other | id-2'
+        @($lines | Where-Object { $_ -like 'ID: rel-*' }).Count | Should -Be 2
+    }
+
+    It 'moves routine relationship metadata to the operational detail lines' {
+        $member = [pscustomobject]@{ Order = 1; MemberName = 'Member001'; MemberTenantFqdn = 'member1.example.com'; TenantPrimaryDomain = 'member1.example.com'; TenantId = 'id-1' }
+        $relationships = @(
+            [pscustomobject]@{ RelationshipId = 'rel-1'; GovernedTenantId = 'id-1'; GoverningTenantId = 'id-master'; GovernedTenantName = 'Member001'; MemberName = 'Member001'; MemberTenantFqdn = 'member1.example.com'; MemberConfigurationState = 'Konfiguriert'; PolicyTemplateDisplayName = 'Bnk-Tier0-01'; PolicyTemplateVersion = 1; PolicyTemplateId = 'tpl-0'; TemplateExists = $true; TemplateManagementState = 'ManagedTemplate'; Status = 'active'; CreatedType = 'approvedByAdmin'; CreatedDateTime = [DateTime]::UtcNow; IsSystemRelationship = $false }
+        )
+        $previous = $script:DiagnosticOutput
+
+        try {
+            $script:DiagnosticOutput = $false
+            $script:ConsoleLastLineKind = 'Text'
+            $normal = @((Get-CapturedConsoleLines -Output (Write-GovernanceRelationshipInventory -Member @($member) -Relationship $relationships *>&1)) | ForEach-Object { $_.Trim() })
+            $script:DiagnosticOutput = $true
+            $script:ConsoleLastLineKind = 'Text'
+            $diagnostic = @((Get-CapturedConsoleLines -Output (Write-GovernanceRelationshipInventory -Member @($member) -Relationship $relationships *>&1)) | ForEach-Object { $_.Trim() })
+        }
+        finally {
+            $script:DiagnosticOutput = $previous
+        }
+
+        $normal | Should -Contain '[1.1] Bnk-Tier0-01 | v1 | active | Managed'
+        $normal | Should -Contain 'ID: rel-1'
+        @($normal | Where-Object { $_ -like 'Template-ID:*' -or $_ -like 'Governed-Tenant-ID:*' -or $_ -like 'Governing-Tenant-ID:*' -or $_ -like 'CreatedType:*' }).Count | Should -Be 0
+        # Fachliche Metadaten sind keine technische Ausführungsspur und erscheinen auch mit -Diagnostic nicht.
+        $diagnostic | Should -Contain '[1.1] Bnk-Tier0-01 | v1 | active | Managed'
+        @($diagnostic | Where-Object { $_ -like 'Template-ID:*' -or $_ -like 'Governed-Tenant-ID:*' -or $_ -like 'Governing-Tenant-ID:*' -or $_ -like 'CreatedType:*' }).Count | Should -Be 0
+        @($diagnostic | Where-Object { $_ -like 'Graph (weitere Felder): *' }).Count | Should -Be 0
     }
 
     It 'renders exact single-Member and all-Member zero-result inventory messages' {
@@ -1681,7 +2174,8 @@ Describe 'Operator menu display and routing' {
         $singleLines = @((Get-CapturedConsoleLines -Output $single) | ForEach-Object { $_.Trim() })
         $allLines = @((Get-CapturedConsoleLines -Output $all) | ForEach-Object { $_.Trim() })
 
-        $singleLines | Should -Contain 'Member:           Member001'
+        $singleLines | Should -Contain '[1] Member001 | member1.example.com'
+        $singleLines | Should -Contain 'Tenant-ID: id-1'
         $singleLines | Should -Contain 'Für diesen Member entsprechen keine Governance-Beziehungen dem ausgewählten Filter.'
         $allLines | Should -Contain 'Keine Governance-Beziehungen entsprechen dem ausgewählten Filter.'
     }
@@ -1753,7 +2247,7 @@ Describe 'Operator menu display and routing' {
         $lines = @((Get-CapturedConsoleLines -Output $captured) | ForEach-Object { $_.Trim() })
         $menuPositions = @(
             for ($index = 0; $index -lt $lines.Count; $index++) {
-                if ($lines[$index] -eq '[1] Invoke-GovernanceTenantOnboarding') {
+                if ($lines[$index] -eq '[1] Member onboarden') {
                     $index
                 }
             }
@@ -1922,7 +2416,7 @@ Describe 'Operator menu display and routing' {
         Should -Invoke Write-GovernanceToolkitHeader -Times 1 -Exactly
         Should -Invoke Stop-GovernanceToolkitContext -Times 1 -Exactly
         Should -Invoke Show-GovernanceOperationCompletion -Times 0 -Exactly
-        @($consoleLines | Where-Object { $_ -like '*Auswahl eingeben (1-7 oder Q):*' }).Count | Should -Be 1
+        @($consoleLines | Where-Object { $_ -like '*Auswahl:*' }).Count | Should -Be 1
         ($consoleLines -join "`n") | Should -Not -Match 'Auswahl eingeben \(1-11 oder Q\)'
     }
 
@@ -1949,7 +2443,7 @@ Describe 'Operator menu display and routing' {
         $captured = @(Start-GovernanceToolkitSession @parameters *>&1)
         $lines = @(Get-CapturedConsoleLines -Output $captured)
 
-        @($lines | Where-Object { $_ -like '*Auswahl eingeben (1-7 oder Q):*' }).Count | Should -Be 2
+        @($lines | Where-Object { $_ -like '*Auswahl:*' }).Count | Should -Be 2
         @($lines | Where-Object { $_ -like '*Bitte eine gültige Menüoption eingeben.*' }).Count | Should -Be 1
         $ui.ReadCount | Should -Be 2
         Should -Invoke Initialize-GovernanceToolkitContext -Times 1 -Exactly
@@ -1976,7 +2470,7 @@ Describe 'Operator menu display and routing' {
         $lines = @(Get-CapturedConsoleLines -Output $captured)
 
         @($lines | Where-Object { $_ -like '*Bitte eine gültige Menüoption eingeben.*' }).Count | Should -Be 1
-        @($lines | Where-Object { $_ -like '*Auswahl eingeben (1-7 oder Q):*' }).Count | Should -Be 2
+        @($lines | Where-Object { $_ -like '*Auswahl:*' }).Count | Should -Be 2
         Should -Invoke Invoke-GovernanceToolkitScript -Times 0 -Exactly
         $ui.ReadCount | Should -Be 2
     }
@@ -2030,6 +2524,10 @@ Describe 'Operator menu display and routing' {
         $script:CapturedCall.Parameters['RoleActivationDurationMinutes'] | Should -Be 90
         $script:CapturedCall.Parameters['RenewExpiringRole'] | Should -BeTrue
         $script:CapturedCall.Parameters['RoleActivationTicketNumber'] | Should -BeExactly 'INC-42'
+
+        if ($Choice -eq '2') {
+            $script:CapturedCall.Parameters.ContainsKey('TemplateScope') | Should -BeFalse
+        }
 
         if ($Choice -eq '3') {
             $script:CapturedCall.Parameters.ContainsKey('GovernedTenantFqdn') | Should -BeFalse
@@ -2128,6 +2626,40 @@ Describe 'Operator menu display and routing' {
         $ui.ReadCount | Should -Be 0
     }
 
+    It 'requests the complete template inventory only for the visible interactive option 2' {
+        Mock Invoke-GovernanceToolkitSelection {
+            [pscustomobject]@{ Quit = $false; Handled = $true; Completed = $true; Output = @() }
+        }
+
+        $selectionParameters = @{
+            Selection     = '2'
+            MasterFqdn    = 'master.example.com'
+            CommonOptions = $script:CommonOpts
+            HostUi        = (New-FakeHostUi)
+        }
+        $null = Invoke-GovernanceInteractiveMenuSelection @selectionParameters
+
+        Should -Invoke Invoke-GovernanceToolkitSelection -Times 1 -Exactly -ParameterFilter {
+            $Selection -eq '2' -and $TemplateScope -eq 'All'
+        }
+    }
+
+    It 'forwards -TemplateScope All to the template script only when requested and keeps -Action 2 managed-only' {
+        $script:TemplateCalls = [System.Collections.Generic.List[object]]::new()
+        Mock Invoke-GovernanceToolkitScript {
+            $script:TemplateCalls.Add($Parameters)
+            @()
+        }
+        $common = $script:CommonOpts.Clone()
+
+        $null = Invoke-GovernanceToolkitSelection -Selection '2' -MasterFqdn 'master.example.com' -CommonOptions $common
+        $null = Invoke-GovernanceToolkitSelection -Selection '2' -MasterFqdn 'master.example.com' -TemplateScope 'All' -CommonOptions $common
+
+        $script:TemplateCalls.Count | Should -Be 2
+        $script:TemplateCalls[0].ContainsKey('TemplateScope') | Should -BeFalse
+        $script:TemplateCalls[1]['TemplateScope'] | Should -BeExactly 'All'
+    }
+
     It 'routes visible active option 3 through the dedicated inventory handler and never the legacy dispatcher' {
         Mock Invoke-GovernanceRelationshipInventoryMenuOperation {
             [pscustomobject]@{
@@ -2152,7 +2684,7 @@ Describe 'Operator menu display and routing' {
         Should -Invoke Invoke-GovernanceToolkitSelection -Times 0 -Exactly
     }
 
-    It 'maps visible option 3 all-scope to configured-only normalized inventory without Member authentication' {
+    It 'maps visible option 3 default scope to all Master relationships without Member authentication' {
         $global:GovernanceToolkitSessionContext = $script:FakeStartupContext
         $members = @(
             [pscustomobject]@{ Order = 1; MemberName = 'Member 1'; MemberTenantFqdn = 'member1.example.com'; TenantPrimaryDomain = 'member1.example.com'; TenantId = 'id-1'; Group = 'tenantGroupBank'; Prefix = 'Bnk' }
@@ -2178,13 +2710,13 @@ Describe 'Operator menu display and routing' {
             -HostUi $ui
 
         $outcome.Completed | Should -BeTrue
-        $outcome.CompletionScope | Should -BeExactly 'Alle konfigurierten Member'
+                $outcome.CompletionScope | Should -BeExactly 'Alle Beziehungen im Master'
         $outcome.CompletionStatus | Should -BeExactly 'Aktiv'
         $outcome.ConfiguredMemberCount | Should -Be 3
         $outcome.MembersWithRelationships | Should -Be 1
         $script:RelationshipCall.ContainsKey('GovernedTenantFqdn') | Should -BeFalse
         $script:RelationshipCall.ContainsKey('PromptForMember') | Should -BeFalse
-        $script:RelationshipCall['ConfiguredMembersOnly'] | Should -BeTrue
+                $script:RelationshipCall['RelationshipScope'] | Should -BeExactly 'AllInMaster'
         $script:RelationshipCall['InventoryContract'] | Should -BeTrue
         $script:RelationshipCall['RelationshipStatus'] | Should -BeExactly 'Active'
         $script:RelationshipCall['ConfigurationPath'] | Should -BeExactly $script:FakeStartupContext.ConfigurationPath
@@ -2211,7 +2743,7 @@ Describe 'Operator menu display and routing' {
         }
         Mock Connect-GovernanceTenant {}
         Mock Invoke-Graph {}
-        $ui = New-FakeHostUi -Answers @('2', '2', '3')
+        $ui = New-FakeHostUi -Answers @('3', '2', '3')
 
         $outcome = Invoke-GovernanceRelationshipInventoryMenuOperation `
             -Selection '3' `
@@ -2225,7 +2757,7 @@ Describe 'Operator menu display and routing' {
         $outcome.CompletionStatus | Should -BeExactly 'Alle'
         $script:RelationshipCall['GovernedTenantFqdn'] | Should -BeExactly 'member2.example.com'
         $script:RelationshipCall['GovernedTenantFqdn'] | Should -BeOfType [string]
-        $script:RelationshipCall.ContainsKey('ConfiguredMembersOnly') | Should -BeFalse
+        $script:RelationshipCall['RelationshipScope'] | Should -BeExactly 'OneMember'
         $script:RelationshipCall['InventoryContract'] | Should -BeTrue
         $script:RelationshipCall['RelationshipStatus'] | Should -BeExactly 'All'
         $ui.ReadCount | Should -Be 3
@@ -2235,7 +2767,7 @@ Describe 'Operator menu display and routing' {
 
     It 'returns from visible option 3 before invoking the relationship script on H' -ForEach @(
         @{ Answers = @('H'); Label = 'scope' }
-        @{ Answers = @('2', 'H', 'H'); Label = 'Member back to scope and scope exit' }
+        @{ Answers = @('3', 'H', 'H'); Label = 'Member back to scope and scope exit' }
         @{ Answers = @('1', 'H'); Label = 'filter' }
     ) {
         $global:GovernanceToolkitSessionContext = $script:FakeStartupContext
@@ -2358,8 +2890,8 @@ Describe 'Operator menu display and routing' {
 
         if ($choice -eq '1') {
             Should -Invoke Show-GovernanceOperationCompletion -Times 1 -Exactly -ParameterFilter {
-                @($Summary | Where-Object { $_.Label -eq 'Ausgewählte Member' }).Count -eq 1 -and
-                @($Summary | Where-Object { $_.Label -eq 'Neu onboardet' }).Count -eq 1 -and
+                @($Summary | Where-Object { $_.Label -eq 'Member geprüft' }).Count -eq 1 -and
+                @($Summary | Where-Object { $_.Label -eq 'Member onboardet' }).Count -eq 1 -and
                 @($Summary | Where-Object { $_.Label -eq 'Fehlgeschlagen' }).Count -eq 1
             }
         }
@@ -2398,10 +2930,11 @@ Describe 'Operator menu display and routing' {
         $joined = $lines -join [Environment]::NewLine
 
         $joined | Should -Match 'Vorgang:.*Governance-Beziehungen anzeigen'
-        $joined | Should -Match 'Member-Umfang:.*Alle konfigurierten Member'
-        $joined | Should -Match 'Statusfilter:.*Aktiv'
-        $joined | Should -Match 'Angezeigte Beziehungen:.*2'
-        $joined | Should -Match 'Member mit Beziehungen:.*2'
+        $joined | Should -Match 'Ergebnis:.*Erfolgreich'
+        $joined | Should -Match 'Beziehungen gefunden: 2'
+        $joined | Should -Match 'Konfigurierte Tenants: 2'
+        $joined | Should -Not -Match 'Member-Umfang:'
+        $joined | Should -Not -Match 'Statusfilter:'
         $joined | Should -Not -Match 'Angezeigte Ergebnisse:'
         $lines | Should -Contain 'HAUPTMENÜ'
         @($captured | Where-Object { $null -ne $_.PSObject.Properties['RelationshipId'] }).Count |
@@ -2448,12 +2981,12 @@ Describe 'Operator menu display and routing' {
         $joined = $lines -join [Environment]::NewLine
 
         $joined | Should -Match 'Vorgang:.*Governance-Beziehungen vergleichen'
-        $joined | Should -Match 'Member-Umfang:.*Alle konfigurierten Member'
-        $joined | Should -Match 'Verarbeitete Member:.*2'
-        $joined | Should -Match 'Member mit Handlungsbedarf:.*1'
-        $joined | Should -Match 'Onboarding erforderlich:.*0'
-        $joined | Should -Match 'Onboarding ausstehend:.*1'
-        $joined | Should -Match 'Fehlgeschlagene Member:.*0'
+        $joined | Should -Match 'Ergebnis:.*Genehmigung ausstehend'
+        $joined | Should -Match 'Member geprüft:.*2'
+        $joined | Should -Not -Match 'Member mit Handlungsbedarf:'
+        $joined | Should -Not -Match 'Onboarding ausstehend:'
+        $joined | Should -Not -Match 'Onboarding erforderlich:'
+        $joined | Should -Not -Match 'Fehlgeschlagene Member:'
         $lines | Should -Contain 'HAUPTMENÜ'
         @($captured | Where-Object { $null -ne $_.PSObject.Properties['Marker'] }).Count |
             Should -Be 0
@@ -2505,16 +3038,16 @@ Describe 'Operator menu display and routing' {
         $joined = $lines -join [Environment]::NewLine
 
         $joined | Should -Match 'Vorgang:.*Governance-Beziehungen aktualisieren'
-        $joined | Should -Match 'Member-Umfang:.*Alle betroffenen Member'
-        $joined | Should -Match 'Verarbeitete Member:.*5'
-        $joined | Should -Match 'Aktualisierte Member:.*1'
-        $joined | Should -Match 'Bereits aktuelle Member:.*1'
-        $joined | Should -Match 'Genehmigung ausstehend:.*1'
-        $joined | Should -Match 'Übersprungene Member:.*1'
-        $joined | Should -Match 'Blockierte Member:\s+0'
-        $joined | Should -Match 'Blockierte Elemente:\s+1'
-        $joined | Should -Match 'Ausgeschlossene Elemente:\s+1'
-        $joined | Should -Match 'Weiterhin ausstehend:.*1'
+        $joined | Should -Match 'Ergebnis:.*Teilweise erfolgreich'
+        $joined | Should -Match 'Member geprüft:.*5'
+        $joined | Should -Match 'Member aktualisiert:.*1'
+        $joined | Should -Match 'Bereits aktuell:.*1'
+        $joined | Should -Match 'Offene Requests:.*1'
+        $joined | Should -Match 'Blockierte Elemente:.*1'
+        $joined | Should -Match 'Ausgeschlossene Elemente:.*1'
+        $joined | Should -Not -Match 'Member-Umfang:'
+        $joined | Should -Not -Match 'Blockierte Member:'
+        $joined | Should -Not -Match 'Weiterhin ausstehend:'
         @($lines | Where-Object { $_ -match '^Blockiert:' }).Count | Should -Be 0
         $lines | Should -Contain 'HAUPTMENÜ'
         @($captured | Where-Object { $null -ne $_.PSObject.Properties['Marker'] }).Count |
@@ -2562,17 +3095,18 @@ Describe 'Operator menu display and routing' {
         $joined = $lines -join [Environment]::NewLine
 
         $joined | Should -Match 'Vorgang:.*Bereinigungskandidaten beenden'
-        $joined | Should -Match 'Member-Umfang:.*Member001'
-        $joined | Should -Match 'Verarbeitete Member:\s+1'
-        $joined | Should -Match 'Bereinigte Member:\s+1'
-        $joined | Should -Match 'Teilweise bereinigt:\s+0'
-        $joined | Should -Match 'Beendete Beziehungen:\s+1'
-        $joined | Should -Match 'Abgelehnte Kandidaten:\s+0'
+        $joined | Should -Match 'Ergebnis:.*Teilweise erfolgreich'
+        $joined | Should -Match 'Member geprüft:\s+1'
+        $joined | Should -Match 'Member bereinigt:\s+1'
+        $joined | Should -Match 'Beziehungen beendet:\s+1'
         $joined | Should -Match 'Blockierte Elemente:\s+2'
-        $joined | Should -Match 'Status geändert:\s+0'
-        $joined | Should -Match 'Unverifizierte Beendigungen:\s+0'
-        $joined | Should -Match 'Fehlgeschlagene Kandidaten:\s+0'
-        $joined | Should -Match 'Nicht versucht:\s+0'
+        $joined | Should -Not -Match 'Member-Umfang:'
+        $joined | Should -Not -Match 'Teilweise bereinigt:'
+        $joined | Should -Not -Match 'Abgelehnte Kandidaten:'
+        $joined | Should -Not -Match 'Status geändert:'
+        $joined | Should -Not -Match 'Unverifizierte Beendigungen:'
+        $joined | Should -Not -Match 'Fehlgeschlagene Kandidaten:'
+        $joined | Should -Not -Match 'Nicht versucht:'
         $joined | Should -Not -Match 'Governance-Requests anlegen'
         $joined | Should -Not -Match 'Requests erstellt'
         $lines | Should -Contain 'HAUPTMENÜ'
@@ -3020,16 +3554,13 @@ Describe 'Operator menu display and routing' {
 
         $lines | Should -Contain 'NEU ONBOARDETE MEMBER'
         $lines | Should -Contain '[1] Onboarded | onboarded.example.com'
-        $lines | Should -Contain 'Erwartete Beziehungen:     2'
-        $lines | Should -Contain 'Verifizierte Beziehungen: 2'
-        $lines | Should -Contain 'Requests gefunden:         0'
-        $lines | Should -Contain 'Requests erstellt:         2'
-        $lines | Should -Contain 'Requests angenommen:       2'
+        $lines | Should -Contain 'Erwartete Beziehungen: 2 | Verifizierte Beziehungen: 2'
+        $lines | Should -Contain 'Requests gefunden: 0 | Requests erstellt: 2 | Requests angenommen: 2'
 
         $lines | Should -Contain 'AUSSTEHENDE ONBOARDINGS'
         $lines | Should -Contain '[1] Pending | pending.example.com'
-        $lines | Should -Contain 'Weiterhin ausstehend:      1'
-        $lines | Should -Contain 'Grund:                     Nicht angegeben'
+        $lines | Should -Contain 'Erwartete Beziehungen: 2 | Verifizierte Beziehungen: 1 | Weiterhin ausstehend: 1'
+        $lines | Should -Contain 'Grund: Nicht angegeben'
 
         $lines | Should -Contain 'ÜBERSPRUNGENE MEMBER'
         $lines | Should -Contain '[1] Skipped | skipped.example.com'
@@ -3775,11 +4306,9 @@ Describe 'Operator menu display and routing' {
         $joined = (Get-CapturedConsoleLines -Output $captured) -join "`n"
 
         $joined | Should -Match 'BEZIEHUNGSPFLEGE'
-        $joined | Should -Match '\[1\] Member 1 \| member1\.example\.com'
+        $joined | Should -Match 'Member 1 \| member1\.example\.com'
         $joined | Should -Match 'Bnk-Tier0-01'
-        $joined | Should -Match 'Beziehungszustand: Missing'
-        $joined | Should -Match 'Requestzustand: Pending'
-        $joined | Should -Match 'Member 1 \| member1\.example\.com \| Bnk-Tier0-01'
+        $joined | Should -Match 'Optional bereitstellen:'
         $joined | Should -Match 'Daten nicht verfügbar'
         $joined | Should -Not -Match 'member1\.example\.com \| member1\.example\.com'
         $joined | Should -Not -Match 'must-not-render'
@@ -3814,7 +4343,7 @@ Describe 'Operator menu display and routing' {
         $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result @($result) *>&1)
         $lines = @((Get-CapturedConsoleLines -Output $captured) | ForEach-Object { $_.Trim() })
 
-        $lines | Should -Contain '[1] m365x61557987.onmicrosoft.com'
+        $lines | Should -Contain 'm365x61557987.onmicrosoft.com'
         @($lines | Where-Object {
                 $_ -match 'm365x61557987\.onmicrosoft\.com \| m365x61557987\.onmicrosoft\.com'
             }).Count | Should -Be 0
@@ -3897,7 +4426,7 @@ Describe 'Operator menu display and routing' {
         $joined | Should -Not -Match 'initial\.example\.com \| initial\.example\.com'
         $joined | Should -Not -Match 'pending\.example\.com \| pending\.example\.com'
         $joined | Should -Not -Match 'failed\.example\.com \| failed\.example\.com'
-        $joined | Should -Not -Match 'Option \[5\] Update-GovernanceRelationship'
+        $joined | Should -Not -Match 'Keine Abweichungen festgestellt\.'
     }
 }
 
@@ -4465,7 +4994,7 @@ client_secret="plaintext-secret"
         Should -Invoke Show-GovernanceToolkitMenu -Times 2 -Exactly
         Should -Invoke Show-GovernanceOperationCompletion -Times 0 -Exactly
         $capturedLines = @(Get-CapturedConsoleLines -Output $capturedOutput)
-        $capturedLines | Should -Contain ' HAUPTMENÜ'
+        $capturedLines | Should -Contain 'HAUPTMENÜ'
     }
 
     It 'renders role name and activation period as separate fields and renders permanent assignments distinctly' {
@@ -4483,13 +5012,16 @@ client_secret="plaintext-secret"
         $lines = @(Get-CapturedConsoleLines -Output $captured)
         $joined = $lines -join [Environment]::NewLine
 
-        $joined | Should -Match 'PowerShell 7\.6\.10 .* Verbunden: admin@master\.example\.com'
-        $lines | Should -Contain 'Master-Tenant: master.example.com'
-        $lines | Should -Contain 'Aktive Rolle: Tenant Governance Administrator'
-        $lines | Should -Contain 'Aktive Rolle: Global Administrator'
-        $lines | Should -Contain 'Zuweisung: Dauerhaft aktiv'
-        @($lines | Where-Object { $_ -like 'Aktivierungszeit: *–* Uhr' }).Count | Should -Be 1
+        $lines | Should -Contain 'TOOLKIT FÜR GOVERNANCE-BEZIEHUNGEN'
+        @($lines | Where-Object { $_ -match '^Master: master\.example\.com \| Member: \d+$' }).Count | Should -Be 1
+        $joined | Should -Match 'Konto: admin@master\.example\.com \| Rolle: '
+        $joined | Should -Match 'Tenant Governance Administrator \(aktiviert \d{2}:\d{2}–\d{2}:\d{2} Uhr\)'
+        $joined | Should -Match 'Global Administrator \(dauerhaft aktiv\)'
+        @($lines | Where-Object { $_ -like '*aktiviert *–* Uhr*' }).Count | Should -Be 1
+        # Die PowerShell-Version erscheint nur mit -Diagnostic.
+        $joined | Should -Not -Match 'PowerShell 7\.6\.10'
         $joined | Should -Not -Match '(?i)PIM-Rolle:\s*\d{2}:\d{2}'
+        $lines.Count | Should -BeLessOrEqual 6
     }
 
     It 'renders PIM activation and the shorter access-token lifetime as separate role status lines' {
@@ -5330,7 +5862,7 @@ Describe 'Authentication dispatch and read-only vs state-changing operator scrip
         @($output | Where-Object { $null -ne $_.PSObject.Properties['OriginalObject'] }).Count | Should -Be 0
     }
 
-    It 'returns normalized configured-only inventory and preserves OriginalObject and future status data' {
+    It 'returns the normalized inventory of configured and unconfigured tenants by default and preserves OriginalObject and future status data' {
         $unconfiguredId = '00000000-0000-0000-0000-0000000000f4'
         $configuredRelationship = [pscustomobject]@{
             id                 = 'rel-configured'
@@ -5352,43 +5884,48 @@ Describe 'Authentication dispatch and read-only vs state-changing operator scrip
                 )
             }
         }
-        $global:ToolkitTest.CustomRelationships = @(
-            $configuredRelationship
-            [pscustomobject]@{
-                id                 = 'rel-unconfigured'
-                governingTenantId  = $global:ToolkitTest.MasterId
-                governedTenantId   = $unconfiguredId
-                governedTenantName = 'Other Tenant'
-                status             = 'active'
-                policySnapshot     = [pscustomobject]@{ policyId = 'tpl-other'; version = '1' }
-            }
-        )
+        $unconfiguredRelationship = [pscustomobject]@{
+            id                 = 'rel-unconfigured'
+            governingTenantId  = $global:ToolkitTest.MasterId
+            governedTenantId   = $unconfiguredId
+            governedTenantName = 'Other Tenant'
+            status             = 'active'
+            policySnapshot     = [pscustomobject]@{ policyId = 'tpl-other'; version = '1' }
+        }
+        $global:ToolkitTest.CustomRelationships = @($unconfiguredRelationship, $configuredRelationship)
         $scriptPath = Join-Path -Path $script:RelationshipsRoot -ChildPath 'Get-GovernanceRelationship.ps1'
+        $parameters = @{
+            GoverningTenantFqdn = 'master.example.com'
+            ConfigurationPath   = $global:ToolkitTest.ConfigFile
+            InventoryContract   = $true
+            RelationshipStatus  = 'All'
+            EngineModulePath    = $global:ToolkitTest.EngineFolder
+        }
 
-        $output = @(
-            & $scriptPath `
-                -GoverningTenantFqdn 'master.example.com' `
-                -ConfigurationPath $global:ToolkitTest.ConfigFile `
-                -ConfiguredMembersOnly `
-                -InventoryContract `
-                -RelationshipStatus 'All' `
-                -EngineModulePath $global:ToolkitTest.EngineFolder 6>$null
-        )
+        $output = @(& $scriptPath @parameters 6>$null)
 
-        $output.Count | Should -Be 1
+        $output.Count | Should -Be 2
         $output[0].RelationshipId | Should -BeExactly 'rel-configured'
         $output[0].Status | Should -BeExactly 'futureStatus'
         $output[0].GovernedTenantId | Should -BeExactly $global:ToolkitTest.MemberId
         $output[0].MemberName | Should -BeExactly 'Member002'
         $output[0].MemberTenantFqdn | Should -BeExactly 'member.example.com'
+        $output[0].MemberConfigurationState | Should -BeExactly 'Konfiguriert'
         $output[0].PolicyTemplateId | Should -BeExactly 'tpl-bnk-01'
         $output[0].PolicyTemplateDisplayName | Should -BeExactly 'Bnk-Tier1-01'
         $output[0].PolicyTemplateVersion | Should -Be 2
         $output[0].RelationshipType | Should -BeExactly 'approvedByAdmin'
+        $output[0].TemplateManagementState | Should -BeExactly 'ManagedTemplate'
+        $output[0].TemplateExists | Should -BeTrue
+        $output[0].IsSystemRelationship | Should -BeFalse
         @($output[0].DelegatedRoleSnapshot).Count | Should -Be 1
         @($output[0].ApplicationSnapshot).Count | Should -Be 1
         [object]::ReferenceEquals($output[0].OriginalObject, $configuredRelationship) | Should -BeTrue
         $output[0].OriginalObject.futureGraphField | Should -BeExactly 'preserved'
+        $output[1].RelationshipId | Should -BeExactly 'rel-unconfigured'
+        $output[1].MemberConfigurationState | Should -BeExactly 'Nicht konfiguriert'
+        $output[1].GovernedTenantName | Should -BeExactly 'Other Tenant'
+        [object]::ReferenceEquals($output[1].OriginalObject, $unconfiguredRelationship) | Should -BeTrue
         @($global:ToolkitTest.ConnectedTenants) | Should -Be @($global:ToolkitTest.MasterId)
         @($global:ToolkitTest.GraphCalls | Where-Object { $_.Method -ne 'GET' }) | Should -BeNullOrEmpty
         @($global:ToolkitTest.GraphCalls | Where-Object { $_.Url -like '*/governanceRequests*' }) |
@@ -5401,7 +5938,47 @@ Describe 'Authentication dispatch and read-only vs state-changing operator scrip
             Should -Be 1
     }
 
-    It 'returns a successful empty normalized inventory when configured Members have no matching relationship' {
+    It 'keeps <Switch> as the configured-only view of the inventory' -ForEach @(
+        @{ Switch = '-ConfiguredMembersOnly'; Extra = @{ ConfiguredMembersOnly = $true } }
+        @{ Switch = '-RelationshipScope ConfiguredMembers'; Extra = @{ RelationshipScope = 'ConfiguredMembers' } }
+    ) {
+        $global:ToolkitTest.CustomRelationships = @(
+            [pscustomobject]@{
+                id                 = 'rel-configured'
+                governingTenantId  = $global:ToolkitTest.MasterId
+                governedTenantId   = $global:ToolkitTest.MemberId
+                governedTenantName = 'Member002'
+                status             = 'active'
+                policySnapshot     = [pscustomobject]@{ policyId = 'tpl-bnk-01'; version = '2' }
+            }
+            [pscustomobject]@{
+                id                 = 'rel-unconfigured'
+                governingTenantId  = $global:ToolkitTest.MasterId
+                governedTenantId   = '00000000-0000-0000-0000-0000000000f4'
+                governedTenantName = 'Other Tenant'
+                status             = 'active'
+                policySnapshot     = [pscustomobject]@{ policyId = 'tpl-other'; version = '1' }
+            }
+        )
+        $scriptPath = Join-Path -Path $script:RelationshipsRoot -ChildPath 'Get-GovernanceRelationship.ps1'
+        $parameters = @{
+            GoverningTenantFqdn = 'master.example.com'
+            ConfigurationPath   = $global:ToolkitTest.ConfigFile
+            InventoryContract   = $true
+            RelationshipStatus  = 'Active'
+            EngineModulePath    = $global:ToolkitTest.EngineFolder
+        }
+
+        foreach ($key in $Extra.Keys) {
+            $parameters[$key] = $Extra[$key]
+        }
+
+        $output = @(& $scriptPath @parameters 6>$null)
+
+        $output.RelationshipId | Should -Be @('rel-configured')
+    }
+
+    It 'returns a successful empty inventory in the configured-only scope when only unconfigured tenants have relationships' {
         $global:ToolkitTest.CustomRelationships = @(
             [pscustomobject]@{
                 id                 = 'rel-unconfigured'
@@ -5413,20 +5990,49 @@ Describe 'Authentication dispatch and read-only vs state-changing operator scrip
             }
         )
         $scriptPath = Join-Path -Path $script:RelationshipsRoot -ChildPath 'Get-GovernanceRelationship.ps1'
+        $parameters = @{
+            GoverningTenantFqdn = 'master.example.com'
+            ConfigurationPath   = $global:ToolkitTest.ConfigFile
+            ConfiguredMembersOnly = $true
+            InventoryContract   = $true
+            RelationshipStatus  = 'Active'
+            EngineModulePath    = $global:ToolkitTest.EngineFolder
+        }
 
-        $output = @(
-            & $scriptPath `
-                -GoverningTenantFqdn 'master.example.com' `
-                -ConfigurationPath $global:ToolkitTest.ConfigFile `
-                -ConfiguredMembersOnly `
-                -InventoryContract `
-                -RelationshipStatus 'Active' `
-                -EngineModulePath $global:ToolkitTest.EngineFolder 6>$null
-        )
+        $output = @(& $scriptPath @parameters 6>$null)
 
         $output.Count | Should -Be 0
     }
 
+    It 'returns an unconfigured tenant in the default Master scope with a configuration state' {
+        $global:ToolkitTest.CustomRelationships = @(
+            [pscustomobject]@{
+                id                 = 'rel-unconfigured'
+                governingTenantId  = $global:ToolkitTest.MasterId
+                governedTenantId   = '00000000-0000-0000-0000-0000000000f4'
+                governedTenantName = 'Other Tenant'
+                status             = 'active'
+                policySnapshot     = [pscustomobject]@{ policyId = 'tpl-other'; version = '1' }
+            }
+        )
+        $scriptPath = Join-Path -Path $script:RelationshipsRoot -ChildPath 'Get-GovernanceRelationship.ps1'
+        $parameters = @{
+            GoverningTenantFqdn = 'master.example.com'
+            ConfigurationPath   = $global:ToolkitTest.ConfigFile
+            InventoryContract   = $true
+            RelationshipStatus  = 'Active'
+            EngineModulePath    = $global:ToolkitTest.EngineFolder
+        }
+
+        $output = @(& $scriptPath @parameters 6>$null)
+
+        $output.Count | Should -Be 1
+        $output[0].RelationshipId | Should -BeExactly 'rel-unconfigured'
+        $output[0].MemberConfigurationState | Should -BeExactly 'Nicht konfiguriert'
+        $output[0].GovernedTenantId | Should -BeExactly '00000000-0000-0000-0000-0000000000f4'
+        $output[0].GovernedTenantName | Should -BeExactly 'Other Tenant'
+        $output[0].TemplateExists | Should -BeFalse
+    }
     It 'filters direct relationship output by <Filter> and preserves the Graph objects' -ForEach @(
         @{ Filter = 'Active'; Expected = @('active') }
         @{ Filter = 'Terminated'; Expected = @('terminated') }
@@ -6175,8 +6781,11 @@ Describe 'Authentication dispatch and read-only vs state-changing operator scrip
             $candidates[0].ConfirmationDecision | Should -BeExactly 'NotRequested'
             $otherGroup = @($results[0].Items | Where-Object { $_.RelationshipId -eq $script:LiveOtherGroupId })
             $otherGroup.Count | Should -Be 1
-            $otherGroup[0].Category | Should -BeExactly 'Excluded'
-            $otherGroup[0].ExcludeReasonCode | Should -BeExactly 'OtherGroup'
+            # Das handgefertigte Template 'App-Tier1-Demo-AppTemplate-01' ist nicht nachverfolgt. Die Beziehung ist
+            # aktuell und deshalb kein Bereinigungskandidat; sie wird nie beendet.
+            $otherGroup[0].Category | Should -BeExactly 'NotApplicable'
+            $otherGroup[0].EligibilityReason | Should -Match 'aktuelle Template-Version'
+            $otherGroup[0].CandidateType | Should -BeExactly ''
             @($global:ToolkitTest.ConnectedTenants) | Should -Be @($global:ToolkitTest.MasterId)
             @($global:ToolkitTest.GraphCalls | Where-Object { $_.Method -ne 'GET' }).Count | Should -Be 0
             @($global:ToolkitTest.GraphCalls | Where-Object { $_.Url -match '/governance(Relationships|PolicyTemplates)/[^/?]+$' }).Count |
@@ -6223,8 +6832,8 @@ Describe 'Authentication dispatch and read-only vs state-changing operator scrip
             $candidate.FinalRelationshipStatus | Should -BeExactly 'terminated'
             $candidate.PatchStatusCode | Should -Be 204
             $candidate.PatchRequestId | Should -BeExactly 'toolkit-patch-request-01'
-            @($member.Items | Where-Object { $_.RelationshipId -eq $script:LiveOtherGroupId })[0].ExcludeReasonCode |
-                Should -BeExactly 'OtherGroup'
+            @($member.Items | Where-Object { $_.RelationshipId -eq $script:LiveOtherGroupId })[0].EligibilityReason |
+                Should -Match 'aktuelle Template-Version'
 
             $patches = @($global:ToolkitTest.GraphCalls | Where-Object { $_.Method -eq 'PATCH' })
             $patches.Count | Should -Be 1
@@ -6944,5 +7553,6714 @@ Describe 'Fixed Atruvia PIM activation duration' {
         $context.RoleActivationDurationHours | Should -Be 2
         $context.RoleActivationDurationMinutes | Should -Be 120
         $context.PSObject.Properties.Name | Should -Not -Contain 'RoleActivationDurationProvider'
+    }
+}
+
+Describe 'Shared live inventory and read-only visibility (task 1)' {
+    BeforeAll {
+        # Fachskript [3] ausführen und Ausgabeobjekte von Konsolenzeilen trennen.
+        $script:InvokeRelationshipScript = {
+            param([hashtable] $Parameter)
+
+            $scriptPath = Join-Path -Path $script:RelationshipsRoot -ChildPath 'Get-GovernanceRelationship.ps1'
+            $captured = @(& $scriptPath @Parameter *>&1)
+
+            [pscustomobject]@{
+                Output = @($captured | Where-Object { $null -ne $_ -and $null -ne $_.PSObject.Properties['RelationshipId'] })
+                Lines  = @((Get-CapturedConsoleLines -Output $captured) | ForEach-Object { $_.Trim() })
+            }
+        }
+
+        # Fachskript [2] ausführen und Ausgabeobjekte von Konsolenzeilen trennen.
+        $script:InvokeTemplateScript = {
+            param([hashtable] $Parameter)
+
+            $scriptPath = Join-Path -Path $script:RelationshipsRoot -ChildPath 'Get-GovernanceTemplate.ps1'
+            $captured = @(& $scriptPath @Parameter *>&1)
+
+            [pscustomobject]@{
+                Output = @($captured | Where-Object { $null -ne $_ -and $null -ne $_.PSObject.Properties['TemplateManagementState'] })
+                Lines  = @((Get-CapturedConsoleLines -Output $captured) | ForEach-Object { $_.Trim() })
+            }
+        }
+
+        # Konfigurationsdatei mit Gruppen schreiben.
+        $script:WriteGovernanceConfiguration = {
+            param([string] $Path, [hashtable] $Group)
+
+            $configuration = [ordered]@{
+                governanceTenantPrimaryDomain = 'master.example.com'
+                tenantGroupBank               = @()
+                tenantGroupInhouse            = @()
+                tenantGroupResource           = @()
+            }
+
+            foreach ($name in $Group.Keys) {
+                $configuration[$name] = @($Group[$name])
+            }
+
+            [System.IO.File]::WriteAllText($Path, ($configuration | ConvertTo-Json -Depth 10), [System.Text.UTF8Encoding]::new($false))
+        }
+    }
+
+    BeforeEach {
+        Remove-Variable -Name GovernanceToolkitSessionContext -Scope Global -ErrorAction SilentlyContinue
+        Reset-GovernanceRunState
+        $tempRoot = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ('gov-inventory-' + [guid]::NewGuid().ToString('N'))
+        $engineFolder = Join-Path -Path $tempRoot -ChildPath 'AzureApiEngine'
+        $null = New-Item -ItemType Directory -Path $engineFolder -Force
+
+        foreach ($requiredFile in $script:EngineRequiredFiles) {
+            $null = New-Item -ItemType File -Path (Join-Path -Path $engineFolder -ChildPath $requiredFile) -Force
+        }
+
+        $configFile = Join-Path -Path $tempRoot -ChildPath 'governanceRelationships.json'
+        $memberGroup = @{
+            tenantGroupBank = @(
+                @{ tenantPrimaryDomain = 'member.example.com'; tenantId = $script:MemberId; memberName = 'Member002' }
+            )
+        }
+        & $script:WriteGovernanceConfiguration -Path $configFile -Group $memberGroup
+        $nowUnix = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        $expUnix = [DateTimeOffset]::UtcNow.AddHours(1).ToUnixTimeSeconds()
+        $masterJwt = New-ToolkitTestJwt -Claims @{
+            tid  = $script:MasterId
+            upn  = 'admin@master.example.com'
+            scp  = ($script:MasterRequiredScopes -join ' ')
+            wids = @($script:TgaRoleId)
+            iat  = $nowUnix
+            exp  = $expUnix
+        }
+        $global:ToolkitTest = [pscustomobject]@{
+            TempRoot            = $tempRoot
+            EngineFolder        = $engineFolder
+            ConfigFile          = $configFile
+            MasterId            = $script:MasterId
+            MemberId            = $script:MemberId
+            TgaRoleId           = $script:TgaRoleId
+            FakeEngine          = (New-FakeEngineWithTokens -TokensByTenant @{ $script:MasterId = $masterJwt })
+            ConnectedTenants    = [System.Collections.Generic.List[string]]::new()
+            GraphCalls          = [System.Collections.Generic.List[object]]::new()
+            CustomRelationships = $null
+            ExtraTemplates      = @()
+        }
+        Mock Import-Module {}
+        Mock New-AzureApiEngine { return $global:ToolkitTest.FakeEngine }
+        Mock Start-AzureApiEngine {}
+        Mock Stop-AzureApiEngine {}
+        Mock Remove-AzureApiEngine {}
+        Mock Resolve-AzureTenantId {
+            if ($Tenant -eq 'master.example.com') { return $global:ToolkitTest.MasterId }
+            if ($Tenant -eq 'member.example.com') { return $global:ToolkitTest.MemberId }
+            return ''
+        }
+        Mock Connect-AzureApiEngine {
+            $global:ToolkitTest.ConnectedTenants.Add([string] $TenantId)
+            return [pscustomobject]@{ Connected = $true }
+        }
+        Mock Invoke-AzureApiRequest {
+            $state = $global:ToolkitTest
+            $state.GraphCalls.Add([pscustomobject]@{ TenantId = $TenantId; Method = $Method; Url = $Url; Body = $Body; Headers = $Headers })
+
+            if ($Url -like '*/me*') {
+                return @([pscustomobject]@{ Success = $true; StatusCode = 200; Body = [pscustomobject]@{ id = '00000000-0000-0000-0000-0000000000c3'; userPrincipalName = 'admin@master.example.com' } })
+            }
+
+            if ($Url -like '*roleAssignmentScheduleInstances*') {
+                $role = [pscustomobject]@{ id = $state.TgaRoleId; displayName = 'Tenant Governance Administrator' }
+                $instance = [pscustomobject]@{ id = 'inst-1'; roleDefinitionId = $state.TgaRoleId; directoryScopeId = '/'; assignmentType = 'Assigned'; roleDefinition = $role }
+                return @([pscustomobject]@{ Success = $true; StatusCode = 200; Body = [pscustomobject]@{ value = @($instance) } })
+            }
+
+            if ($Url -like '*governancePolicyTemplates*') {
+                $templates = @(
+                    [pscustomobject]@{ id = 'tpl-bnk-01'; displayName = 'Bnk-Tier1-01'; version = '2'; delegatedAdministrationRoleAssignments = @(); multiTenantApplicationsToProvision = @() }
+                    [pscustomobject]@{ id = 'default'; displayName = 'Default'; version = '1'; delegatedAdministrationRoleAssignments = @(); multiTenantApplicationsToProvision = @() }
+                ) + @($state.ExtraTemplates | Where-Object { $null -ne $_ })
+                return @([pscustomobject]@{ Success = $true; StatusCode = 200; Body = [pscustomobject]@{ value = $templates } })
+            }
+
+            if ($Method -eq 'GET' -and $Url -like '*governanceRelationships*') {
+                return @([pscustomobject]@{ Success = $true; StatusCode = 200; Body = [pscustomobject]@{ value = @($state.CustomRelationships) } })
+            }
+
+            throw "Unexpected Graph call in test: $Method $Url"
+        }
+    }
+
+    AfterEach {
+        Remove-Variable -Name GovernanceToolkitSessionContext -Scope Global -ErrorAction SilentlyContinue
+
+        if ($null -ne $global:ToolkitTest -and $global:ToolkitTest.TempRoot) {
+            Remove-Item -LiteralPath $global:ToolkitTest.TempRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    Context 'Template states and option 2' {
+        It 'classifies every template state globally and never removes untracked or faulty templates' {
+            $templates = @(
+                [pscustomobject]@{ id = 'len-1'; displayName = 'Lennart-Handmade'; version = '1' }
+                [pscustomobject]@{ id = 'tpl-rss'; displayName = 'Rss-Tier2-02'; version = '1' }
+                [pscustomobject]@{ id = 'tpl-bnk-b'; displayName = 'Bnk-Tier1-02'; version = '1' }
+                [pscustomobject]@{ id = 'tpl-bnk-a'; displayName = 'Bnk-Tier1-01'; version = '1' }
+                [pscustomobject]@{ id = 'tpl-atr'; displayName = 'Atr-Tier0-01'; version = '1' }
+                [pscustomobject]@{ id = 'default'; displayName = 'Default'; version = '1' }
+                [pscustomobject]@{ id = 'invalid/id'; displayName = 'Bnk-Tier3-01'; version = '1' }
+                [pscustomobject]@{ id = 'len-2'; displayName = 'Bnk-Legacy'; version = '1' }
+                [pscustomobject]@{ id = 'bad/id'; displayName = 'Hand made'; version = '1' }
+                [pscustomobject]@{ displayName = 'No id' }
+                $null
+                'text'
+            )
+            $inventory = Get-GovernanceTemplateInventory -Template $templates
+            $byId = @{}
+
+            foreach ($entry in $inventory.Templates) {
+                if (-not [string]::IsNullOrWhiteSpace([string] $entry.Id)) {
+                    $byId[[string] $entry.Id] = $entry
+                }
+            }
+
+            $byId['tpl-bnk-a'].TemplateManagementState | Should -BeExactly 'ManagedTemplate'
+            $byId['tpl-atr'].ManagedGroup | Should -BeExactly 'tenantGroupInhouse'
+            $byId['tpl-rss'].ManagedPrefix | Should -BeExactly 'Rss'
+            $byId['default'].TemplateManagementState | Should -BeExactly 'DefaultTemplate'
+            $byId['invalid/id'].TemplateManagementState | Should -BeExactly 'MalformedManagedTemplate'
+            $byId['len-1'].TemplateManagementState | Should -BeExactly 'UntrackedTemplate'
+            $byId['len-2'].TemplateManagementState | Should -BeExactly 'UntrackedTemplate'
+            $byId['bad/id'].TemplateManagementState | Should -BeExactly 'UnknownTemplateData'
+            $inventory.StateCounts['ManagedTemplate'] | Should -Be 4
+            $inventory.StateCounts['UntrackedTemplate'] | Should -Be 2
+            $inventory.StateCounts['DefaultTemplate'] | Should -Be 1
+            $inventory.StateCounts['MalformedManagedTemplate'] | Should -Be 1
+            $inventory.StateCounts['UnknownTemplateData'] | Should -Be 4
+            $inventory.TemplatesRead | Should -Be 12
+            @($inventory.Templates).Count | Should -Be 12
+            $inventory.InvalidTemplateCount | Should -Be 5
+            $inventory.TemplateInventoryComplete | Should -BeFalse
+            $inventory.TemplateInventoryIssue | Should -Match '5 gelesene'
+        }
+
+        It 'gives a default template precedence over a managed name and keeps Malformed above Managed' {
+            $default = Get-GovernanceTemplateManagementClassification -Template ([pscustomobject]@{ id = 'default'; displayName = 'Bnk-Tier0-01' })
+            $malformed = Get-GovernanceTemplateManagementClassification -Template ([pscustomobject]@{ id = 'bad id'; displayName = 'Bnk-Tier0-01' })
+            $managed = Get-GovernanceTemplateManagementClassification -Template ([pscustomobject]@{ id = 'tpl-1'; displayName = 'Bnk-Tier0-01' })
+            $untracked = Get-GovernanceTemplateManagementClassification -Template ([pscustomobject]@{ id = 'tpl-2'; displayName = 'Demo-Tier0-01' })
+            $unnamed = Get-GovernanceTemplateManagementClassification -Template ([pscustomobject]@{ id = 'tpl-3' })
+
+            $default.TemplateManagementState | Should -BeExactly 'DefaultTemplate'
+            $malformed.TemplateManagementState | Should -BeExactly 'MalformedManagedTemplate'
+            $managed.TemplateManagementState | Should -BeExactly 'ManagedTemplate'
+            $untracked.TemplateManagementState | Should -BeExactly 'UntrackedTemplate'
+            $unnamed.TemplateManagementState | Should -BeExactly 'UntrackedTemplate'
+        }
+
+        It 'deduplicates repeated pages before counting and orders the inventory deterministically' {
+            $templates = @(
+                [pscustomobject]@{ id = 'len-1'; displayName = 'Lennart-Handmade'; version = '1' }
+                [pscustomobject]@{ id = 'tpl-rss'; displayName = 'Rss-Tier2-02'; version = '1' }
+                [pscustomobject]@{ id = 'TPL-BNK-A'; displayName = 'Bnk-Tier1-01'; version = '1' }
+                [pscustomobject]@{ id = 'tpl-bnk-a'; displayName = 'Bnk-Tier1-01'; version = '1' }
+                [pscustomobject]@{ id = 'tpl-atr'; displayName = 'Atr-Tier0-01'; version = '1' }
+                [pscustomobject]@{ id = 'default'; displayName = 'Default'; version = '1' }
+            )
+            $first = Get-GovernanceTemplateInventory -Template $templates
+            $second = Get-GovernanceTemplateInventory -Template @($templates[5], $templates[4], $templates[3], $templates[2], $templates[1], $templates[0])
+
+            $first.TemplatesRead | Should -Be 5
+            $first.StateCounts['ManagedTemplate'] | Should -Be 3
+            @($first.Templates.DisplayName) | Should -Be @('Bnk-Tier1-01', 'Atr-Tier0-01', 'Rss-Tier2-02', 'Lennart-Handmade', 'Default')
+            @($second.Templates.DisplayName) | Should -Be @($first.Templates.DisplayName)
+            $first.TemplateById.ContainsKey('tpl-bnk-a') | Should -BeTrue
+        }
+
+        It 'counts other-group and untracked templates separately in the Get-ManagedTemplate statistic' {
+            $statistic = @{}
+            $raw = @(
+                [pscustomobject]@{ id = 'bnk-1'; displayName = 'Bnk-Tier0-01'; version = '1' }
+                [pscustomobject]@{ id = 'atr-1'; displayName = 'Atr-Tier0-01'; version = '1' }
+                [pscustomobject]@{ id = 'len-1'; displayName = 'Lennart-Handmade'; version = '1' }
+                [pscustomobject]@{ id = 'len-2'; displayName = 'Handmade Template'; version = '1' }
+                [pscustomobject]@{ id = 'default'; displayName = 'Default'; version = '1' }
+            )
+            $session = New-GovernanceSession -Kind Master -Engine ([pscustomobject]@{}) -TenantFqdn 'master.example.com' -TenantId $script:MasterId -RequiredScopes @('User.Read')
+            $found = @(Use-GovernanceSession -Session $session -ScriptBlock {
+                    Get-ManagedTemplate -Prefix 'Bnk' -Template $raw -Statistic $statistic
+                })
+
+            $found.DisplayName | Should -Be @('Bnk-Tier0-01')
+            $statistic['OtherGroup'] | Should -Be 1
+            $statistic['UntrackedTemplate'] | Should -Be 2
+            $statistic['DefaultSkipped'] | Should -Be 1
+        }
+
+        It 'names untracked templates in the template plan only when there are any' {
+            $template = @([pscustomobject]@{ DisplayName = 'Bnk-Tier0-01'; Version = 1; Tier = 0; RoleCount = 1; ApplicationCount = 0 })
+            $planParameters = @{
+                Member    = 'member.example.com'
+                Group     = 'tenantGroupBank'
+                Prefix    = 'Bnk'
+                Template  = $template
+                Statistic = @{ Managed = 1; OtherGroup = 1; UnmanagedPrefix = 0; DefaultSkipped = 1 }
+            }
+
+            # Der Template-Plan ist eine fachliche Detailansicht und erscheint unabhängig von -Diagnostic nie auf der Konsole.
+            $previousDiagnostic = $script:DiagnosticOutput
+            $script:DiagnosticOutput = $true
+
+            try {
+                $without = @((Get-CapturedConsoleLines -Output (Write-TemplatePlan @planParameters *>&1)) | ForEach-Object { $_.Trim() })
+                $planParameters.Statistic['UntrackedTemplate'] = 2
+                $with = @((Get-CapturedConsoleLines -Output (Write-TemplatePlan @planParameters *>&1)) | ForEach-Object { $_.Trim() })
+            }
+            finally {
+                $script:DiagnosticOutput = $previousDiagnostic
+            }
+
+            @($without | Where-Object { $_ -like '*nicht nachverfolgt*' }).Count | Should -Be 0
+            # Die kompakte Operatorzeile nennt die Zahl nicht nachverfolgter Templates; die fachliche Detailtabelle
+            # erscheint unabhängig von -Diagnostic nie auf der Konsole.
+            @($with | Where-Object { $_ -like '*Template-Plan member.example.com*2 nicht nachverfolgt*' }).Count | Should -Be 1
+            @($with | Where-Object { $_ -like 'Templates im Master für Präfix Bnk:*' }).Count | Should -Be 0
+            @($with | Where-Object { $_ -like '*Member*Group*Prefix*Template*Version*Tier*Assignments*Applications*' }).Count | Should -Be 0
+        }
+        It 'shows the complete inventory with sections and counters in option 2 with -TemplateScope All' {
+            $global:ToolkitTest.ExtraTemplates = @(
+                [pscustomobject]@{ id = 'atr-1'; displayName = 'Atr-Tier0-01'; version = '1'; delegatedAdministrationRoleAssignments = @(); multiTenantApplicationsToProvision = @() }
+                [pscustomobject]@{ id = 'len-1'; displayName = 'Lennart-Handmade'; version = '1'; delegatedAdministrationRoleAssignments = @(); multiTenantApplicationsToProvision = @() }
+            )
+            $parameters = @{
+                GoverningTenantFqdn = 'master.example.com'
+                TemplateScope       = 'All'
+                EngineModulePath    = $global:ToolkitTest.EngineFolder
+            }
+            $result = & $script:InvokeTemplateScript -Parameter $parameters
+
+            $result.Output.Id | Should -Be @('tpl-bnk-01', 'atr-1', 'len-1', 'default')
+            ($result.Output | Where-Object Id -eq 'len-1').TemplateManagementState | Should -BeExactly 'UntrackedTemplate'
+            ($result.Output | Where-Object Id -eq 'default').TemplateManagementState | Should -BeExactly 'DefaultTemplate'
+            $result.Lines | Should -Contain 'VERWALTET (Bnk/Atr/Rss)'
+            $result.Lines | Should -Contain 'NICHT NACHVERFOLGT'
+            $result.Lines | Should -Contain 'SYSTEM (default)'
+            (Get-CounterItem $result.Lines) | Should -Contain 'Templates: 4'
+            (Get-CounterItem $result.Lines) | Should -Contain 'Verwaltet: 2'
+            (Get-CounterItem $result.Lines) | Should -Contain 'Nicht nachverfolgt: 1'
+            (Get-CounterItem $result.Lines) | Should -Contain 'System: 1'
+            @($result.Lines | Where-Object { $_ -like 'Nicht angezeigt*' }).Count | Should -Be 0
+            @($global:ToolkitTest.GraphCalls | Where-Object { $_.Url -like '*governancePolicyTemplates*' }).Count | Should -Be 1
+        }
+
+        It 'reports how many templates a prefix filter left out in the complete inventory' {
+            $global:ToolkitTest.ExtraTemplates = @(
+                [pscustomobject]@{ id = 'atr-1'; displayName = 'Atr-Tier0-01'; version = '1'; delegatedAdministrationRoleAssignments = @(); multiTenantApplicationsToProvision = @() }
+                [pscustomobject]@{ id = 'len-1'; displayName = 'Lennart-Handmade'; version = '1'; delegatedAdministrationRoleAssignments = @(); multiTenantApplicationsToProvision = @() }
+            )
+            $parameters = @{
+                GoverningTenantFqdn = 'master.example.com'
+                Prefix              = 'Bnk'
+                TemplateScope       = 'All'
+                EngineModulePath    = $global:ToolkitTest.EngineFolder
+            }
+            $result = & $script:InvokeTemplateScript -Parameter $parameters
+
+            $result.Output.Id | Should -Be @('tpl-bnk-01', 'len-1', 'default')
+            (Get-CounterItem $result.Lines) | Should -Contain 'Verwaltet: 2'
+            @($result.Lines | Where-Object { $_ -like '*Nicht angezeigt (Filter Präfix Bnk): 1 Template(s) - 1 Verwaltet (andere Gruppen).' }).Count | Should -Be 1
+        }
+
+        It 'reports how many templates a Member filter left out and resolves the group from the configuration' {
+            $global:ToolkitTest.ExtraTemplates = @(
+                [pscustomobject]@{ id = 'atr-1'; displayName = 'Atr-Tier0-01'; version = '1'; delegatedAdministrationRoleAssignments = @(); multiTenantApplicationsToProvision = @() }
+                [pscustomobject]@{ id = 'len-1'; displayName = 'Lennart-Handmade'; version = '1'; delegatedAdministrationRoleAssignments = @(); multiTenantApplicationsToProvision = @() }
+            )
+            $parameters = @{
+                GoverningTenantFqdn = 'master.example.com'
+                ConfigurationPath   = $global:ToolkitTest.ConfigFile
+                GovernedTenantFqdn  = 'member.example.com'
+                TemplateScope       = 'All'
+                EngineModulePath    = $global:ToolkitTest.EngineFolder
+            }
+            $result = & $script:InvokeTemplateScript -Parameter $parameters
+
+            $result.Output.Id | Should -Be @('tpl-bnk-01', 'len-1', 'default')
+            @($result.Lines | Where-Object { $_ -like '*Nicht angezeigt (Filter Member member.example.com (Präfix Bnk)): 1 Template(s) - 1 Verwaltet (andere Gruppen).' }).Count | Should -Be 1
+            @($global:ToolkitTest.GraphCalls | Where-Object { $_.Url -like '*governancePolicyTemplates*' }).Count | Should -Be 1
+        }
+        It 'keeps the managed-only default and tells how many templates it did not show' {
+            $global:ToolkitTest.ExtraTemplates = @(
+                [pscustomobject]@{ id = 'atr-1'; displayName = 'Atr-Tier0-01'; version = '1'; delegatedAdministrationRoleAssignments = @(); multiTenantApplicationsToProvision = @() }
+                [pscustomobject]@{ id = 'len-1'; displayName = 'Lennart-Handmade'; version = '1'; delegatedAdministrationRoleAssignments = @(); multiTenantApplicationsToProvision = @() }
+            )
+            $parameters = @{
+                GoverningTenantFqdn = 'master.example.com'
+                EngineModulePath    = $global:ToolkitTest.EngineFolder
+            }
+            $result = & $script:InvokeTemplateScript -Parameter $parameters
+
+            $result.Output.Id | Should -Be @('tpl-bnk-01', 'atr-1')
+            $result.Lines | Should -Not -Contain 'TEMPLATE-INVENTAR'
+            @($result.Lines | Where-Object { $_ -like '*Nicht angezeigt (Umfang Managed): 2 Template(s) - 1 Nicht nachverfolgt, 1 System. Mit -TemplateScope All erscheint das vollständige Inventar.' }).Count | Should -Be 1
+        }
+    }
+
+    Context 'Option 3 relationship scope' {
+        BeforeEach {
+            $script:UnconfiguredTenantId = '00000000-0000-0000-0000-0000000000f4'
+            $script:SnapshotBnk = [pscustomobject]@{ policyId = 'tpl-bnk-01'; version = '2' }
+            $global:ToolkitTest.CustomRelationships = @(
+                [pscustomobject]@{ id = 'rel-member'; governingTenantId = $script:MasterId; governedTenantId = $script:MemberId; governedTenantName = 'Member002'; status = 'active'; createdType = 'approvedByAdmin'; policySnapshot = $script:SnapshotBnk }
+                [pscustomobject]@{ id = 'rel-bnk'; governingTenantId = $script:MasterId; governedTenantId = $script:UnconfiguredTenantId; governedTenantName = 'Member001'; status = 'active'; createdType = 'approvedByAdmin'; policySnapshot = $script:SnapshotBnk }
+                [pscustomobject]@{ id = 'rel-orphan'; governingTenantId = $script:MasterId; governedTenantId = $script:UnconfiguredTenantId; governedTenantName = 'Member001'; status = 'active'; createdType = 'approvedByAdmin'; policySnapshot = [pscustomobject]@{ policyId = 'tpl-deleted'; version = '1' } }
+            )
+            $script:RelationshipParameters = @{
+                GoverningTenantFqdn = 'master.example.com'
+                ConfigurationPath   = $global:ToolkitTest.ConfigFile
+                InventoryContract   = $true
+                RelationshipStatus  = 'Active'
+                EngineModulePath    = $global:ToolkitTest.EngineFolder
+            }
+        }
+
+        It 'shows an unconfigured tenant and its orphan in the default Master scope with matching counters' {
+            $result = & $script:InvokeRelationshipScript -Parameter $script:RelationshipParameters
+            $numberedRows = @($result.Lines | Where-Object { $_ -match '^\[\d+\.\d+\] ' })
+
+            $result.Output.RelationshipId | Should -Be @('rel-member', 'rel-bnk', 'rel-orphan')
+            @($result.Output | Where-Object MemberConfigurationState -eq 'Nicht konfiguriert').Count | Should -Be 2
+            ($result.Output | Where-Object RelationshipId -eq 'rel-bnk').MemberName | Should -BeExactly 'Member001'
+            ($result.Output | Where-Object RelationshipId -eq 'rel-bnk').MemberTenantFqdn | Should -BeNullOrEmpty
+            ($result.Output | Where-Object RelationshipId -eq 'rel-orphan').TemplateExists | Should -BeFalse
+            ($result.Output | Where-Object RelationshipId -eq 'rel-member').MemberName | Should -BeExactly 'Member002'
+            $result.Lines | Should -Contain 'NICHT KONFIGURIERTE TENANTS'
+            $result.Lines | Should -Contain "[1] Member001 | $($script:UnconfiguredTenantId)"
+            $result.Lines | Should -Contain 'Beziehungen: 3 | Konfiguriert: 1 | Nicht konfiguriert: 2'
+            @($result.Lines | Where-Object { $_ -like 'Davon:*' -or $_ -like 'Gefundene Beziehungen:*' }).Count | Should -Be 0
+            $numberedRows.Count | Should -Be 3
+            @($result.Lines | Where-Object { $_ -like '*| Nicht im Inventar' }).Count | Should -Be 1
+            @($result.Lines | Where-Object { $_ -like 'Grund: Template nicht im Master-Template-Inventar*tpl-deleted*' }).Count | Should -Be 1
+            @($result.Lines | Where-Object { $_ -like 'ID: rel-*' }).Count | Should -Be 3
+            @($result.Lines | Where-Object { $_ -like 'FQDN:*' }).Count | Should -Be 0
+            @($global:ToolkitTest.GraphCalls | Where-Object { $_.Url -like '*governanceRelationships*' }).Count | Should -Be 1
+            @($global:ToolkitTest.GraphCalls | Where-Object { $_.Url -like '*governancePolicyTemplates*' }).Count | Should -Be 1
+            @($global:ToolkitTest.GraphCalls | Where-Object { $_.Url -like '*crossTenantInformation*' }).Count | Should -Be 0
+        }
+
+        It 'limits the scope to configured Members with -RelationshipScope ConfiguredMembers without removing them from the inventory' {
+            $script:RelationshipParameters.RelationshipScope = 'ConfiguredMembers'
+            $result = & $script:InvokeRelationshipScript -Parameter $script:RelationshipParameters
+
+            $result.Output.RelationshipId | Should -Be @('rel-member')
+            $result.Lines | Should -Not -Contain 'NICHT KONFIGURIERTE TENANTS'
+            $result.Lines | Should -Contain 'Umfang: Nur Beziehungen konfigurierter Member | Filter: Aktiv'
+        }
+
+        It 'shows one configured Member without resolving any other configured FQDN' {
+            $group = @{
+                tenantGroupBank = @(
+                    @{ tenantPrimaryDomain = 'member.example.com'; tenantId = $script:MemberId; memberName = 'Member002' }
+                    @{ tenantPrimaryDomain = 'offline.example.com'; tenantId = ''; memberName = 'Offline' }
+                )
+            }
+            $configPath = Join-Path -Path $global:ToolkitTest.TempRoot -ChildPath 'one-member.json'
+            & $script:WriteGovernanceConfiguration -Path $configPath -Group $group
+            $script:RelationshipParameters.ConfigurationPath = $configPath
+            $script:RelationshipParameters.RelationshipScope = 'OneMember'
+            $script:RelationshipParameters.GovernedTenantFqdn = 'member.example.com'
+            $result = & $script:InvokeRelationshipScript -Parameter $script:RelationshipParameters
+
+            $result.Output.RelationshipId | Should -Be @('rel-member')
+            $result.Lines | Should -Contain '[1] Member002 | member.example.com'
+            $result.Lines | Should -Contain "Tenant-ID: $($script:MemberId)"
+            Should -Invoke Resolve-AzureTenantId -Times 0 -Exactly -ParameterFilter { $Tenant -eq 'offline.example.com' }
+        }
+
+        It 'does not abort on an unresolvable FQDN, keeps all data and reports it as a diagnostic' {
+            $group = @{
+                tenantGroupBank = @(
+                    @{ tenantPrimaryDomain = 'member.example.com'; tenantId = $script:MemberId; memberName = 'Member002' }
+                    @{ tenantPrimaryDomain = 'offline.example.com'; tenantId = ''; memberName = 'Offline' }
+                )
+            }
+            $configPath = Join-Path -Path $global:ToolkitTest.TempRoot -ChildPath 'unresolvable.json'
+            & $script:WriteGovernanceConfiguration -Path $configPath -Group $group
+            $script:RelationshipParameters.ConfigurationPath = $configPath
+            $result = & $script:InvokeRelationshipScript -Parameter $script:RelationshipParameters
+
+            $result.Output.Count | Should -Be 3
+            @($result.Lines | Where-Object { $_ -like '*DIAGNOSE' }).Count | Should -Be 1
+            @($result.Lines | Where-Object { $_ -like '*Nicht aufgelöster konfigurierter Member: Offline | offline.example.com*' }).Count | Should -Be 1
+            Should -Invoke Resolve-AzureTenantId -Times 1 -Exactly -ParameterFilter { $Tenant -eq 'offline.example.com' }
+        }
+
+        It 'reports an ambiguous Member as ambiguous instead of assigning it to the first group' {
+            $sharedId = '00000000-0000-0000-0000-0000000000cc'
+            $group = @{
+                tenantGroupBank    = @(@{ tenantPrimaryDomain = 'twice.example.com'; tenantId = $sharedId; memberName = 'Twice Bank' })
+                tenantGroupInhouse = @(@{ tenantPrimaryDomain = 'twice.example.com'; tenantId = $sharedId; memberName = 'Twice Inhouse' })
+            }
+            $configPath = Join-Path -Path $global:ToolkitTest.TempRoot -ChildPath 'ambiguous.json'
+            & $script:WriteGovernanceConfiguration -Path $configPath -Group $group
+            $global:ToolkitTest.CustomRelationships = @(
+                [pscustomobject]@{ id = 'rel-twice'; governingTenantId = $script:MasterId; governedTenantId = $sharedId; governedTenantName = 'Twice'; status = 'active'; policySnapshot = $script:SnapshotBnk }
+            )
+            $script:RelationshipParameters.ConfigurationPath = $configPath
+            $result = & $script:InvokeRelationshipScript -Parameter $script:RelationshipParameters
+
+            $result.Output.Count | Should -Be 1
+            $result.Output[0].MemberConfigurationState | Should -BeExactly 'Mehrdeutig'
+            $result.Output[0].MemberTenantFqdn | Should -BeExactly 'twice.example.com'
+            $result.Lines | Should -Contain 'MEHRDEUTIGE KONFIGURATION'
+            @($result.Lines | Where-Object { $_ -like '*Mehrdeutige Member-Konfiguration: twice.example.com*mehreren Tenant-Gruppen*' }).Count | Should -Be 1
+
+            $script:RelationshipParameters.RelationshipScope = 'ConfiguredMembers'
+            $scoped = & $script:InvokeRelationshipScript -Parameter $script:RelationshipParameters
+
+            $scoped.Output.Count | Should -Be 1
+        }
+
+        It 'prefers the configured MemberName over the governedTenantName from Graph' {
+            $global:ToolkitTest.CustomRelationships = @(
+                [pscustomobject]@{ id = 'rel-member'; governingTenantId = $script:MasterId; governedTenantId = $script:MemberId; governedTenantName = 'Name from Graph'; status = 'active'; policySnapshot = $script:SnapshotBnk }
+            )
+            $result = & $script:InvokeRelationshipScript -Parameter $script:RelationshipParameters
+
+            $result.Output[0].MemberName | Should -BeExactly 'Member002'
+            $result.Output[0].GovernedTenantName | Should -BeExactly 'Name from Graph'
+        }
+
+        It 'treats tenant and template IDs case-insensitively and keeps a deterministic order' {
+            $global:ToolkitTest.ExtraTemplates = @(
+                [pscustomobject]@{ id = 'TPL-UPPER-01'; displayName = 'Bnk-Tier1-02'; version = '2'; delegatedAdministrationRoleAssignments = @(); multiTenantApplicationsToProvision = @() }
+            )
+            $upperMember = $script:MemberId.ToUpperInvariant()
+            $global:ToolkitTest.CustomRelationships = @(
+                [pscustomobject]@{ id = 'rel-b'; governingTenantId = $script:MasterId.ToUpperInvariant(); governedTenantId = $upperMember; governedTenantName = 'Member002'; status = 'active'; policySnapshot = [pscustomobject]@{ policyId = 'tpl-upper-01'; version = '2' } }
+                [pscustomobject]@{ id = 'rel-a'; governingTenantId = $script:MasterId; governedTenantId = $script:MemberId; governedTenantName = 'Member002'; status = 'active'; policySnapshot = [pscustomobject]@{ policyId = 'tpl-upper-01'; version = '2' } }
+            )
+            $first = & $script:InvokeRelationshipScript -Parameter $script:RelationshipParameters
+            $second = & $script:InvokeRelationshipScript -Parameter $script:RelationshipParameters
+
+            $first.Output.RelationshipId | Should -Be @('rel-a', 'rel-b')
+            @($first.Output | Where-Object { $_.MemberConfigurationState -eq 'Konfiguriert' -and $_.TemplateManagementState -eq 'ManagedTemplate' }).Count | Should -Be 2
+            $second.Output.RelationshipId | Should -Be $first.Output.RelationshipId
+        }
+
+        It 'shows Member001 relationships under unconfigured tenants with the committed 6hys28 configuration' {
+            $committedFolder = Join-Path -Path $script:RelationshipsRoot -ChildPath '6hys28.onmicrosoft.com'
+            $copyFolder = Join-Path -Path $global:ToolkitTest.TempRoot -ChildPath '6hys28.onmicrosoft.com'
+            $null = New-Item -ItemType Directory -Path $copyFolder -Force
+            $copyFile = Join-Path -Path $copyFolder -ChildPath 'governanceRelationships.json'
+            Copy-Item -LiteralPath (Join-Path -Path $committedFolder -ChildPath 'governanceRelationships.json') -Destination $copyFile
+            $configuration = Get-Content -LiteralPath $copyFile -Raw | ConvertFrom-Json
+            $configuration.governanceTenantPrimaryDomain = 'master.example.com'
+            [System.IO.File]::WriteAllText($copyFile, ($configuration | ConvertTo-Json -Depth 10), [System.Text.UTF8Encoding]::new($false))
+            $member001Id = '11111111-1111-1111-1111-111111111111'
+            $member002Id = '22222222-2222-2222-2222-222222222222'
+            $global:ToolkitTest | Add-Member -MemberType NoteProperty -Name SimulatedTenantIds -Value @{
+                'master.example.com'            = $script:MasterId
+                'm365x61557987.onmicrosoft.com' = $member002Id
+            }
+            Mock Resolve-AzureTenantId {
+                if ($global:ToolkitTest.SimulatedTenantIds.ContainsKey([string] $Tenant)) {
+                    return $global:ToolkitTest.SimulatedTenantIds[[string] $Tenant]
+                }
+
+                return ''
+            }
+            $global:ToolkitTest.CustomRelationships = @(
+                [pscustomobject]@{ id = 'rel-m2'; governingTenantId = $script:MasterId; governedTenantId = $member002Id; governedTenantName = 'Member002'; status = 'active'; policySnapshot = $script:SnapshotBnk }
+                [pscustomobject]@{ id = 'rel-m1-bnk'; governingTenantId = $script:MasterId; governedTenantId = $member001Id; governedTenantName = 'Member001'; status = 'active'; policySnapshot = $script:SnapshotBnk }
+                [pscustomobject]@{ id = 'rel-m1-orphan'; governingTenantId = $script:MasterId; governedTenantId = $member001Id; governedTenantName = 'Member001'; status = 'active'; policySnapshot = [pscustomobject]@{ policyId = 'tpl-deleted'; version = '1' } }
+            )
+            $script:RelationshipParameters.ConfigurationPath = $copyFolder
+            $script:RelationshipParameters.RelationshipStatus = 'All'
+            $result = & $script:InvokeRelationshipScript -Parameter $script:RelationshipParameters
+            $member001 = @($result.Output | Where-Object GovernedTenantId -eq $member001Id)
+
+            $result.Output.Count | Should -Be 3
+            $member001.Count | Should -Be 2
+            @($member001 | Where-Object { $_.MemberConfigurationState -eq 'Nicht konfiguriert' }).Count | Should -Be 2
+            @($member001 | Where-Object { $_.PolicyTemplateDisplayName -eq 'Bnk-Tier1-01' }).Count | Should -Be 1
+            @($member001 | Where-Object { -not $_.TemplateExists }).Count | Should -Be 1
+            $result.Lines | Should -Contain "[1] Member001 | $member001Id"
+        }
+    }
+
+    Context 'Shared inventory reads' {
+        It 'uses one relationship read and one template read at <_> configured Members' -ForEach @(7, 100, 700) {
+            $memberCount = $_
+            $configPath = Join-Path -Path $global:ToolkitTest.TempRoot -ChildPath "members-$memberCount.json"
+            $members = @(
+                for ($index = 1; $index -le $memberCount; $index++) {
+                    @{ tenantPrimaryDomain = "member$index.example.com"; tenantId = ('00000000-0000-0000-0000-{0:x12}' -f $index); memberName = "Member$index" }
+                }
+            )
+            & $script:WriteGovernanceConfiguration -Path $configPath -Group @{ tenantGroupBank = $members }
+            $global:ToolkitTest.CustomRelationships = @(
+                [pscustomobject]@{ id = 'rel-1'; governingTenantId = $script:MasterId; governedTenantId = '00000000-0000-0000-0000-0000000000ff'; governedTenantName = 'External'; status = 'active'; policySnapshot = [pscustomobject]@{ policyId = 'tpl-bnk-01'; version = '2' } }
+            )
+            $parameters = @{
+                GoverningTenantFqdn = 'master.example.com'
+                ConfigurationPath   = $configPath
+                InventoryContract   = $true
+                RelationshipStatus  = 'Active'
+                EngineModulePath    = $global:ToolkitTest.EngineFolder
+            }
+            $result = & $script:InvokeRelationshipScript -Parameter $parameters
+
+            $result.Output.Count | Should -Be 1
+            @($global:ToolkitTest.GraphCalls | Where-Object { $_.Url -like '*governanceRelationships*' }).Count | Should -Be 1
+            @($global:ToolkitTest.GraphCalls | Where-Object { $_.Url -like '*governancePolicyTemplates*' }).Count | Should -Be 1
+        }
+
+        It 'resolves every FQDN without a configured tenantId at most once at 100 Members' {
+            $configPath = Join-Path -Path $global:ToolkitTest.TempRoot -ChildPath 'blank-ids.json'
+            $members = @(
+                for ($index = 1; $index -le 100; $index++) {
+                    @{ tenantPrimaryDomain = "member$index.example.com"; tenantId = ''; memberName = "Member$index" }
+                }
+            )
+            & $script:WriteGovernanceConfiguration -Path $configPath -Group @{ tenantGroupBank = $members }
+            Mock Resolve-AzureTenantId {
+                if ($Tenant -eq 'master.example.com') { return $global:ToolkitTest.MasterId }
+
+                return ('00000000-0000-0000-0000-{0:x12}' -f [int] ($Tenant -replace '\D', ''))
+            }
+            $global:ToolkitTest.CustomRelationships = @(
+                [pscustomobject]@{ id = 'rel-1'; governingTenantId = $script:MasterId; governedTenantId = '00000000-0000-0000-0000-000000000005'; governedTenantName = 'Member5'; status = 'active'; policySnapshot = [pscustomobject]@{ policyId = 'tpl-bnk-01'; version = '2' } }
+            )
+            $parameters = @{
+                GoverningTenantFqdn = 'master.example.com'
+                ConfigurationPath   = $configPath
+                InventoryContract   = $true
+                RelationshipStatus  = 'Active'
+                EngineModulePath    = $global:ToolkitTest.EngineFolder
+            }
+            $result = & $script:InvokeRelationshipScript -Parameter $parameters
+
+            $result.Output.Count | Should -Be 1
+            $result.Output[0].MemberConfigurationState | Should -BeExactly 'Konfiguriert'
+            $result.Output[0].MemberName | Should -BeExactly 'Member5'
+            Should -Invoke Resolve-AzureTenantId -Times 100 -Exactly -ParameterFilter { $Tenant -like 'member*' }
+        }
+
+        It 'stops a repeating relationship nextLink with a loop guard and keeps the data read so far' {
+            Mock Invoke-Graph {
+                if ($Uri -eq $script:RelationshipsEndpoint) {
+                    return [pscustomobject]@{ value = @([pscustomobject]@{ id = 'rel-1'; governingTenantId = $script:MasterId; governedTenantId = $script:MemberId; status = 'active' }); '@odata.nextLink' = 'https://graph.microsoft.com/next' }
+                }
+
+                if ($Uri -eq 'https://graph.microsoft.com/next') {
+                    return [pscustomobject]@{ value = @([pscustomobject]@{ id = 'rel-1'; governingTenantId = $script:MasterId; governedTenantId = $script:MemberId; status = 'active' }); '@odata.nextLink' = 'https://graph.microsoft.com/next' }
+                }
+
+                return [pscustomobject]@{ value = @() }
+            }
+            $inventoryParameters = @{
+                MasterSession       = [pscustomobject]@{ TenantId = $script:MasterId }
+                ConfigurationPath   = $global:ToolkitTest.ConfigFile
+                GoverningTenantFqdn = 'master.example.com'
+                PrefetchedTemplate  = @(
+                    [pscustomobject]@{ id = 'default'; displayName = 'Default'; version = '1' }
+                )
+            }
+            $inventory = New-GovernanceMasterInventory @inventoryParameters
+
+            $inventory.RelationshipInventoryComplete | Should -BeFalse
+            $inventory.RelationshipInventoryIssue | Should -Match 'nextLink'
+            $inventory.Relationships.Count | Should -Be 1
+            $inventory.RelationshipById.ContainsKey('REL-1') | Should -BeTrue
+        }
+
+        It 'stops a repeating template nextLink and marks the template inventory incomplete' {
+            Mock Invoke-Graph {
+                if ($Uri -eq $script:PolicyTemplatesEndpoint) {
+                    return [pscustomobject]@{ value = @([pscustomobject]@{ id = 'tpl-1'; displayName = 'Bnk-Tier0-01' }); '@odata.nextLink' = 'https://graph.microsoft.com/next-templates' }
+                }
+
+                return [pscustomobject]@{ value = @([pscustomobject]@{ id = 'tpl-2'; displayName = 'Bnk-Tier0-02' }); '@odata.nextLink' = 'https://graph.microsoft.com/next-templates' }
+            }
+            $inventory = Get-GovernanceTemplateInventory
+
+            $inventory.TemplateInventoryComplete | Should -BeFalse
+            $inventory.TemplateInventoryIssue | Should -Match 'unvollständig'
+            @($inventory.Templates).Count | Should -Be 2
+        }
+
+        It 'does not swallow a Graph failure while reading the shared inventory' {
+            Mock Invoke-Graph { throw 'Graph nicht erreichbar' }
+            $inventoryParameters = @{
+                MasterSession       = [pscustomobject]@{ TenantId = $script:MasterId }
+                GoverningTenantFqdn = 'master.example.com'
+            }
+
+            { New-GovernanceMasterInventory @inventoryParameters } | Should -Throw -ExpectedMessage '*Graph nicht erreichbar*'
+        }
+    }
+
+    Context 'Strict configured-Member loader' {
+        It 'marks <Name> as AmbiguousMemberConfiguration and never picks the first group' -ForEach @(
+            @{
+                Name     = 'a Member in two groups'
+                Group    = @{
+                    tenantGroupBank    = @(@{ tenantPrimaryDomain = 'amb.example.com'; tenantId = '00000000-0000-0000-0000-0000000000a1'; memberName = 'Amb' })
+                    tenantGroupInhouse = @(@{ tenantPrimaryDomain = 'amb.example.com'; tenantId = '00000000-0000-0000-0000-0000000000a1'; memberName = 'Amb' })
+                }
+                Fqdn     = @('amb.example.com')
+                ErrorLike = '*mehreren Tenant-Gruppen*'
+            }
+            @{
+                Name     = 'conflicting tenantIds'
+                Group    = @{
+                    tenantGroupBank = @(
+                        @{ tenantPrimaryDomain = 'amb.example.com'; tenantId = '00000000-0000-0000-0000-0000000000a1'; memberName = 'Amb' }
+                        @{ tenantPrimaryDomain = 'amb.example.com'; tenantId = '00000000-0000-0000-0000-0000000000a2'; memberName = 'Amb' }
+                    )
+                }
+                Fqdn     = @('amb.example.com')
+                ErrorLike = '*widersprüchliche*'
+            }
+            @{
+                Name     = 'one tenantId under two FQDNs'
+                Group    = @{
+                    tenantGroupBank = @(
+                        @{ tenantPrimaryDomain = 'one.example.com'; tenantId = '00000000-0000-0000-0000-0000000000a1'; memberName = 'One' }
+                        @{ tenantPrimaryDomain = 'two.example.com'; tenantId = '00000000-0000-0000-0000-0000000000A1'; memberName = 'Two' }
+                    )
+                }
+                Fqdn     = @('one.example.com', 'two.example.com')
+                ErrorLike = '*mehreren FQDNs zugeordnet*'
+            }
+        ) {
+            $configPath = Join-Path -Path $global:ToolkitTest.TempRoot -ChildPath 'strict.json'
+            & $script:WriteGovernanceConfiguration -Path $configPath -Group $Group
+            $strict = Get-GovernanceStrictConfiguredMember -ConfigurationPath $configPath -GoverningTenantFqdn 'master.example.com'
+
+            @($strict.AmbiguousMembers).Count | Should -Be $Fqdn.Count
+            @($strict.AmbiguousMembers.MemberTenantFqdn) | Should -Be $Fqdn
+
+            foreach ($member in $strict.Members) {
+                $member.ConfigurationState | Should -BeExactly 'AmbiguousMemberConfiguration'
+                $member.ConfigurationResolved | Should -BeFalse
+                $member.Group | Should -BeNullOrEmpty
+                $member.Prefix | Should -BeNullOrEmpty
+                $member.ConfigurationError | Should -BeLike $ErrorLike
+            }
+
+            $strict.MemberByTenantId.Count | Should -Be 0
+        }
+
+        It 'keeps a clean Member configured, treats a GUID in another case as no conflict and preserves the configuration order' {
+            $group = @{
+                tenantGroupBank     = @(
+                    @{ tenantPrimaryDomain = 'b.example.com'; tenantId = '00000000-0000-0000-0000-0000000000b1'; memberName = 'B' }
+                    @{ tenantPrimaryDomain = 'b.example.com'; tenantId = '00000000-0000-0000-0000-0000000000B1'; memberName = 'B' }
+                )
+                tenantGroupResource = @(@{ tenantPrimaryDomain = 'a.example.com'; tenantId = '00000000-0000-0000-0000-0000000000a1'; memberName = 'A' })
+            }
+            $configPath = Join-Path -Path $global:ToolkitTest.TempRoot -ChildPath 'clean.json'
+            & $script:WriteGovernanceConfiguration -Path $configPath -Group $group
+            $strict = Get-GovernanceStrictConfiguredMember -ConfigurationPath $configPath -GoverningTenantFqdn 'master.example.com'
+
+            @($strict.Members.MemberTenantFqdn) | Should -Be @('b.example.com', 'a.example.com')
+            @($strict.Members.Order) | Should -Be @(1, 2)
+            @($strict.Members.ConfigurationState) | Should -Be @('Configured', 'Configured')
+            @($strict.Members.Group) | Should -Be @('tenantGroupBank', 'tenantGroupResource')
+            $strict.MemberByTenantId.ContainsKey('00000000-0000-0000-0000-0000000000B1') | Should -BeTrue
+            $strict.AmbiguousMembers.Count | Should -Be 0
+        }
+
+        It 'keeps the legacy first-group metadata for option 4 and only adds the strict facts' {
+            $group = @{
+                tenantGroupBank    = @(@{ tenantPrimaryDomain = 'twice.example.com'; tenantId = '00000000-0000-0000-0000-0000000000cc'; memberName = 'Twice' })
+                tenantGroupInhouse = @(@{ tenantPrimaryDomain = 'twice.example.com'; tenantId = '00000000-0000-0000-0000-0000000000cc'; memberName = 'Twice' })
+            }
+            $configPath = Join-Path -Path $global:ToolkitTest.TempRoot -ChildPath 'legacy.json'
+            & $script:WriteGovernanceConfiguration -Path $configPath -Group $group
+            $metadata = @(Get-GovernanceConfiguredMemberMetadata -ConfigurationPath $configPath -GoverningTenantFqdn 'master.example.com')
+
+            $metadata.Count | Should -Be 1
+            $metadata[0].Group | Should -BeExactly 'tenantGroupBank'
+            $metadata[0].Prefix | Should -BeExactly 'Bnk'
+            $metadata[0].ConfigurationState | Should -BeExactly 'AmbiguousMemberConfiguration'
+            @($metadata[0].Groups) | Should -Be @('tenantGroupBank', 'tenantGroupInhouse')
+        }
+
+        It 'keeps refusing an ambiguous Member in the maintenance metadata of options 5 and 6' {
+            $group = @{
+                tenantGroupBank    = @(@{ tenantPrimaryDomain = 'twice.example.com'; tenantId = '00000000-0000-0000-0000-0000000000cc'; memberName = 'Twice' })
+                tenantGroupInhouse = @(@{ tenantPrimaryDomain = 'twice.example.com'; tenantId = '00000000-0000-0000-0000-0000000000cc'; memberName = 'Twice' })
+            }
+            $configPath = Join-Path -Path $global:ToolkitTest.TempRoot -ChildPath 'maintenance.json'
+            & $script:WriteGovernanceConfiguration -Path $configPath -Group $group
+            $metadata = @(Get-GovernanceMaintenanceMemberMetadata -ConfigurationPath $configPath -GoverningTenantFqdn 'master.example.com')
+
+            $metadata[0].ConfigurationResolved | Should -BeFalse
+            $metadata[0].Group | Should -BeNullOrEmpty
+            $metadata[0].ConfigurationError | Should -BeLike '*mehreren Tenant-Gruppen*'
+        }
+    }
+
+    Context 'Tenant ID session cache' {
+        It 'resolves an FQDN only once within one run' {
+            $first = Resolve-GovernanceTenantId -Tenant 'member.example.com'
+            $second = Resolve-GovernanceTenantId -Tenant 'MEMBER.example.com'
+
+            $first | Should -BeExactly $script:MemberId
+            $second | Should -BeExactly $script:MemberId
+            Should -Invoke Resolve-AzureTenantId -Times 1 -Exactly -ParameterFilter { $Tenant -eq 'member.example.com' }
+        }
+
+        It 'keeps a successful resolution for the whole toolkit session but retries a failure in the next run' {
+            $global:GovernanceToolkitSessionContext = [pscustomobject]@{
+                GoverningTenantFqdn = 'master.example.com'
+                MasterSession       = [pscustomobject]@{ TenantFqdn = 'master.example.com' }
+            }
+
+            Resolve-GovernanceTenantId -Tenant 'member.example.com' | Should -BeExactly $script:MemberId
+            Resolve-GovernanceTenantId -Tenant 'offline.example.com' | Should -BeNullOrEmpty
+            Resolve-GovernanceTenantId -Tenant 'offline.example.com' | Should -BeNullOrEmpty
+            Reset-GovernanceRunState
+            Resolve-GovernanceTenantId -Tenant 'member.example.com' | Should -BeExactly $script:MemberId
+            Resolve-GovernanceTenantId -Tenant 'offline.example.com' | Should -BeNullOrEmpty
+
+            Should -Invoke Resolve-AzureTenantId -Times 1 -Exactly -ParameterFilter { $Tenant -eq 'member.example.com' }
+            Should -Invoke Resolve-AzureTenantId -Times 2 -Exactly -ParameterFilter { $Tenant -eq 'offline.example.com' }
+        }
+    }
+}
+
+Describe 'Compact console presentation' {
+    BeforeAll {
+        # Ein Inventar mit drei konfigurierten und vier nicht konfigurierten Beziehungen, darunter auffällige Zustände.
+        function New-CompactInventoryFixture {
+            $member002Id = '0abf2c12-afae-4eec-928f-c24449740bc5'
+            $member001Id = '71eb790d-02b5-42d7-9f96-56bce0ba5f49'
+            $master = '3d2f8d8e-8f3a-4f56-8f0a-6b6a9d4a2c11'
+            $member = [pscustomobject]@{
+                Order                 = 1
+                MemberName            = 'Member002'
+                MemberTenantFqdn      = 'm365x61557987.onmicrosoft.com'
+                TenantPrimaryDomain   = 'm365x61557987.onmicrosoft.com'
+                TenantId              = $member002Id
+                MemberTenantId        = $member002Id
+                ConfigurationResolved = $true
+            }
+            $names = @{ 'tpl-t0' = 'Bnk-Tier0-01'; 'tpl-t1' = 'Bnk-Tier1-01'; 'tpl-t3' = 'Bnk-Tier3-01'; 'tpl-len' = 'Lennart-Handmade' }
+            $entries = @{
+                'tpl-t0'  = [pscustomobject]@{ TemplateManagementState = 'ManagedTemplate' }
+                'tpl-t1'  = [pscustomobject]@{ TemplateManagementState = 'ManagedTemplate' }
+                'tpl-t3'  = [pscustomobject]@{ TemplateManagementState = 'ManagedTemplate' }
+                'tpl-len' = [pscustomobject]@{ TemplateManagementState = 'UntrackedTemplate' }
+            }
+            $specifications = @(
+                @{ Id = '1d7a603c-bdc0-42d2-95f3-a2961c930030'; Tenant = $member002Id; Name = 'Member002'; Policy = 'tpl-t0'; Version = 4; Configured = $true }
+                @{ Id = '69332a88-0532-48bb-966d-a1b8fb53d29e'; Tenant = $member002Id; Name = 'Member002'; Policy = 'tpl-t1'; Version = 2; Configured = $true }
+                @{ Id = '2a059bb4-31a5-4239-88c9-8776cf350e27'; Tenant = $member002Id; Name = 'Member002'; Policy = 'tpl-t3'; Version = 1; Configured = $true }
+                @{ Id = 'c6235dc2-535f-42cf-8556-0f228039b721'; Tenant = $member001Id; Name = 'Member001'; Policy = 'tpl-t0'; Version = 4; Configured = $false }
+                @{ Id = 'b79e3fdb-6048-46bc-bc68-bc3ab290195a'; Tenant = $member001Id; Name = 'Member001'; Policy = 'tpl-len'; Version = 2; Configured = $false }
+                @{ Id = '2878b25b-9a02-472c-802c-b42ee564a3ac'; Tenant = $member001Id; Name = 'Member001'; Policy = 'a1df24b0-bd55-4bd4-875b-4c160de5bf56'; Version = 1; Configured = $false }
+            )
+            $items = @(
+                foreach ($specification in $specifications) {
+                    $raw = [pscustomobject]@{
+                        id                 = $specification.Id
+                        governingTenantId  = $master
+                        governedTenantId   = $specification.Tenant
+                        governedTenantName = $specification.Name
+                        status             = 'active'
+                        createdType        = 'approvedByAdmin'
+                        creationDateTime   = '2026-11-27T11:24:00Z'
+                        policySnapshot     = [pscustomobject]@{ policyId = $specification.Policy; version = $specification.Version }
+                    }
+                    $convertParameters = @{
+                        Relationship        = $raw
+                        Member              = if ($specification.Configured) { $member } else { $null }
+                        TemplateDisplayName = $names
+                        TemplateEntry       = $entries[$specification.Policy]
+                    }
+                    ConvertTo-GovernanceRelationshipInventoryObject @convertParameters
+                }
+            )
+
+            return [pscustomobject]@{ Member = $member; Item = $items }
+        }
+
+        function Get-RenderedLine {
+            param([object[]] $Output)
+
+            return @(Get-CapturedConsoleLines -Output $Output | ForEach-Object { $_.TrimEnd() })
+        }
+    }
+
+    BeforeEach {
+        $script:ConsoleLastLineKind = 'Text'
+        $script:ConsoleWidthOverride = 400
+        $script:DiagnosticOutput = $false
+    }
+
+    AfterEach {
+        $script:ConsoleWidthOverride = 400
+        $script:DiagnosticOutput = $false
+    }
+
+    Context 'central blank-line policy' {
+        It 'never prints two consecutive blank lines or a blank line directly below a heading underline' {
+            $captured = & {
+                Write-Log -Message 'Text'
+                Write-Log -Message ''
+                Write-Log -Message ''
+                Write-Log -Message 'ÜBERSCHRIFT'
+                Write-Log -Message '-----------'
+                Write-Log -Message ''
+                Write-Log -Message 'Inhalt'
+                Write-Log -Message ''
+                Write-Log -Message 'Weiterer Inhalt'
+            } *>&1
+            $lines = @(Get-RenderedLine -Output $captured | ForEach-Object { $_.Trim() })
+
+            $lines | Should -Be @('Text', '', 'ÜBERSCHRIFT', '-----------', 'Inhalt', '', 'Weiterer Inhalt')
+        }
+
+        It 'keeps every line including blank ones in the log file' {
+            $logFile = Join-Path -Path $TestDrive -ChildPath 'compact.log'
+            $previousLogPath = $script:LogFilePath
+            $script:LogFilePath = $logFile
+
+            try {
+                $null = & {
+                    Write-Log -Message 'Text'
+                    Write-Log -Message ''
+                    Write-Log -Message ''
+                    Write-Log -Message 'ÜBERSCHRIFT'
+                    Write-Log -Message '-----------'
+                    Write-Log -Message ''
+                } *>&1
+            }
+            finally {
+                $script:LogFilePath = $previousLogPath
+            }
+
+            @(Get-Content -LiteralPath $logFile -Encoding UTF8).Count | Should -Be 6
+        }
+    }
+
+    Context 'counter packing and wrapping' {
+        It 'packs counters to at most three per line below 100 columns and four from 100 columns: <Width>' -ForEach @(
+            @{ Width = 80; Expected = 3 }
+            @{ Width = 100; Expected = 4 }
+            @{ Width = 120; Expected = 4 }
+        ) {
+            $script:ConsoleWidthOverride = $Width
+            $items = @('Current: 3', 'Missing: 0', 'Stale: 0', 'PendingRequest: 0', 'Orphan: 1', 'Empty: 0', 'OtherGroup: 1')
+
+            $packed = @(Format-GovernanceCounterLine -Item $items)
+
+            @($packed | ForEach-Object { @($_ -split ' \| ').Count } | Measure-Object -Maximum).Maximum | Should -Be $Expected
+            (@($packed | ForEach-Object { $_ -split ' \| ' }) -join ';') | Should -BeExactly ($items -join ';')
+            @($packed | Where-Object { $_.Length -gt ($Width - 6) }).Count | Should -Be 0
+            $packed.Count | Should -BeLessThan $items.Count
+        }
+
+        It 'wraps long text at word boundaries and never splits GUIDs, FQDNs or request IDs' {
+            $guid = '1d7a603c-bdc0-42d2-95f3-a2961c930030'
+            $fqdn = 'sehr-langer-hostname.m365x61557987.onmicrosoft.com'
+            $text = "Grund: Request $guid für $fqdn wurde nicht gefunden und muss manuell geprüft werden | Template-ID: $guid"
+
+            $wrapped = @(Split-ConsoleText -Text $text -Width 40 -ContinuationIndent 4)
+
+            $wrapped.Count | Should -BeGreaterThan 2
+            ($wrapped -join ' ') | Should -Match ([regex]::Escape($guid))
+            ($wrapped -join ' ') | Should -Match ([regex]::Escape($fqdn))
+            @($wrapped | Where-Object { $_ -like '*| ' -or $_ -match '^\s*\|' }).Count | Should -Be 0
+            @($wrapped | Select-Object -Skip 1 | Where-Object { $_ -notmatch '^ {4}\S' }).Count | Should -Be 0
+            (($wrapped -join ' ') -replace '\s+', ' ') | Should -BeExactly (($text -replace '\s+', ' '))
+        }
+
+        It 'wraps on the console only and writes the complete line to the log file' {
+            $logFile = Join-Path -Path $TestDrive -ChildPath 'wrap.log'
+            $previousLogPath = $script:LogFilePath
+            $script:LogFilePath = $logFile
+            $script:ConsoleWidthOverride = 60
+            $guid = '1d7a603c-bdc0-42d2-95f3-a2961c930030'
+            $message = "Beziehung $guid wurde im Master-Inventar nicht gefunden und wird nicht verändert."
+
+            try {
+                $captured = & { Write-Log -Wrap -Message $message } *>&1
+            }
+            finally {
+                $script:LogFilePath = $previousLogPath
+            }
+
+            $console = @(Get-RenderedLine -Output $captured)
+            $logged = @(Get-Content -LiteralPath $logFile -Encoding UTF8)
+
+            $console.Count | Should -BeGreaterThan 1
+            @($console | Where-Object { $_.Length -gt 60 }).Count | Should -Be 0
+            ($console -join ' ') | Should -Match ([regex]::Escape($guid))
+            $logged.Count | Should -Be 1
+            $logged[0] | Should -BeLike "*$message"
+        }
+    }
+
+    Context 'option 3 inventory layout' {
+        It 'prints the Member identity once and every relationship ID completely: <Width> columns' -ForEach @(
+            @{ Width = 80 }
+            @{ Width = 100 }
+            @{ Width = 120 }
+        ) {
+            $script:ConsoleWidthOverride = $Width
+            $fixture = New-CompactInventoryFixture
+
+            $captured = Write-GovernanceRelationshipInventory -Member @($fixture.Member) -Relationship $fixture.Item *>&1
+            $lines = @(Get-RenderedLine -Output $captured)
+            $trimmed = @($lines | ForEach-Object { $_.Trim() })
+            $joined = $trimmed -join "`n"
+
+            @($trimmed | Where-Object { $_ -like '*m365x61557987.onmicrosoft.com*' }).Count | Should -Be 1
+            @($trimmed | Where-Object { $_ -like '*0abf2c12-afae-4eec-928f-c24449740bc5*' }).Count | Should -Be 1
+            $trimmed | Should -Contain '[1] Member002 | m365x61557987.onmicrosoft.com'
+            $trimmed | Should -Contain 'Status: Konfiguriert | Aktive Beziehungen: 3'
+            $trimmed | Should -Contain 'NICHT KONFIGURIERTE TENANTS'
+            $trimmed | Should -Contain '[1] Member001 | 71eb790d-02b5-42d7-9f96-56bce0ba5f49'
+
+            foreach ($item in $fixture.Item) {
+                @($trimmed | Where-Object { $_ -eq "ID: $($item.RelationshipId)" }).Count |
+                    Should -Be 1 -Because $item.RelationshipId
+            }
+
+            @($trimmed | Where-Object { $_ -match '^\[\d+\.\d+\] ' }).Count | Should -Be 6
+            @($trimmed | Where-Object { $_ -like 'Member:*' -or $_ -like 'FQDN:*' -or $_ -like 'Konfiguration:*' -or $_ -like 'TenantName:*' }).Count |
+                Should -Be 0
+            $joined | Should -Not -Match 'GovernedTenantId|Governed-Tenant-ID|CreatedType|Systembeziehung|Governing-Tenant-ID'
+            @($lines | Where-Object { $_.Length -gt $Width }).Count | Should -Be 0
+            @($trimmed | Where-Object { $_ -eq '' }).Count | Should -BeLessOrEqual 5
+        }
+
+        It 'keeps the printed rows equal to the counters and shows unconfigured tenants with their tenant ID only' {
+            $fixture = New-CompactInventoryFixture
+
+            $captured = Write-GovernanceRelationshipInventory -Member @($fixture.Member) -Relationship $fixture.Item *>&1
+            $trimmed = @(Get-RenderedLine -Output $captured | ForEach-Object { $_.Trim() })
+
+            $trimmed | Should -Contain 'Umfang: Alle Beziehungen im Master | Filter: Aktiv'
+            $trimmed | Should -Contain 'Beziehungen: 6 | Konfiguriert: 3 | Nicht konfiguriert: 3'
+            $trimmed | Should -Contain 'Tenants: 1 | Beziehungen: 3'
+            @($trimmed | Where-Object { $_ -match '^\[\d+\.\d+\] ' }).Count | Should -Be 6
+            $trimmed | Should -Contain 'Tenant-ID: 0abf2c12-afae-4eec-928f-c24449740bc5'
+            @($trimmed | Where-Object { $_ -like '*onmicrosoft.com*' -and $_ -like '*Member001*' }).Count | Should -Be 0
+        }
+
+        It 'shows the reason and the stable IDs for unusual relationship states without -Diagnostic' {
+            $fixture = New-CompactInventoryFixture
+
+            $captured = Write-GovernanceRelationshipInventory -Member @($fixture.Member) -Relationship $fixture.Item *>&1
+            $trimmed = @(Get-RenderedLine -Output $captured | ForEach-Object { $_.Trim() })
+
+            @($trimmed | Where-Object { $_ -like '*| Untracked' }).Count | Should -Be 1
+            @($trimmed | Where-Object { $_ -like 'Grund: Template außerhalb der Namenskonvention*Template-ID: tpl-len' }).Count | Should -Be 1
+            @($trimmed | Where-Object { $_ -like '*| Nicht im Inventar' }).Count | Should -Be 1
+            @($trimmed | Where-Object { $_ -like 'Grund: Template nicht im Master-Template-Inventar*Template-ID: a1df24b0-bd55-4bd4-875b-4c160de5bf56' }).Count |
+                Should -Be 1
+            @($trimmed | Where-Object { $_ -like 'Grund:*' }).Count | Should -Be 2
+        }
+
+        It 'reports an incomplete template inventory as not reliable instead of a missing template' {
+            $fixture = New-CompactInventoryFixture
+            $inventoryState = [pscustomobject]@{
+                TemplateInventoryComplete     = $false
+                TemplateInventoryIssue        = 'Seite 2 fehlt.'
+                RelationshipInventoryComplete = $true
+                RelationshipInventoryIssue    = ''
+            }
+
+            $captured = Write-GovernanceRelationshipInventory -Member @($fixture.Member) -Relationship $fixture.Item -Inventory $inventoryState *>&1
+            $trimmed = @(Get-RenderedLine -Output $captured | ForEach-Object { $_.Trim() })
+
+            @($trimmed | Where-Object { $_ -like '*DIAGNOSE' }).Count | Should -Be 1
+            @($trimmed | Where-Object { $_ -match '^\[WARN\]$' }).Count | Should -Be 0
+            @($trimmed | Where-Object { $_ -like 'Grund: Template nicht im unvollständig gelesenen Template-Inventar*nicht belastbar*' }).Count |
+                Should -Be 1
+        }
+
+        It 'keeps business inventory details off the console even with -Diagnostic and never changes the structured inventory objects' {
+            $fixture = New-CompactInventoryFixture
+            $before = $fixture.Item | ConvertTo-Json -Depth 8
+            $script:DiagnosticOutput = $false
+            $normal = @(Get-RenderedLine -Output (Write-GovernanceRelationshipInventory -Member @($fixture.Member) -Relationship $fixture.Item *>&1))
+            $script:DiagnosticOutput = $true
+            $script:ConsoleLastLineKind = 'Text'
+            $diagnostic = @(Get-RenderedLine -Output (Write-GovernanceRelationshipInventory -Member @($fixture.Member) -Relationship $fixture.Item *>&1))
+            $after = $fixture.Item | ConvertTo-Json -Depth 8
+
+            $after | Should -BeExactly $before
+            # -Diagnostic ist eine technische Ausführungsspur und erweitert keine fachlichen Inventare.
+            $diagnostic.Count | Should -Be $normal.Count
+            @($normal | Where-Object { $_ -like '*Governed-Tenant-ID:*' -or $_ -like '*Graph:*' -or $_ -like '*CreatedType:*' }).Count | Should -Be 0
+            @($diagnostic | Where-Object { $_ -like '*Governed-Tenant-ID:*' -or $_ -like '*Graph:*' -or $_ -like '*CreatedType:*' }).Count | Should -Be 0
+            @($normal | Where-Object { $_ -match '^\s*\[\d+\.\d+\] ' }).Count | Should -Be 6
+            @($diagnostic | Where-Object { $_ -match '^\s*\[\d+\.\d+\] ' }).Count | Should -Be 6
+        }
+
+        It 'needs at most two lines per relationship in the normal view' {
+            $fixture = New-CompactInventoryFixture
+            $script:ConsoleWidthOverride = 120
+
+            $captured = Write-GovernanceRelationshipInventory -Member @($fixture.Member) -Relationship @($fixture.Item | Where-Object { $_.MemberConfigurationState -eq 'Konfiguriert' }) *>&1
+            $lines = @(Get-RenderedLine -Output $captured)
+
+            # Kopf (4) + Member (3) + Leerzeilen (3) + 3 Beziehungen mit je zwei Zeilen.
+            $lines.Count | Should -BeLessOrEqual 16
+        }
+    }
+
+    Context 'planned screen, completion block and main menu' {
+        It 'keeps option 7 planned, free of Graph calls and readable at 80 columns' {
+            Mock Invoke-GovernanceToolkitScript {}
+            Mock Connect-GovernanceTenant {}
+            Mock Invoke-Graph {}
+            $script:ConsoleWidthOverride = 80
+            $operation = Get-GovernanceToolkitMenuOperation -Number '7'
+            $ui = New-FakeHostUi -Answers @('H')
+
+            $captured = @(Show-GovernancePlannedOperation -Operation $operation -HostUi $ui *>&1)
+            $lines = @(Get-RenderedLine -Output $captured)
+            $trimmed = @($lines | ForEach-Object { $_.Trim() })
+
+            $operation.Availability | Should -BeExactly 'Planned'
+            $trimmed | Should -Contain 'FUNKTION IN VORBEREITUNG'
+            $trimmed | Should -Contain 'Funktion: Remove-GovernanceRelationship'
+            $trimmed | Should -Contain 'Es wurden keine Änderungen in Microsoft Entra vorgenommen.'
+            $trimmed | Should -Contain '[H] Hauptmenü'
+            @($lines | Where-Object { $_.Length -gt 80 }).Count | Should -Be 0
+            Should -Invoke Invoke-GovernanceToolkitScript -Times 0 -Exactly
+            Should -Invoke Connect-GovernanceTenant -Times 0 -Exactly
+            Should -Invoke Invoke-Graph -Times 0 -Exactly
+        }
+
+        It 'packs the completion block into scope, counter and prompt lines: <Width> columns' -ForEach @(
+            @{ Width = 80 }
+            @{ Width = 100 }
+            @{ Width = 120 }
+        ) {
+            $script:ConsoleWidthOverride = $Width
+            $summary = @(
+                [pscustomobject]@{ Label = 'Umfang'; Value = 'Alle Beziehungen im Master' }
+                [pscustomobject]@{ Label = 'Filter'; Value = 'Aktiv' }
+                [pscustomobject]@{ Label = 'Beziehungen'; Count = 6 }
+                [pscustomobject]@{ Label = 'Member mit Beziehungen'; Count = 1 }
+                [pscustomobject]@{ Label = 'Nicht konfigurierte Tenants'; Count = 1 }
+            )
+            $ui = New-FakeHostUi -Answers @('H')
+
+            $captured = @(Show-GovernanceOperationCompletion -OperationName 'Governance-Beziehungen anzeigen' -Summary $summary -HostUi $ui *>&1)
+            $lines = @(Get-RenderedLine -Output $captured)
+            $trimmed = @($lines | ForEach-Object { $_.Trim() })
+
+            $trimmed | Should -Contain 'AUSGABE ABGESCHLOSSEN'
+            $trimmed | Should -Contain 'Vorgang: Governance-Beziehungen anzeigen'
+            $trimmed | Should -Contain 'Umfang: Alle Beziehungen im Master | Filter: Aktiv'
+            @($trimmed | Where-Object { $_ -like 'Beziehungen: 6*' }).Count | Should -Be 1
+            (Get-CounterItem $trimmed) | Should -Contain 'Member mit Beziehungen: 1'
+            (Get-CounterItem $trimmed) | Should -Contain 'Nicht konfigurierte Tenants: 1'
+            $trimmed | Should -Contain '[H] Hauptmenü'
+            $trimmed | Should -Contain 'HAUPTMENÜ'
+            @($lines | Where-Object { $_.Length -gt $Width }).Count | Should -Be 0
+            $ui.ReadCount | Should -Be 1
+        }
+
+        It 'renders header, menu and help within 80 columns without truncating the Member FQDN or account' {
+            $script:ConsoleWidthOverride = 80
+            $longSession = [pscustomobject]@{
+                Account            = 'admin@master.example.com'
+                RoleName           = 'Tenant Governance Administrator'
+                RoleDefinitionId   = '00000000-0000-0000-0000-0000000000d1'
+                RoleAssignmentType = 'Activated'
+                RoleStartUtc       = [DateTime]::UtcNow.AddMinutes(-5)
+                RoleEndUtc         = [DateTime]::UtcNow.AddHours(1)
+                RoleAssignments    = @()
+            }
+            $longContext = [pscustomobject]@{
+                GoverningTenantFqdn = 'sehr-langer-master-tenant-name.onmicrosoft.com'
+                MasterSession       = $longSession
+                ConfiguredMembers   = @('a', 'b')
+            }
+
+            $captured = & {
+                Write-GovernanceToolkitHeader -SessionContext $longContext -PowerShellVersion '7.6.10'
+                Show-GovernanceToolkitMenu
+                Show-GovernanceToolkitHelp
+            } *>&1
+            $lines = @(Get-RenderedLine -Output $captured)
+            $joined = ($lines | ForEach-Object { $_.Trim() }) -join "`n"
+
+            $joined | Should -Match 'sehr-langer-master-tenant-name\.onmicrosoft\.com'
+            $joined | Should -Match 'admin@master\.example\.com'
+            @($lines | Where-Object { $_.Length -gt 80 }).Count | Should -Be 0
+        }
+    }
+
+    Context 'counters of options 4, 5 and 6' {
+        It 'keeps every counter of the option 4 comparison and packs them into short lines' {
+            $script:ConsoleWidthOverride = 80
+            $results = @(
+                [pscustomobject]@{
+                    MemberName       = 'Member002'
+                    MemberTenantFqdn = 'm365x61557987.onmicrosoft.com'
+                    MemberTenantId   = '0abf2c12-afae-4eec-928f-c24449740bc5'
+                    AssessmentState  = 'Maintenance'
+                    Counts           = [pscustomobject]@{
+                        Current = 3; Missing = 1; Stale = 1; PendingRequest = 0; Orphan = 1; Empty = 0; OtherGroup = 1
+                        DuplicateRelationships = 0; DuplicateRequests = 0; UnknownRequest = 0; DataUnavailable = 0
+                    }
+                    Assessments      = @()
+                }
+            )
+
+            $captured = Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1
+            $lines = @(Get-RenderedLine -Output $captured)
+            $counters = Get-CounterItem ($lines | ForEach-Object { $_.Trim() })
+
+            # Der kompakte Vergleichsbericht zeigt die Pflichtzähler und nur die tatsächlich vorhandenen Befunde.
+            foreach ($expected in @('Current: 3', 'Missing: 1', 'Stale: 1', 'Orphan: 1', 'OtherGroup: 1')) {
+                $counters | Should -Contain $expected
+            }
+
+            foreach ($suppressed in @('PendingRequest: 0', 'Empty: 0', 'Verarbeitete Member: 1', 'Doppelte Beziehungen: 0', 'Daten nicht verfügbar: 0')) {
+                $counters | Should -Not -Contain $suppressed
+            }
+
+            @($lines | Where-Object { $_.Length -gt 80 }).Count | Should -Be 0
+            @($lines | Where-Object { $_ -match '^\s*(Current|Missing|Stale|Orphan):\s+\d+\s*$' }).Count | Should -Be 0
+        }
+
+        It 'renders a concise no-action result for a completely current Member' {
+            $script:ConsoleWidthOverride = 80
+            $results = @(
+                [pscustomobject]@{
+                    MemberName            = 'Member 1'
+                    MemberTenantFqdn      = 'member1.example.com'
+                    MemberTenantId        = '00000000-0000-0000-0000-0000000000b2'
+                    Status                = 'Current'
+                    UpdatesRequired       = 0
+                    RequestsStillPending  = 0
+                    RelationshipsVerified = 0
+                    BlockedItems          = 0
+                    ExcludedItems         = 0
+                    Error                 = ''
+                    Items                 = @(
+                        [pscustomobject]@{ State = 'Current'; InitialRelationshipState = 'Current' }
+                    )
+                }
+            )
+
+            $captured = Write-GovernanceMaintenanceUpdateSummary -Result $results *>&1
+            $lines = @(Get-RenderedLine -Output $captured | ForEach-Object { $_.Trim() })
+            $counters = @(Get-CounterItem $lines)
+
+            $lines | Should -Contain 'AKTUALISIERUNGSERGEBNIS'
+            $counters | Should -Contain 'Member geprüft: 1'
+            $counters | Should -Contain 'Aktualisierungen erforderlich: 0'
+            $lines | Should -Contain 'Keine Änderungen erforderlich.'
+            @($lines | Where-Object { $_ -like '*Verarbeitete Member*' }).Count | Should -Be 0
+            @($lines | Where-Object { $_ -like '*Requests gefunden*' }).Count | Should -Be 0
+            @($lines | Where-Object { $_ -like '*Beziehungen verifiziert*' }).Count | Should -Be 0
+            @($lines | Where-Object { $_ -like '*MEMBER-ÜBERSICHT*' }).Count | Should -Be 0
+            @($lines | Where-Object { $_ -like '*NÄCHSTE SCHRITTE*' }).Count | Should -Be 0
+        }
+
+        It 'never hides blocked items behind the concise no-action result' {
+            $script:ConsoleWidthOverride = 80
+            $results = @(
+                [pscustomobject]@{
+                    MemberName            = 'Member 1'
+                    MemberTenantFqdn      = 'member1.example.com'
+                    MemberTenantId        = '00000000-0000-0000-0000-0000000000b2'
+                    Status                = 'Blocked'
+                    UpdatesRequired       = 0
+                    RequestsStillPending  = 0
+                    RelationshipsVerified = 0
+                    BlockedItems          = 1
+                    ExcludedItems         = 0
+                    Error                 = ''
+                    Items                 = @(
+                        [pscustomobject]@{
+                            State                    = 'Blocked'
+                            InitialRelationshipState = 'Missing'
+                            MemberName               = 'Member 1'
+                            MemberTenantFqdn         = 'member1.example.com'
+                            TemplateDisplayName      = 'Bnk-Tier0-01'
+                            Reason                   = 'Keine gültige Option-[4]-Bewertung'
+                        }
+                    )
+                }
+            )
+
+            $captured = Write-GovernanceMaintenanceUpdateSummary -Result $results *>&1
+            $lines = @(Get-RenderedLine -Output $captured | ForEach-Object { $_.Trim() })
+            $counters = @(Get-CounterItem $lines)
+
+            $lines | Should -Not -Contain 'Keine Änderungen erforderlich.'
+            $counters | Should -Contain 'Blockierte Elemente: 1'
+            $lines | Should -Contain 'BLOCKIERTE ELEMENTE'
+            @($lines | Where-Object { $_ -match 'Grund:\s+Keine gültige Option-\[4\]-Bewertung' }).Count | Should -Be 1
+            $lines | Should -Contain 'NÄCHSTE SCHRITTE'
+        }
+
+        It 'never hides pending requests behind the concise no-action result' {
+            $script:ConsoleWidthOverride = 80
+            $results = @(
+                [pscustomobject]@{
+                    MemberName            = 'Member 1'
+                    MemberTenantFqdn      = 'member1.example.com'
+                    MemberTenantId        = '00000000-0000-0000-0000-0000000000b2'
+                    Status                = 'PendingApproval'
+                    UpdatesRequired       = 0
+                    RequestsStillPending  = 1
+                    RelationshipsVerified = 0
+                    BlockedItems          = 0
+                    ExcludedItems         = 0
+                    Error                 = ''
+                    Items                 = @(
+                        [pscustomobject]@{
+                            State                    = 'Missing_PendingRequest'
+                            InitialRelationshipState = 'Missing'
+                            InitialRequestState      = 'pending'
+                        }
+                    )
+                }
+            )
+
+            $captured = Write-GovernanceMaintenanceUpdateSummary -Result $results *>&1
+            $lines = @(Get-RenderedLine -Output $captured | ForEach-Object { $_.Trim() })
+            $counters = @(Get-CounterItem $lines)
+
+            $lines | Should -Not -Contain 'Keine Änderungen erforderlich.'
+            $counters | Should -Contain 'Weiterhin ausstehend: 1'
+            $lines | Should -Contain 'NÄCHSTE SCHRITTE'
+            @($lines | Where-Object { $_ -match 'Option \[5\] erneut ausführen' }).Count | Should -Be 1
+        }
+
+        It 'keeps the complete reporting for mixed Member results' {
+            $script:ConsoleWidthOverride = 80
+            $results = @(
+                [pscustomobject]@{
+                    MemberName            = 'Member 1'
+                    MemberTenantFqdn      = 'member1.example.com'
+                    MemberTenantId        = '00000000-0000-0000-0000-0000000000b2'
+                    Status                = 'Current'
+                    UpdatesRequired       = 0
+                    RequestsStillPending  = 0
+                    RelationshipsVerified = 0
+                    BlockedItems          = 0
+                    ExcludedItems         = 0
+                    Error                 = ''
+                    Items                 = @(
+                        [pscustomobject]@{ State = 'Current'; InitialRelationshipState = 'Current' }
+                    )
+                }
+                [pscustomobject]@{
+                    MemberName            = 'Member 2'
+                    MemberTenantFqdn      = 'member2.example.com'
+                    MemberTenantId        = '00000000-0000-0000-0000-0000000000b3'
+                    Status                = 'Updated'
+                    UpdatesRequired       = 1
+                    RequestsStillPending  = 0
+                    RelationshipsVerified = 1
+                    BlockedItems          = 0
+                    ExcludedItems         = 0
+                    Error                 = ''
+                    Items                 = @(
+                        [pscustomobject]@{
+                            State                    = 'Accepted_Verified'
+                            InitialRelationshipState = 'Missing'
+                            TransitionType           = 'CreatedNewRelationship'
+                        }
+                    )
+                }
+            )
+
+            $captured = Write-GovernanceMaintenanceUpdateSummary -Result $results *>&1
+            $lines = @(Get-RenderedLine -Output $captured | ForEach-Object { $_.Trim() })
+            $counters = @(Get-CounterItem $lines)
+
+            $lines | Should -Not -Contain 'Keine Änderungen erforderlich.'
+            $counters | Should -Contain 'Verarbeitete Member: 2'
+            $counters | Should -Contain 'Aktualisiert: 1'
+            $counters | Should -Contain 'Bereits aktuell: 1'
+            $lines | Should -Contain 'MEMBER-ÜBERSICHT'
+            $lines | Should -Contain 'BEZIEHUNGSÜBERGANG'
+        }
+
+        It 'keeps the failure diagnostics for a failed assessment' {
+            $script:ConsoleWidthOverride = 80
+            $results = @(
+                [pscustomobject]@{
+                    MemberName            = 'Member 1'
+                    MemberTenantFqdn      = 'member1.example.com'
+                    MemberTenantId        = '00000000-0000-0000-0000-0000000000b2'
+                    Status                = 'Failed'
+                    AssessmentState       = 'Failed'
+                    UpdatesRequired       = 0
+                    RequestsStillPending  = 0
+                    RelationshipsVerified = 0
+                    BlockedItems          = 0
+                    ExcludedItems         = 0
+                    Error                 = 'Die Option-[4]-Bewertung ist fehlgeschlagen.'
+                    Items                 = @()
+                }
+            )
+
+            $captured = Write-GovernanceMaintenanceUpdateSummary -Result $results *>&1
+            $lines = @(Get-RenderedLine -Output $captured | ForEach-Object { $_.Trim() })
+            $counters = @(Get-CounterItem $lines)
+
+            $lines | Should -Not -Contain 'Keine Änderungen erforderlich.'
+            $counters | Should -Contain 'Fehlgeschlagen: 1'
+            @($lines | Where-Object { $_ -match 'Fehler:\s+Die Option-\[4\]-Bewertung ist fehlgeschlagen' }).Count | Should -Be 1
+        }
+
+        It 'keeps the OtherGroup exclusion information visible' {
+            $script:ConsoleWidthOverride = 80
+            $results = @(
+                [pscustomobject]@{
+                    MemberName            = 'Member 1'
+                    MemberTenantFqdn      = 'member1.example.com'
+                    MemberTenantId        = '00000000-0000-0000-0000-0000000000b2'
+                    Status                = 'Current'
+                    UpdatesRequired       = 0
+                    RequestsStillPending  = 0
+                    RelationshipsVerified = 0
+                    BlockedItems          = 0
+                    ExcludedItems         = 1
+                    IgnoredOtherGroup     = 1
+                    Error                 = ''
+                    Items                 = @(
+                        [pscustomobject]@{
+                            State                    = 'Excluded'
+                            InitialRelationshipState = 'OtherGroup'
+                        }
+                    )
+                }
+            )
+
+            $captured = Write-GovernanceMaintenanceUpdateSummary -Result $results *>&1
+            $lines = @(Get-RenderedLine -Output $captured | ForEach-Object { $_.Trim() })
+            $counters = @(Get-CounterItem $lines)
+
+            $lines | Should -Not -Contain 'Keine Änderungen erforderlich.'
+            $counters | Should -Contain 'Ausgeschlossene Elemente: 1'
+            @($lines | Where-Object { $_ -like '*OtherGroup*' }).Count | Should -BeGreaterThan 0
+        }
+
+        It 'keeps the cleanup hint for an Orphan-only Member visible' {
+            $script:ConsoleWidthOverride = 80
+            $results = @(
+                [pscustomobject]@{
+                    MemberName            = 'Member 1'
+                    MemberTenantFqdn      = 'member1.example.com'
+                    MemberTenantId        = '00000000-0000-0000-0000-0000000000b2'
+                    Status                = 'Current'
+                    UpdatesRequired       = 0
+                    RequestsStillPending  = 0
+                    RelationshipsVerified = 0
+                    BlockedItems          = 0
+                    ExcludedItems         = 0
+                    Error                 = ''
+                    Items                 = @(
+                        [pscustomobject]@{
+                            State                    = 'CleanupOnly'
+                            InitialRelationshipState = 'Orphan'
+                        }
+                    )
+                }
+            )
+
+            $captured = Write-GovernanceMaintenanceUpdateSummary -Result $results *>&1
+            $lines = @(Get-RenderedLine -Output $captured | ForEach-Object { $_.Trim() })
+
+            $lines | Should -Not -Contain 'Keine Änderungen erforderlich.'
+            @($lines | Where-Object { $_ -match 'Option \[6\]' }).Count | Should -BeGreaterThan 0
+        }
+
+        It 'keeps the onboarding hint for an OnboardingOnly Member visible' {
+            $script:ConsoleWidthOverride = 80
+            $results = @(
+                [pscustomobject]@{
+                    MemberName            = 'Member 1'
+                    MemberTenantFqdn      = 'member1.example.com'
+                    MemberTenantId        = '00000000-0000-0000-0000-0000000000b2'
+                    Status                = 'Current'
+                    UpdatesRequired       = 0
+                    RequestsStillPending  = 0
+                    RelationshipsVerified = 0
+                    BlockedItems          = 0
+                    ExcludedItems         = 0
+                    Error                 = ''
+                    Items                 = @(
+                        [pscustomobject]@{
+                            State                    = 'OnboardingOnly'
+                            InitialRelationshipState = 'Missing'
+                        }
+                    )
+                }
+            )
+
+            $captured = Write-GovernanceMaintenanceUpdateSummary -Result $results *>&1
+            $lines = @(Get-RenderedLine -Output $captured | ForEach-Object { $_.Trim() })
+
+            $lines | Should -Not -Contain 'Keine Änderungen erforderlich.'
+            @($lines | Where-Object { $_ -match 'Option \[1\]' }).Count | Should -BeGreaterThan 0
+        }
+
+        It 'keeps the structured update result objects unchanged after the concise rendering' {
+            $script:ConsoleWidthOverride = 80
+            $results = @(
+                [pscustomobject]@{
+                    MemberName            = 'Member 1'
+                    MemberTenantFqdn      = 'member1.example.com'
+                    MemberTenantId        = '00000000-0000-0000-0000-0000000000b2'
+                    Status                = 'Current'
+                    UpdatesRequired       = 0
+                    RequestsStillPending  = 0
+                    RelationshipsVerified = 0
+                    BlockedItems          = 0
+                    ExcludedItems         = 0
+                    Error                 = ''
+                    Items                 = @(
+                        [pscustomobject]@{ State = 'Current'; InitialRelationshipState = 'Current' }
+                    )
+                }
+            )
+            $before = $results | ConvertTo-Json -Depth 10 -Compress
+
+            $null = Write-GovernanceMaintenanceUpdateSummary -Result $results *>&1
+
+            ($results | ConvertTo-Json -Depth 10 -Compress) | Should -BeExactly $before
+        }
+    }
+}
+
+Describe 'Technical execution diagnostics (-Diagnostic)' {
+    BeforeAll {
+        function Get-DiagnosticLine {
+            param([object[]] $Output)
+
+            return @(Get-CapturedConsoleLines -Output $Output | ForEach-Object { $_.Trim() })
+        }
+    }
+
+    BeforeEach {
+        $script:ConsoleLastLineKind = 'Text'
+        $script:ConsoleWidthOverride = 400
+        $script:DiagnosticOutput = $false
+    }
+
+    AfterEach {
+        $script:ConsoleWidthOverride = 400
+        $script:DiagnosticOutput = $false
+    }
+
+    Context 'Write-Log separation of technical and operational details' {
+        It 'suppresses technical detail lines without -Diagnostic and shows them with -Diagnostic' {
+            $script:DiagnosticOutput = $false
+            $normal = @(Get-DiagnosticLine -Output (Write-Log -Detail -Message 'technische Zeile' *>&1))
+            $script:ConsoleLastLineKind = 'Text'
+            $script:DiagnosticOutput = $true
+            $diagnostic = @(Get-DiagnosticLine -Output (Write-Log -Detail -Message 'technische Zeile' *>&1))
+
+            @($normal | Where-Object { $_ -like '*technische Zeile*' }).Count | Should -Be 0
+            @($diagnostic | Where-Object { $_ -like '*technische Zeile*' }).Count | Should -Be 1
+        }
+
+        It 'never shows operational detail lines on the console, with or without -Diagnostic' {
+            $script:DiagnosticOutput = $false
+            $normal = @(Get-DiagnosticLine -Output (Write-Log -OperationalDetail -Message 'fachliche Zeile' *>&1))
+            $script:ConsoleLastLineKind = 'Text'
+            $script:DiagnosticOutput = $true
+            $diagnostic = @(Get-DiagnosticLine -Output (Write-Log -OperationalDetail -Message 'fachliche Zeile' *>&1))
+
+            @($normal | Where-Object { $_ -like '*fachliche Zeile*' }).Count | Should -Be 0
+            @($diagnostic | Where-Object { $_ -like '*fachliche Zeile*' }).Count | Should -Be 0
+        }
+
+        It 'writes both detail kinds to the log file regardless of -Diagnostic' {
+            $logPath = Join-Path -Path $TestDrive -ChildPath 'diagnostic.log'
+            Initialize-LogFile -RequestedPath $logPath
+
+            try {
+                $script:DiagnosticOutput = $false
+                $null = Write-Log -Detail -Message 'technisch im Log' *>&1
+                $null = Write-Log -OperationalDetail -Message 'fachlich im Log' *>&1
+                $content = [System.IO.File]::ReadAllText($logPath)
+            }
+            finally {
+                $script:LogFilePath = $null
+            }
+
+            $content | Should -Match 'technisch im Log'
+            $content | Should -Match 'fachlich im Log'
+        }
+    }
+
+    Context 'Write-GovernanceTrace prefixes' {
+        It 'prefixes technical lines with the requested category' {
+            $script:DiagnosticOutput = $true
+            $captured = @(
+                Write-GovernanceTrace -Category AUTH -Message 'Tenant: master.example.com' *>&1
+                Write-GovernanceTrace -Category TOKEN -Message 'Tenant-ID geprüft' *>&1
+                Write-GovernanceTrace -Category PIM -Message 'Rolle bereits aktiv' *>&1
+                Write-GovernanceTrace -Category GRAPH -Message 'GET /v1.0/directory/tenantGovernance/governancePolicyTemplates' *>&1
+                Write-GovernanceTrace -Category PHASE -Message 'Template-Inventar abgeschlossen: 7 Einträge' *>&1
+                Write-GovernanceTrace -Category VERIFY -Message 'Beziehung verifiziert' *>&1
+                Write-GovernanceTrace -Category ERROR -Message 'HTTP 403' *>&1
+            )
+            $lines = @(Get-DiagnosticLine -Output $captured)
+
+            $lines | Should -Contain '[AUTH] Tenant: master.example.com'
+            $lines | Should -Contain '[TOKEN] Tenant-ID geprüft'
+            $lines | Should -Contain '[PIM] Rolle bereits aktiv'
+            $lines | Should -Contain '[GRAPH] GET /v1.0/directory/tenantGovernance/governancePolicyTemplates'
+            $lines | Should -Contain '[PHASE] Template-Inventar abgeschlossen: 7 Einträge'
+            $lines | Should -Contain '[VERIFY] Beziehung verifiziert'
+            $lines | Should -Contain '[ERROR] HTTP 403'
+        }
+
+        It 'suppresses trace lines without -Diagnostic' {
+            $script:DiagnosticOutput = $false
+            $captured = @(Write-GovernanceTrace -Category AUTH -Message 'Tenant: master.example.com' *>&1)
+            $lines = @(Get-DiagnosticLine -Output $captured)
+
+            @($lines | Where-Object { $_ -match '\[AUTH\]' }).Count | Should -Be 0
+        }
+
+        It 'rejects an unknown trace category' {
+            { Write-GovernanceTrace -Category UNKNOWN -Message 'x' } | Should -Throw
+        }
+    }
+
+    Context 'token validation tracing' {
+        It 'shows tenant, account and scope validation only with -Diagnostic' {
+            $claims = [pscustomobject]@{
+                TenantId    = '00000000-0000-0000-0000-0000000000a1'
+                Account     = 'admin@master.example.com'
+                IsDelegated = $true
+                Scopes      = @('Directory.Read.All', 'Policy.Read.All')
+                ObjectId    = '00000000-0000-0000-0000-0000000000c1'
+                Wids        = @()
+            }
+            $identityParameters = @{
+                Claims           = $claims
+                ExpectedTenantId = '00000000-0000-0000-0000-0000000000a1'
+                TenantFqdn       = 'master.example.com'
+                RequiredScopes   = @('Directory.Read.All', 'Policy.Read.All')
+            }
+
+            $script:DiagnosticOutput = $false
+            $normal = @(Get-DiagnosticLine -Output (Assert-TokenIdentity @identityParameters *>&1))
+            $script:ConsoleLastLineKind = 'Text'
+            $script:DiagnosticOutput = $true
+            $diagnostic = @(Get-DiagnosticLine -Output (Assert-TokenIdentity @identityParameters *>&1))
+
+            @($normal | Where-Object { $_ -match '\[TOKEN\]' }).Count | Should -Be 0
+            @($diagnostic | Where-Object { $_ -match '\[TOKEN\] Tenant-ID geprüft' }).Count | Should -Be 1
+            @($diagnostic | Where-Object { $_ -match '\[TOKEN\] Erforderliche Scopes vorhanden: 2/2' }).Count | Should -Be 1
+        }
+
+        It 'keeps the token identity failure blocking and unchanged' {
+            $claims = [pscustomobject]@{
+                TenantId    = '00000000-0000-0000-0000-0000000000ff'
+                Account     = 'admin@other.example.com'
+                IsDelegated = $true
+                Scopes      = @('Directory.Read.All')
+                ObjectId    = '00000000-0000-0000-0000-0000000000c1'
+                Wids        = @()
+            }
+            $identityParameters = @{
+                Claims           = $claims
+                ExpectedTenantId = '00000000-0000-0000-0000-0000000000a1'
+                TenantFqdn       = 'master.example.com'
+                RequiredScopes   = @('Directory.Read.All')
+            }
+
+            { Assert-TokenIdentity @identityParameters } | Should -Throw '*erwartet wird*'
+        }
+    }
+
+    Context 'Graph request tracing' {
+        It 'shows method, API version, path, status and correlation IDs only with -Diagnostic' {
+            $script:DiagnosticOutput = $true
+            $script:ActiveSession = [pscustomobject]@{
+                Engine    = [pscustomobject]@{}
+                TenantId  = '00000000-0000-0000-0000-0000000000a1'
+                TenantFqdn = 'master.example.com'
+            }
+            $script:GovernanceEngineModule = $null
+
+            Mock Invoke-AzureApiRequest {
+                [pscustomobject]@{
+                    Success    = $true
+                    StatusCode = 200
+                    Body       = [pscustomobject]@{ value = @() }
+                    Headers    = @{
+                        'request-id'        = 'req-1234'
+                        'client-request-id' = 'client-5678'
+                    }
+                }
+            }
+
+            try {
+                $captured = @(Invoke-MgGraphRequest -Method GET -Uri 'https://graph.microsoft.com/v1.0/directory/tenantGovernance/governancePolicyTemplates' *>&1)
+            }
+            finally {
+                $script:ActiveSession = $null
+            }
+
+            $lines = @(Get-DiagnosticLine -Output $captured)
+
+            @($lines | Where-Object { $_ -match '\[GRAPH\] GET v1\.0 /v1\.0/directory/tenantGovernance/governancePolicyTemplates' }).Count | Should -Be 1
+            @($lines | Where-Object { $_ -match '\[GRAPH\] HTTP 200.*request-id: req-1234' }).Count | Should -Be 1
+            @($lines | Where-Object { $_ -match 'client-request-id: client-5678' }).Count | Should -Be 1
+        }
+
+        It 'suppresses the Graph trace without -Diagnostic and issues no additional request' {
+            $script:DiagnosticOutput = $false
+            $script:ActiveSession = [pscustomobject]@{
+                Engine    = [pscustomobject]@{}
+                TenantId  = '00000000-0000-0000-0000-0000000000a1'
+                TenantFqdn = 'master.example.com'
+            }
+            $script:GovernanceEngineModule = $null
+            $script:GraphCallCount = 0
+
+            Mock Invoke-AzureApiRequest {
+                $script:GraphCallCount++
+                [pscustomobject]@{ Success = $true; StatusCode = 200; Body = [pscustomobject]@{ value = @() }; Headers = @{} }
+            }
+
+            try {
+                $captured = @(Invoke-MgGraphRequest -Method GET -Uri 'https://graph.microsoft.com/v1.0/directory/tenantGovernance/governancePolicyTemplates' *>&1)
+            }
+            finally {
+                $script:ActiveSession = $null
+            }
+
+            $lines = @(Get-DiagnosticLine -Output $captured)
+
+            @($lines | Where-Object { $_ -match '\[GRAPH\]' }).Count | Should -Be 0
+            $script:GraphCallCount | Should -Be 1
+        }
+
+        It 'never traces tokens, authorization headers or request bodies' {
+            $script:DiagnosticOutput = $true
+            $script:ActiveSession = [pscustomobject]@{
+                Engine    = [pscustomobject]@{}
+                TenantId  = '00000000-0000-0000-0000-0000000000a1'
+                TenantFqdn = 'master.example.com'
+            }
+            $script:GovernanceEngineModule = $null
+
+            Mock Invoke-AzureApiRequest {
+                [pscustomobject]@{
+                    Success    = $true
+                    StatusCode = 200
+                    Body       = [pscustomobject]@{ value = @() }
+                    Headers    = @{ 'request-id' = 'req-1234' }
+                }
+            }
+
+            try {
+                $captured = @(Invoke-MgGraphRequest -Method POST -Uri 'https://graph.microsoft.com/v1.0/directory/tenantGovernance/governanceRequests' -Body @{ secret = 'Bearer eyJhbGciOiJIUzI1NiJ9.payload.signature' } *>&1)
+            }
+            finally {
+                $script:ActiveSession = $null
+            }
+
+            $joined = (@(Get-DiagnosticLine -Output $captured)) -join [Environment]::NewLine
+
+            $joined | Should -Not -Match 'eyJhbGciOiJIUzI1NiJ9'
+            $joined | Should -Not -Match '(?i)authorization:'
+        }
+    }
+
+    Context 'template inventory phase tracing' {
+        It 'reports the completed template inventory as a phase line only with -Diagnostic' {
+            $script:DiagnosticOutput = $true
+            $captured = @(Write-GovernanceTrace -Category PHASE -Message 'Template-Inventar abgeschlossen: 7 Einträge' *>&1)
+            $lines = @(Get-DiagnosticLine -Output $captured)
+
+            $lines | Should -Contain '[PHASE] Template-Inventar abgeschlossen: 7 Einträge'
+        }
+    }
+
+    Context 'public parameter preservation' {
+        It 'keeps -Diagnostic on every focused entry script' {
+            $entryScripts = @(
+                'Approve-GovernanceRelationshipRequest.ps1'
+                'Compare-GovernanceRelationship.ps1'
+                'Find-GovernanceRelationshipCandidate.ps1'
+                'Find-GovernanceTenantOnboardingCandidate.ps1'
+                'Get-GovernanceRelationship.ps1'
+                'Get-GovernanceTemplate.ps1'
+                'Invoke-GovernanceHandshake.ps1'
+                'Invoke-GovernanceRelationship.ps1'
+                'Invoke-GovernanceTenantOnboarding.ps1'
+                'New-GovernanceRelationshipRequest.ps1'
+                'Remove-GovernanceRelationshipCandidate.ps1'
+                'Update-GovernanceRelationship.ps1'
+                'Start-GovernanceToolkit.ps1'
+            )
+
+            foreach ($entryScript in $entryScripts) {
+                $path = Join-Path -Path $script:RelationshipsRoot -ChildPath $entryScript
+                $tokens = $null
+                $parseErrors = $null
+                $ast = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref] $tokens, [ref] $parseErrors)
+                $parameter = $ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'Diagnostic' }
+
+                $parameter | Should -Not -BeNullOrEmpty -Because "$entryScript must keep -Diagnostic"
+                $parameter.StaticType.Name | Should -Be 'SwitchParameter' -Because "$entryScript must keep -Diagnostic as a switch"
+            }
+        }
+
+        It 'keeps the [D] Diagnosedetails error dialog unchanged' {
+            $consoleText = [System.IO.File]::ReadAllText((Join-Path -Path $script:ToolkitRoot -ChildPath 'Console.ps1'))
+
+            $consoleText | Should -Match '\[D\] Diagnosedetails anzeigen'
+            $consoleText | Should -Match '\[R\] Vorgang erneut versuchen'
+            $consoleText | Should -Match '\[H\] Zurück zum Hauptmenü'
+            $consoleText | Should -Not -Match '\[T\] Technische Diagnose'
+
+            # Der Fehlerdialog bietet weiterhin nur Diagnosedetails, Wiederholung und Rückkehr an. Die interaktive
+            # Ausgabedetails-Aktion [D] gehört ausschließlich zum Abschlussblock und niemals zum Fehlerdialog.
+            $errorDialogAst = [System.Management.Automation.Language.Parser]::ParseFile(
+                (Join-Path -Path $script:ToolkitRoot -ChildPath 'Console.ps1'),
+                [ref] $null,
+                [ref] $null
+            )
+            $errorDialogFunction = $errorDialogAst.FindAll({
+                    param($node)
+
+                    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+                    $node.Name -eq 'Invoke-GovernanceErrorDecision'
+                }, $true)
+
+            $errorDialogFunction.Count | Should -Be 1
+            $errorDialogText = $errorDialogFunction[0].Extent.Text
+            $errorDialogText | Should -Not -Match '\[D\] Ausgabedetails'
+            $errorDialogText | Should -Not -Match 'Show-GovernanceOperationDetails'
+        }
+    }
+
+    Context 'structured results and safety information' {
+        It 'keeps the structured template objects identical with and without -Diagnostic' {
+            $template = [pscustomobject]@{
+                Id               = 'tpl-bnk-0'
+                DisplayName      = 'Bnk-Tier0-01'
+                Version          = 4
+                RoleCount        = 2
+                ApplicationCount = 1
+                TemplateManagementState = 'ManagedTemplate'
+                delegatedAdministrationRoleAssignments = @(
+                    [pscustomobject]@{ group = [pscustomobject]@{ id = 'g1' }; roleTemplates = @([pscustomobject]@{ id = 'r1' }) }
+                )
+                multiTenantApplicationsToProvision = @(
+                    [pscustomobject]@{ appId = 'app-1' }
+                )
+            }
+            $before = $template | ConvertTo-Json -Depth 10 -Compress
+
+            $script:DiagnosticOutput = $false
+            $null = Write-GovernanceTemplateList -GoverningTenantFqdn 'master.example.com' -Template @($template) *>&1
+            $script:ConsoleLastLineKind = 'Text'
+            $script:DiagnosticOutput = $true
+            $null = Write-GovernanceTemplateList -GoverningTenantFqdn 'master.example.com' -Template @($template) *>&1
+
+            ($template | ConvertTo-Json -Depth 10 -Compress) | Should -BeExactly $before
+        }
+
+        It 'keeps confirmation IDs, blocked reasons and pending information visible without -Diagnostic' {
+            $script:DiagnosticOutput = $false
+            $results = @(
+                [pscustomobject]@{
+                    MemberName            = 'Member 1'
+                    MemberTenantFqdn      = 'member1.example.com'
+                    MemberTenantId        = '00000000-0000-0000-0000-0000000000b2'
+                    Status                = 'Blocked'
+                    UpdatesRequired       = 0
+                    RequestsStillPending  = 1
+                    RelationshipsVerified = 0
+                    BlockedItems          = 1
+                    ExcludedItems         = 0
+                    Error                 = ''
+                    Items                 = @(
+                        [pscustomobject]@{
+                            State                    = 'Blocked'
+                            InitialRelationshipState = 'Missing'
+                            MemberName               = 'Member 1'
+                            MemberTenantFqdn         = 'member1.example.com'
+                            TemplateDisplayName      = 'Bnk-Tier0-01'
+                            Reason                   = 'Keine gültige Option-[4]-Bewertung'
+                        }
+                    )
+                }
+            )
+
+            $lines = @(Get-DiagnosticLine -Output (Write-GovernanceMaintenanceUpdateSummary -Result $results *>&1))
+
+            $lines | Should -Contain 'BLOCKIERTE ELEMENTE'
+            @($lines | Where-Object { $_ -match 'Grund:\s+Keine gültige Option-\[4\]-Bewertung' }).Count | Should -Be 1
+            $lines | Should -Contain 'NÄCHSTE SCHRITTE'
+        }
+    }
+}
+
+Describe 'Concise normal completion summaries (task 2)' {
+    BeforeAll {
+        function Get-CompletionLine {
+            param([object[]] $Output)
+
+            return @(Get-CapturedConsoleLines -Output $Output | ForEach-Object { $_.Trim() })
+        }
+
+        function New-CompletionOutcome {
+            param(
+                [hashtable] $Property = @{}
+            )
+
+            return [pscustomobject] $Property
+        }
+    }
+
+    BeforeEach {
+        $script:ConsoleLastLineKind = 'Text'
+        $script:ConsoleWidthOverride = 400
+        $script:DiagnosticOutput = $false
+    }
+
+    AfterEach {
+        $script:ConsoleWidthOverride = 400
+        $script:DiagnosticOutput = $false
+    }
+
+    Context 'outcome classification and precedence' {
+        It 'classifies a fully successful run as Erfolgreich' {
+            $metric = @{ Failed = 0; Blocked = 0; Partial = 0; Pending = 0; Skipped = 0; Succeeded = 2; NoAction = 0; Found = 2 }
+
+            Get-GovernanceCompletionOutcome -Metric $metric | Should -BeExactly 'Erfolgreich'
+        }
+
+        It 'classifies a mixed run with one failure and one success as Teilweise erfolgreich' {
+            $metric = @{ Failed = 1; Blocked = 0; Partial = 0; Pending = 0; Skipped = 0; Succeeded = 1; NoAction = 0; Found = 2 }
+
+            Get-GovernanceCompletionOutcome -Metric $metric | Should -BeExactly 'Teilweise erfolgreich'
+        }
+
+        It 'classifies a run with only failures as Fehlgeschlagen' {
+            $metric = @{ Failed = 2; Blocked = 0; Partial = 0; Pending = 0; Skipped = 0; Succeeded = 0; NoAction = 0; Found = 2 }
+
+            Get-GovernanceCompletionOutcome -Metric $metric | Should -BeExactly 'Fehlgeschlagen'
+        }
+
+        It 'classifies blocked work without success as Blockiert and with success as Teilweise erfolgreich' {
+            $blockedOnly = @{ Failed = 0; Blocked = 2; Partial = 0; Pending = 0; Skipped = 0; Succeeded = 0; NoAction = 0; Found = 2 }
+            $blockedMixed = @{ Failed = 0; Blocked = 1; Partial = 0; Pending = 0; Skipped = 0; Succeeded = 1; NoAction = 0; Found = 2 }
+
+            Get-GovernanceCompletionOutcome -Metric $blockedOnly | Should -BeExactly 'Blockiert'
+            Get-GovernanceCompletionOutcome -Metric $blockedMixed | Should -BeExactly 'Teilweise erfolgreich'
+        }
+
+        It 'classifies pending approvals before skipped and no-action states' {
+            $metric = @{ Failed = 0; Blocked = 0; Partial = 0; Pending = 2; Skipped = 1; Succeeded = 0; NoAction = 1; Found = 3 }
+
+            Get-GovernanceCompletionOutcome -Metric $metric | Should -BeExactly 'Genehmigung ausstehend'
+        }
+
+        It 'classifies skipped work without success as Übersprungen' {
+            $metric = @{ Failed = 0; Blocked = 0; Partial = 0; Pending = 0; Skipped = 2; Succeeded = 0; NoAction = 0; Found = 2 }
+
+            Get-GovernanceCompletionOutcome -Metric $metric | Should -BeExactly 'Übersprungen'
+        }
+
+        It 'classifies a genuine no-action run as Keine Änderungen erforderlich' {
+            $metric = @{ Failed = 0; Blocked = 0; Partial = 0; Pending = 0; Skipped = 0; Succeeded = 0; NoAction = 1; Found = 1 }
+
+            Get-GovernanceCompletionOutcome -Metric $metric | Should -BeExactly 'Keine Änderungen erforderlich'
+        }
+
+        It 'classifies an empty read-only inventory as Keine Ergebnisse' {
+            $metric = @{ Failed = 0; Blocked = 0; Partial = 0; Pending = 0; Skipped = 0; Succeeded = 0; NoAction = 0; Found = 0 }
+
+            Get-GovernanceCompletionOutcome -Metric $metric | Should -BeExactly 'Keine Ergebnisse'
+        }
+
+        It 'uses operation-specific vocabulary for comparison and cleanup' {
+            $noAction = @{ Failed = 0; Blocked = 0; Partial = 0; Pending = 0; Skipped = 0; Succeeded = 0; NoAction = 1; Found = 1 }
+            $actionable = @{ Failed = 0; Blocked = 0; Partial = 0; Pending = 0; Skipped = 0; Succeeded = 1; NoAction = 0; Found = 1 }
+
+            Get-GovernanceCompletionOutcome -Metric $noAction -Vocabulary @{ NoAction = 'Keine Abweichungen' } |
+                Should -BeExactly 'Keine Abweichungen'
+            Get-GovernanceCompletionOutcome -Metric $actionable -Vocabulary @{ Success = 'Handlungsbedarf' } |
+                Should -BeExactly 'Handlungsbedarf'
+            Get-GovernanceCompletionOutcome -Metric $noAction -Vocabulary @{ NoAction = 'Keine Bereinigung erforderlich' } |
+                Should -BeExactly 'Keine Bereinigung erforderlich'
+        }
+    }
+
+    Context 'shared completion formatter' {
+        It 'renders the outcome line directly below the operation line' {
+            $ui = New-FakeHostUi -Answers @('H')
+            $summary = @(
+                Format-GovernanceCompletionSummaryItem -Label 'Templates gefunden' -Count 7
+            )
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Governance Policy Templates anzeigen' -Outcome 'Erfolgreich' -Summary $summary -HostUi $ui *>&1
+            )
+            $lines = @(Get-CompletionLine -Output $captured)
+
+            $lines | Should -Contain 'AUSGABE ABGESCHLOSSEN'
+            $lines | Should -Contain 'Vorgang: Governance Policy Templates anzeigen'
+            $lines | Should -Contain 'Ergebnis: Erfolgreich'
+            $lines | Should -Contain 'Templates gefunden: 7'
+            $lines.IndexOf('Vorgang: Governance Policy Templates anzeigen') |
+                Should -BeLessThan $lines.IndexOf('Ergebnis: Erfolgreich')
+            $lines.IndexOf('Ergebnis: Erfolgreich') |
+                Should -BeLessThan $lines.IndexOf('Templates gefunden: 7')
+            $lines | Should -Contain '[H] Hauptmenü'
+        }
+
+        It 'omits optional zero counters and keeps mandatory counters visible' {
+            $ui = New-FakeHostUi -Answers @('H')
+            $summary = @(
+                Format-GovernanceCompletionSummaryItem -Label 'Member geprüft' -Count 1
+                Format-GovernanceCompletionSummaryItem -Label 'Member aktualisiert' -Count 0 -Optional
+                Format-GovernanceCompletionSummaryItem -Label 'Blockierte Elemente' -Count 0 -Optional
+            )
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Test' -Outcome 'Keine Änderungen erforderlich' -Summary $summary -HostUi $ui *>&1
+            )
+            $lines = @(Get-CompletionLine -Output $captured)
+
+            $lines | Should -Contain 'Member geprüft: 1'
+            @($lines | Where-Object { $_ -like 'Member aktualisiert:*' }).Count | Should -Be 0
+            @($lines | Where-Object { $_ -like 'Blockierte Elemente:*' }).Count | Should -Be 0
+        }
+
+        It 'keeps nonzero optional counters visible' {
+            $ui = New-FakeHostUi -Answers @('H')
+            $summary = @(
+                Format-GovernanceCompletionSummaryItem -Label 'Member geprüft' -Count 2
+                Format-GovernanceCompletionSummaryItem -Label 'Blockierte Elemente' -Count 3 -Optional
+            )
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Test' -Outcome 'Blockiert' -Summary $summary -HostUi $ui *>&1
+            )
+            $lines = @(Get-CompletionLine -Output $captured)
+
+            (Get-CounterItem $lines) | Should -Contain 'Blockierte Elemente: 3'
+        }
+
+        It 'renders the completion block within <Width> columns' -ForEach @(
+            @{ Width = 80 }
+            @{ Width = 100 }
+            @{ Width = 120 }
+        ) {
+            $script:ConsoleWidthOverride = $Width
+            $ui = New-FakeHostUi -Answers @('H')
+            $summary = @(
+                Format-GovernanceCompletionSummaryItem -Label 'Member geprüft' -Count 12
+                Format-GovernanceCompletionSummaryItem -Label 'Member aktualisiert' -Count 4 -Optional
+                Format-GovernanceCompletionSummaryItem -Label 'Beziehungen aktualisiert' -Count 9 -Optional
+                Format-GovernanceCompletionSummaryItem -Label 'Offene Requests' -Count 2 -Optional
+                Format-GovernanceCompletionSummaryItem -Label 'Blockierte Elemente' -Count 1 -Optional
+            )
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Governance-Beziehungen aktualisieren' -Outcome 'Teilweise erfolgreich' -Summary $summary -HostUi $ui *>&1
+            )
+            $raw = @(Get-CapturedConsoleLines -Output $captured)
+
+            @($raw | Where-Object { $_.Length -gt $Width }).Count | Should -Be 0
+        }
+
+        It 'does not repeat the no-action message inside the completion block' {
+            $ui = New-FakeHostUi -Answers @('H')
+            $summary = @(
+                Format-GovernanceCompletionSummaryItem -Label 'Member geprüft' -Count 1
+            )
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Governance-Beziehungen aktualisieren' -Outcome 'Keine Änderungen erforderlich' -Summary $summary -HostUi $ui *>&1
+            )
+            $lines = @(Get-CompletionLine -Output $captured)
+
+            @($lines | Where-Object { $_ -eq 'Keine Änderungen erforderlich.' }).Count | Should -Be 0
+            $lines | Should -Contain 'Ergebnis: Keine Änderungen erforderlich'
+        }
+    }
+
+    Context 'option 1 onboarding completion' {
+        It 'summarises a successful onboarding with created relationships' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @(
+                    New-GovernanceOnboardingResult -MemberName 'Member 1' -MemberTenantFqdn 'member1.example.com' -Status 'Onboarded' -RelationshipsVerified 3
+                    New-GovernanceOnboardingResult -MemberName 'Member 2' -MemberTenantFqdn 'member2.example.com' -Status 'Onboarded' -RelationshipsVerified 3
+                )
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '1' -Outcome $outcome
+            $counts = @{}
+
+            foreach ($entry in @($presentation.Summary)) {
+                $counts[[string] $entry.Label] = [int] $entry.Count
+            }
+
+            $presentation.Outcome | Should -BeExactly 'Erfolgreich'
+            $counts['Member geprüft'] | Should -Be 2
+            $counts['Member onboardet'] | Should -Be 2
+            $counts['Beziehungen erstellt'] | Should -Be 6
+        }
+
+        It 'reports pending onboarding as Genehmigung ausstehend' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @(
+                    New-GovernanceOnboardingResult -MemberName 'Member 1' -MemberTenantFqdn 'member1.example.com' -Status 'PendingOnboarding' -Reason 'RolePropagationPending'
+                )
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '1' -Outcome $outcome
+
+            $presentation.Outcome | Should -BeExactly 'Genehmigung ausstehend'
+        }
+
+        It 'keeps a failed Member visible and never reports success' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @(
+                    New-GovernanceOnboardingResult -MemberName 'Member 1' -MemberTenantFqdn 'member1.example.com' -Status 'Failed' -Error 'Failure'
+                )
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '1' -Outcome $outcome
+            $counts = @{}
+
+            foreach ($entry in @($presentation.Summary)) {
+                $counts[[string] $entry.Label] = [int] $entry.Count
+            }
+
+            $presentation.Outcome | Should -BeExactly 'Fehlgeschlagen'
+            $counts['Fehlgeschlagen'] | Should -Be 1
+        }
+
+        It 'reports a mixed onboarding as Teilweise erfolgreich' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @(
+                    New-GovernanceOnboardingResult -MemberName 'Member 1' -MemberTenantFqdn 'member1.example.com' -Status 'Onboarded' -RelationshipsVerified 1
+                    New-GovernanceOnboardingResult -MemberName 'Member 2' -MemberTenantFqdn 'member2.example.com' -Status 'Failed' -Error 'Failure'
+                )
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '1' -Outcome $outcome
+
+            $presentation.Outcome | Should -BeExactly 'Teilweise erfolgreich'
+        }
+    }
+
+    Context 'option 2 template inventory completion' {
+        It 'counts the complete inventory by template state' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @(
+                    [pscustomobject]@{ TemplateManagementState = 'ManagedTemplate' }
+                    [pscustomobject]@{ TemplateManagementState = 'ManagedTemplate' }
+                    [pscustomobject]@{ TemplateManagementState = 'UntrackedTemplate' }
+                    [pscustomobject]@{ TemplateManagementState = 'DefaultTemplate' }
+                )
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '2' -Outcome $outcome
+            $counts = @{}
+
+            foreach ($entry in @($presentation.Summary)) {
+                $counts[[string] $entry.Label] = [int] $entry.Count
+            }
+
+            $presentation.Outcome | Should -BeExactly 'Erfolgreich'
+            $counts['Templates gefunden'] | Should -Be 4
+            $counts['Verwaltet'] | Should -Be 2
+            $counts['Nicht nachverfolgt'] | Should -Be 1
+            $counts['System'] | Should -Be 1
+        }
+
+        It 'reports an empty inventory as Keine Ergebnisse' {
+            $outcome = New-CompletionOutcome -Property @{ Output = @() }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '2' -Outcome $outcome
+
+            $presentation.Outcome | Should -BeExactly 'Keine Ergebnisse'
+        }
+
+        It 'keeps malformed template data visible as a counter' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @(
+                    [pscustomobject]@{ TemplateManagementState = 'ManagedTemplate' }
+                    [pscustomobject]@{ TemplateManagementState = 'MalformedManagedTemplate' }
+                )
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '2' -Outcome $outcome
+            $counts = @{}
+
+            foreach ($entry in @($presentation.Summary)) {
+                $counts[[string] $entry.Label] = [int] $entry.Count
+            }
+
+            $counts['Fehlerhafte Daten'] | Should -Be 1
+        }
+    }
+
+    Context 'option 3 relationship inventory completion' {
+        It 'separates relationship, configured Member and unconfigured tenant counts' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @(
+                    [pscustomobject]@{ RelationshipId = 'rel-1'; GovernedTenantId = 'id-1'; MemberConfigurationState = 'Konfiguriert' }
+                    [pscustomobject]@{ RelationshipId = 'rel-2'; GovernedTenantId = 'id-1'; MemberConfigurationState = 'Konfiguriert' }
+                    [pscustomobject]@{ RelationshipId = 'rel-3'; GovernedTenantId = 'id-2'; MemberConfigurationState = 'Nicht konfiguriert' }
+                )
+                SelectedMember = $null
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '3' -Outcome $outcome
+            $counts = @{}
+
+            foreach ($entry in @($presentation.Summary)) {
+                $counts[[string] $entry.Label] = [int] $entry.Count
+            }
+
+            $presentation.Outcome | Should -BeExactly 'Erfolgreich'
+            $counts['Beziehungen gefunden'] | Should -Be 3
+            $counts['Konfigurierte Tenants'] | Should -Be 1
+            $counts['Nicht konfigurierte Tenants'] | Should -Be 1
+        }
+
+        It 'reports an empty relationship inventory as Keine Ergebnisse' {
+            $outcome = New-CompletionOutcome -Property @{ Output = @(); SelectedMember = $null }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '3' -Outcome $outcome
+
+            $presentation.Outcome | Should -BeExactly 'Keine Ergebnisse'
+        }
+
+        It 'keeps ambiguous Member configurations visible' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @(
+                    [pscustomobject]@{ RelationshipId = 'rel-1'; GovernedTenantId = 'id-1'; MemberConfigurationState = 'Mehrdeutig' }
+                )
+                SelectedMember = $null
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '3' -Outcome $outcome
+            $counts = @{}
+
+            foreach ($entry in @($presentation.Summary)) {
+                $counts[[string] $entry.Label] = [int] $entry.Count
+            }
+
+            $counts['Mehrdeutige Tenants'] | Should -Be 1
+        }
+    }
+
+    Context 'option 4 comparison completion' {
+        It 'reports Keine Abweichungen for a completely current comparison' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @([pscustomobject]@{ AssessmentState = 'Maintenance' })
+                ProcessedMembers = 1
+                ActionableMembers = 0
+                OnboardingRequiredMembers = 0
+                PendingOnboardingMembers = 0
+                FailedMembers = 0
+                Missing = 0
+                Stale = 0
+                PendingRequest = 0
+                Orphan = 0
+                Empty = 0
+                OtherGroup = 0
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '4' -Outcome $outcome
+
+            $presentation.Outcome | Should -BeExactly 'Keine Abweichungen'
+        }
+
+        It 'reports Handlungsbedarf with stale and missing relationship counts' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @([pscustomobject]@{ AssessmentState = 'Maintenance' })
+                ProcessedMembers = 2
+                ActionableMembers = 2
+                OnboardingRequiredMembers = 0
+                PendingOnboardingMembers = 0
+                FailedMembers = 0
+                Missing = 1
+                Stale = 3
+                PendingRequest = 0
+                Orphan = 0
+                Empty = 0
+                OtherGroup = 0
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '4' -Outcome $outcome
+            $counts = @{}
+
+            foreach ($entry in @($presentation.Summary)) {
+                $counts[[string] $entry.Label] = [int] $entry.Count
+            }
+
+            $presentation.Outcome | Should -BeExactly 'Handlungsbedarf'
+            $counts['Member geprüft'] | Should -Be 2
+
+            # Der Abschlussblock fasst nur den Vorgang zusammen; die Vergleichsbefunde erklärt der Vergleichsbericht.
+            $counts.ContainsKey('Veraltete Beziehungen') | Should -BeFalse
+            $counts.ContainsKey('Fehlende Beziehungen') | Should -BeFalse
+            $counts.ContainsKey('Member mit Handlungsbedarf') | Should -BeFalse
+        }
+
+        It 'never reports Keine Abweichungen when Orphan or Empty findings exist' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @([pscustomobject]@{ AssessmentState = 'Maintenance' })
+                ProcessedMembers = 1
+                ActionableMembers = 1
+                OnboardingRequiredMembers = 0
+                PendingOnboardingMembers = 0
+                FailedMembers = 0
+                Missing = 0
+                Stale = 0
+                PendingRequest = 0
+                Orphan = 1
+                Empty = 1
+                OtherGroup = 0
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '4' -Outcome $outcome
+            $counts = @{}
+
+            foreach ($entry in @($presentation.Summary)) {
+                $counts[[string] $entry.Label] = [int] $entry.Count
+            }
+
+            $presentation.Outcome | Should -BeExactly 'Handlungsbedarf'
+            $counts['Member geprüft'] | Should -Be 1
+            $counts.ContainsKey('Verwaiste Beziehungen') | Should -BeFalse
+            $counts.ContainsKey('Leere Beziehungen') | Should -BeFalse
+        }
+
+        It 'keeps OtherGroup findings visible without treating them as work' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @([pscustomobject]@{ AssessmentState = 'Maintenance' })
+                ProcessedMembers = 1
+                ActionableMembers = 0
+                OnboardingRequiredMembers = 0
+                PendingOnboardingMembers = 0
+                FailedMembers = 0
+                Missing = 0
+                Stale = 0
+                PendingRequest = 0
+                Orphan = 0
+                Empty = 0
+                OtherGroup = 2
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '4' -Outcome $outcome
+            $counts = @{}
+
+            foreach ($entry in @($presentation.Summary)) {
+                $counts[[string] $entry.Label] = [int] $entry.Count
+            }
+
+            $presentation.Outcome | Should -BeExactly 'Keine Abweichungen'
+            $counts['Member geprüft'] | Should -Be 1
+            $counts.ContainsKey('Andere Gruppe') | Should -BeFalse
+        }
+
+        It 'reports a failed assessment as Fehlgeschlagen and keeps the failure count' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @([pscustomobject]@{ AssessmentState = 'Failed' })
+                ProcessedMembers = 1
+                ActionableMembers = 0
+                OnboardingRequiredMembers = 0
+                PendingOnboardingMembers = 0
+                FailedMembers = 1
+                Missing = 0
+                Stale = 0
+                PendingRequest = 0
+                Orphan = 0
+                Empty = 0
+                OtherGroup = 0
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '4' -Outcome $outcome
+            $counts = @{}
+
+            foreach ($entry in @($presentation.Summary)) {
+                $counts[[string] $entry.Label] = [int] $entry.Count
+            }
+
+            $presentation.Outcome | Should -BeExactly 'Fehlgeschlagen'
+            $counts['Member geprüft'] | Should -Be 1
+            $counts.ContainsKey('Fehlgeschlagene Member') | Should -BeFalse
+        }
+    }
+
+    Context 'option 5 update completion' {
+        It 'reports Keine Änderungen erforderlich for a completely current Member' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @([pscustomobject]@{ Status = 'Current' })
+                ProcessedMembers = 1
+                UpdatedMembers = 0
+                CurrentMembers = 1
+                PartiallyUpdatedMembers = 0
+                PendingApprovalMembers = 0
+                SkippedMembers = 0
+                BlockedMembers = 0
+                BlockedItems = 0
+                ExcludedItems = 0
+                FailedMembers = 0
+                RequestsStillPending = 0
+                RelationshipsVerified = 0
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '5' -Outcome $outcome
+
+            $presentation.Outcome | Should -BeExactly 'Keine Änderungen erforderlich'
+        }
+
+        It 'reports a successful update with updated Members and verified relationships' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @([pscustomobject]@{ Status = 'Updated' })
+                ProcessedMembers = 2
+                UpdatedMembers = 2
+                CurrentMembers = 0
+                PartiallyUpdatedMembers = 0
+                PendingApprovalMembers = 0
+                SkippedMembers = 0
+                BlockedMembers = 0
+                BlockedItems = 0
+                ExcludedItems = 0
+                FailedMembers = 0
+                RequestsStillPending = 0
+                RelationshipsVerified = 3
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '5' -Outcome $outcome
+            $counts = @{}
+
+            foreach ($entry in @($presentation.Summary)) {
+                $counts[[string] $entry.Label] = [int] $entry.Count
+            }
+
+            $presentation.Outcome | Should -BeExactly 'Erfolgreich'
+            $counts['Member aktualisiert'] | Should -Be 2
+            $counts['Beziehungen aktualisiert'] | Should -Be 3
+        }
+
+        It 'reports pending approval when requests remain open' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @([pscustomobject]@{ Status = 'PendingApproval' })
+                ProcessedMembers = 1
+                UpdatedMembers = 0
+                CurrentMembers = 0
+                PartiallyUpdatedMembers = 0
+                PendingApprovalMembers = 1
+                SkippedMembers = 0
+                BlockedMembers = 0
+                BlockedItems = 0
+                ExcludedItems = 0
+                FailedMembers = 0
+                RequestsStillPending = 2
+                RelationshipsVerified = 0
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '5' -Outcome $outcome
+            $counts = @{}
+
+            foreach ($entry in @($presentation.Summary)) {
+                $counts[[string] $entry.Label] = [int] $entry.Count
+            }
+
+            $presentation.Outcome | Should -BeExactly 'Genehmigung ausstehend'
+            $counts['Offene Requests'] | Should -Be 2
+        }
+
+        It 'reports blocked work and keeps the blocked item count visible' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @([pscustomobject]@{ Status = 'Blocked' })
+                ProcessedMembers = 1
+                UpdatedMembers = 0
+                CurrentMembers = 0
+                PartiallyUpdatedMembers = 0
+                PendingApprovalMembers = 0
+                SkippedMembers = 0
+                BlockedMembers = 1
+                BlockedItems = 2
+                ExcludedItems = 0
+                FailedMembers = 0
+                RequestsStillPending = 0
+                RelationshipsVerified = 0
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '5' -Outcome $outcome
+            $counts = @{}
+
+            foreach ($entry in @($presentation.Summary)) {
+                $counts[[string] $entry.Label] = [int] $entry.Count
+            }
+
+            $presentation.Outcome | Should -BeExactly 'Blockiert'
+            $counts['Blockierte Elemente'] | Should -Be 2
+        }
+
+        It 'reports a failed Member as Fehlgeschlagen' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @([pscustomobject]@{ Status = 'Failed' })
+                ProcessedMembers = 1
+                UpdatedMembers = 0
+                CurrentMembers = 0
+                PartiallyUpdatedMembers = 0
+                PendingApprovalMembers = 0
+                SkippedMembers = 0
+                BlockedMembers = 0
+                BlockedItems = 0
+                ExcludedItems = 0
+                FailedMembers = 1
+                RequestsStillPending = 0
+                RelationshipsVerified = 0
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '5' -Outcome $outcome
+
+            $presentation.Outcome | Should -BeExactly 'Fehlgeschlagen'
+        }
+
+        It 'reports partial success when one Member updated and one failed' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @([pscustomobject]@{ Status = 'Updated' }, [pscustomobject]@{ Status = 'Failed' })
+                ProcessedMembers = 2
+                UpdatedMembers = 1
+                CurrentMembers = 0
+                PartiallyUpdatedMembers = 0
+                PendingApprovalMembers = 0
+                SkippedMembers = 0
+                BlockedMembers = 0
+                BlockedItems = 0
+                ExcludedItems = 0
+                FailedMembers = 1
+                RequestsStillPending = 0
+                RelationshipsVerified = 1
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '5' -Outcome $outcome
+
+            $presentation.Outcome | Should -BeExactly 'Teilweise erfolgreich'
+        }
+
+        It 'keeps OtherGroup exclusions visible without treating them as failures' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @([pscustomobject]@{ Status = 'Current' })
+                ProcessedMembers = 1
+                UpdatedMembers = 0
+                CurrentMembers = 1
+                PartiallyUpdatedMembers = 0
+                PendingApprovalMembers = 0
+                SkippedMembers = 0
+                BlockedMembers = 0
+                BlockedItems = 0
+                ExcludedItems = 2
+                FailedMembers = 0
+                RequestsStillPending = 0
+                RelationshipsVerified = 0
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '5' -Outcome $outcome
+            $counts = @{}
+
+            foreach ($entry in @($presentation.Summary)) {
+                $counts[[string] $entry.Label] = [int] $entry.Count
+            }
+
+            $counts['Ausgeschlossene Elemente'] | Should -Be 2
+        }
+    }
+
+    Context 'option 6 cleanup completion' {
+        It 'reports a verified termination as Erfolgreich' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @([pscustomobject]@{ Status = 'Terminated' })
+                ProcessedMembers = 1
+                CleanedMembers = 1
+                PartiallyCleanedMembers = 0
+                TerminatedRelationships = 2
+                DeclinedCandidates = 0
+                BlockedItems = 0
+                StateChangedCandidates = 0
+                UnverifiedTerminations = 0
+                FailedCandidates = 0
+                NotAttemptedCandidates = 0
+                MembersWithoutCandidates = 0
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '6' -Outcome $outcome
+            $counts = @{}
+
+            foreach ($entry in @($presentation.Summary)) {
+                $counts[[string] $entry.Label] = [int] $entry.Count
+            }
+
+            $presentation.Outcome | Should -BeExactly 'Erfolgreich'
+            $counts['Member bereinigt'] | Should -Be 1
+            $counts['Beziehungen beendet'] | Should -Be 2
+        }
+
+        It 'never counts an unverified termination as a verified termination' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @([pscustomobject]@{ Status = 'PartiallyTerminated' })
+                ProcessedMembers = 1
+                CleanedMembers = 0
+                PartiallyCleanedMembers = 1
+                TerminatedRelationships = 1
+                DeclinedCandidates = 0
+                BlockedItems = 0
+                StateChangedCandidates = 0
+                UnverifiedTerminations = 1
+                FailedCandidates = 0
+                NotAttemptedCandidates = 0
+                MembersWithoutCandidates = 0
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '6' -Outcome $outcome
+            $counts = @{}
+
+            foreach ($entry in @($presentation.Summary)) {
+                $counts[[string] $entry.Label] = [int] $entry.Count
+            }
+
+            $presentation.Outcome | Should -BeExactly 'Teilweise erfolgreich'
+            $counts['Beziehungen beendet'] | Should -Be 1
+            $counts['Beendigungen nicht verifiziert'] | Should -Be 1
+        }
+
+        It 'reports blocked candidates as Blockiert and keeps the reason count' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @([pscustomobject]@{ Status = 'Blocked' })
+                ProcessedMembers = 1
+                CleanedMembers = 0
+                PartiallyCleanedMembers = 0
+                TerminatedRelationships = 0
+                DeclinedCandidates = 0
+                BlockedItems = 1
+                StateChangedCandidates = 0
+                UnverifiedTerminations = 0
+                FailedCandidates = 0
+                NotAttemptedCandidates = 0
+                MembersWithoutCandidates = 0
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '6' -Outcome $outcome
+            $counts = @{}
+
+            foreach ($entry in @($presentation.Summary)) {
+                $counts[[string] $entry.Label] = [int] $entry.Count
+            }
+
+            $presentation.Outcome | Should -BeExactly 'Blockiert'
+            $counts['Blockierte Elemente'] | Should -Be 1
+        }
+
+        It 'reports Keine Bereinigung erforderlich when no candidates exist' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @([pscustomobject]@{ Status = 'NoCandidates' })
+                ProcessedMembers = 1
+                CleanedMembers = 0
+                PartiallyCleanedMembers = 0
+                TerminatedRelationships = 0
+                DeclinedCandidates = 0
+                BlockedItems = 0
+                StateChangedCandidates = 0
+                UnverifiedTerminations = 0
+                FailedCandidates = 0
+                NotAttemptedCandidates = 0
+                MembersWithoutCandidates = 1
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '6' -Outcome $outcome
+
+            $presentation.Outcome | Should -BeExactly 'Keine Bereinigung erforderlich'
+        }
+
+        It 'keeps declined and changed-state candidates visible' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @([pscustomobject]@{ Status = 'Declined' })
+                ProcessedMembers = 1
+                CleanedMembers = 0
+                PartiallyCleanedMembers = 0
+                TerminatedRelationships = 0
+                DeclinedCandidates = 1
+                BlockedItems = 0
+                StateChangedCandidates = 1
+                UnverifiedTerminations = 0
+                FailedCandidates = 0
+                NotAttemptedCandidates = 0
+                MembersWithoutCandidates = 0
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '6' -Outcome $outcome
+            $counts = @{}
+
+            foreach ($entry in @($presentation.Summary)) {
+                $counts[[string] $entry.Label] = [int] $entry.Count
+            }
+
+            $presentation.Outcome | Should -BeExactly 'Übersprungen'
+            $counts['Abgelehnte Kandidaten'] | Should -Be 1
+            $counts['Status geändert'] | Should -Be 1
+        }
+
+        It 'reports a failed termination as Fehlgeschlagen' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @([pscustomobject]@{ Status = 'Failed' })
+                ProcessedMembers = 1
+                CleanedMembers = 0
+                PartiallyCleanedMembers = 0
+                TerminatedRelationships = 0
+                DeclinedCandidates = 0
+                BlockedItems = 0
+                StateChangedCandidates = 0
+                UnverifiedTerminations = 0
+                FailedCandidates = 1
+                NotAttemptedCandidates = 0
+                MembersWithoutCandidates = 0
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '6' -Outcome $outcome
+
+            $presentation.Outcome | Should -BeExactly 'Fehlgeschlagen'
+        }
+    }
+
+    Context 'regression of unchanged behaviour' {
+        It 'returns no presentation for operations outside the visible range' {
+            $outcome = New-CompletionOutcome -Property @{ Output = @() }
+
+            Get-GovernanceOperationCompletionPresentation -Selection '7' -Outcome $outcome | Should -BeNullOrEmpty
+            Get-GovernanceOperationCompletionPresentation -Selection '9' -Outcome $outcome | Should -BeNullOrEmpty
+        }
+
+        It 'keeps the structured result objects unchanged after building the presentation' {
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @(
+                    New-GovernanceOnboardingResult -MemberName 'Member 1' -MemberTenantFqdn 'member1.example.com' -Status 'Onboarded' -RelationshipsVerified 2
+                )
+                ProcessedMembers = 1
+            }
+            $before = $outcome | ConvertTo-Json -Depth 10 -Compress
+
+            $null = Get-GovernanceOperationCompletionPresentation -Selection '1' -Outcome $outcome
+
+            ($outcome | ConvertTo-Json -Depth 10 -Compress) | Should -BeExactly $before
+        }
+
+        It 'never calls Microsoft Graph while building or rendering the completion' {
+            Mock Invoke-Graph { throw 'Completion presentation must not call Graph.' }
+            Mock Connect-GovernanceTenant { throw 'Completion presentation must not authenticate.' }
+            $outcome = New-CompletionOutcome -Property @{
+                Output = @([pscustomobject]@{ Status = 'Current' })
+                ProcessedMembers = 1
+                CurrentMembers = 1
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '5' -Outcome $outcome
+            $ui = New-FakeHostUi -Answers @('H')
+
+            $null = @(
+                Show-GovernanceOperationCompletion -OperationName 'Test' -Outcome $presentation.Outcome -Summary $presentation.Summary -HostUi $ui *>&1
+            )
+
+            Should -Invoke Invoke-Graph -Times 0 -Exactly
+            Should -Invoke Connect-GovernanceTenant -Times 0 -Exactly
+        }
+
+        It 'keeps the option 5 concise no-action result free of the duplicated notice when suppressed' {
+            $results = @(
+                [pscustomobject]@{
+                    MemberName            = 'Member 1'
+                    MemberTenantFqdn      = 'member1.example.com'
+                    MemberTenantId        = '00000000-0000-0000-0000-0000000000b2'
+                    Status                = 'Current'
+                    UpdatesRequired       = 0
+                    RequestsStillPending  = 0
+                    RelationshipsVerified = 0
+                    BlockedItems          = 0
+                    ExcludedItems         = 0
+                    Error                 = ''
+                    Items                 = @([pscustomobject]@{ State = 'Current' })
+                }
+            )
+            $captured = @(Write-GovernanceMaintenanceUpdateSummary -Result $results -SuppressNoActionNotice *>&1)
+            $lines = @(Get-CompletionLine -Output $captured)
+
+            $lines | Should -Contain 'AKTUALISIERUNGSERGEBNIS'
+            (Get-CounterItem $lines) | Should -Contain 'Member geprüft: 1'
+            @($lines | Where-Object { $_ -eq 'Keine Änderungen erforderlich.' }).Count | Should -Be 0
+        }
+
+        It 'keeps the option 5 concise no-action notice by default' {
+            $results = @(
+                [pscustomobject]@{
+                    MemberName            = 'Member 1'
+                    MemberTenantFqdn      = 'member1.example.com'
+                    MemberTenantId        = '00000000-0000-0000-0000-0000000000b2'
+                    Status                = 'Current'
+                    UpdatesRequired       = 0
+                    RequestsStillPending  = 0
+                    RelationshipsVerified = 0
+                    BlockedItems          = 0
+                    ExcludedItems         = 0
+                    Error                 = ''
+                    Items                 = @([pscustomobject]@{ State = 'Current' })
+                }
+            )
+            $captured = @(Write-GovernanceMaintenanceUpdateSummary -Result $results *>&1)
+            $lines = @(Get-CompletionLine -Output $captured)
+
+            $lines | Should -Contain 'Keine Änderungen erforderlich.'
+        }
+    }
+}
+
+Describe 'Interactive Ausgabedetails (task 3)' {
+    BeforeAll {
+        function Get-DetailLine {
+            param([object[]] $Output)
+
+            return @(Get-CapturedConsoleLines -Output $Output | ForEach-Object { $_.Trim() })
+        }
+
+        function New-DetailTemplate {
+            param(
+                [string] $Id = 'tpl-1',
+                [string] $DisplayName = 'Bnk-Tier0-01',
+                [int] $Version = 4,
+                [string] $State = 'ManagedTemplate',
+                [object[]] $Role = @(),
+                [object[]] $Application = @()
+            )
+
+            return [pscustomobject]@{
+                Id                                     = $Id
+                DisplayName                            = $DisplayName
+                Description                            = 'Testtemplate'
+                Version                                = $Version
+                Tier                                   = 'Tier0'
+                Part                                   = 1
+                TemplateManagementState                = $State
+                ManagedPrefix                          = 'Bnk'
+                ManagedGroup                           = 'Bnk'
+                RoleAssignmentsAvailable               = $true
+                RoleAssignmentsState                   = 'Available'
+                RoleAssignmentsIssue                   = ''
+                ApplicationAssignmentsAvailable        = $true
+                ApplicationAssignmentsState            = 'Available'
+                ApplicationAssignmentsIssue            = ''
+                delegatedAdministrationRoleAssignments = [object[]] $Role
+                multiTenantApplicationsToProvision     = [object[]] $Application
+                OriginalObject                         = [pscustomobject]@{ id = $Id }
+            }
+        }
+
+        function New-DetailRelationship {
+            param(
+                [string] $RelationshipId = 'rel-1',
+                [string] $GovernedTenantId = '00000000-0000-0000-0000-0000000000b2',
+                [string] $GovernedTenantName = 'Member 1',
+                [string] $MemberName = 'Member 1',
+                [string] $MemberTenantFqdn = 'member1.example.com',
+                [string] $ConfigurationState = 'Konfiguriert',
+                [string] $TemplateId = 'tpl-1',
+                [string] $TemplateName = 'Bnk-Tier0-01',
+                [int] $Version = 4,
+                [string] $Status = 'active'
+            )
+
+            return [pscustomobject]@{
+                RelationshipId            = $RelationshipId
+                Status                    = $Status
+                DisplayName               = $TemplateName
+                GoverningTenantId         = '00000000-0000-0000-0000-0000000000a1'
+                GovernedTenantId          = $GovernedTenantId
+                GovernedTenantName        = $GovernedTenantName
+                MemberName                = $MemberName
+                MemberTenantFqdn          = $MemberTenantFqdn
+                MemberOrder               = 1
+                PolicyTemplateId          = $TemplateId
+                PolicyTemplateDisplayName = $TemplateName
+                PolicyTemplateVersion     = $Version
+                CreatedDateTime           = [DateTime]::UtcNow
+                RelationshipType          = 'governance'
+                CreatedType               = 'default'
+                DelegatedRoleSnapshot     = @()
+                ApplicationSnapshot       = @()
+                MemberConfigurationState  = $ConfigurationState
+                TemplateManagementState   = 'ManagedTemplate'
+                TemplateExists            = $true
+                IsSystemRelationship      = $false
+                OriginalObject            = [pscustomobject]@{ id = $RelationshipId }
+            }
+        }
+    }
+
+    Context 'completion navigation' {
+        It 'offers [D] Ausgabedetails above [H] Hauptmenü for the visible operations 1 to 6' -ForEach @(
+            '1', '2', '3', '4', '5', '6'
+        ) {
+            $ui = New-FakeHostUi -Answers @('H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Test' -Selection $_ -Result ([pscustomobject]@{ Output = @() }) -HostUi $ui *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+
+            $lines | Should -Contain '[D] Ausgabedetails'
+            $lines | Should -Contain '[H] Hauptmenü'
+            $lines.IndexOf('[D] Ausgabedetails') | Should -BeLessThan $lines.IndexOf('[H] Hauptmenü')
+            $ui.ReadCount | Should -Be 1
+        }
+
+        It 'keeps the completion block without [D] for operations outside 1 to 6' -ForEach @(
+            '7', '8', '9', '10', '11', ''
+        ) {
+            $ui = New-FakeHostUi -Answers @('H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Test' -Selection $_ -ResultCount 1 -HostUi $ui *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+
+            $lines | Should -Not -Contain '[D] Ausgabedetails'
+            $lines | Should -Contain '[H] Hauptmenü'
+            $ui.ReadCount | Should -Be 1
+        }
+
+        It 'opens the details view on D and returns to the summary on Z without rerunning the operation' {
+            $ui = New-FakeHostUi -Answers @('D', 'Z', 'H')
+            $template = New-DetailTemplate
+            $result = [pscustomobject]@{ Output = @($template) }
+            $context = [pscustomobject]@{ GoverningTenantFqdn = 'master.example.com'; Template = @($template) }
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Governance Policy Templates anzeigen' -Outcome 'Erfolgreich' -Selection '2' -Result $result -Context $context -HostUi $ui *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+
+            @($lines | Where-Object { $_ -eq 'AUSGABEDETAILS' }).Count | Should -Be 1
+            @($lines | Where-Object { $_ -eq 'AUSGABE ABGESCHLOSSEN' }).Count | Should -Be 2
+            $lines | Should -Contain '[Z] Zurück zur Zusammenfassung'
+            $lines | Should -Contain '[H] Hauptmenü'
+            $lines | Should -Contain 'HAUPTMENÜ'
+            $ui.ReadCount | Should -Be 3
+        }
+
+        It 'alternates between summary and details repeatedly without rerunning the operation' {
+            $ui = New-FakeHostUi -Answers @('D', 'Z', 'D', 'Z', 'H')
+            $template = New-DetailTemplate
+            $result = [pscustomobject]@{ Output = @($template) }
+            $context = [pscustomobject]@{ GoverningTenantFqdn = 'master.example.com'; Template = @($template) }
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Governance Policy Templates anzeigen' -Selection '2' -Result $result -Context $context -HostUi $ui *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+
+            @($lines | Where-Object { $_ -eq 'AUSGABEDETAILS' }).Count | Should -Be 2
+            @($lines | Where-Object { $_ -eq 'AUSGABE ABGESCHLOSSEN' }).Count | Should -Be 3
+            $ui.ReadCount | Should -Be 5
+        }
+
+        It 'returns directly to the main menu from the details view on H' {
+            $ui = New-FakeHostUi -Answers @('D', 'H')
+            $template = New-DetailTemplate
+            $result = [pscustomobject]@{ Output = @($template) }
+            $context = [pscustomobject]@{ GoverningTenantFqdn = 'master.example.com'; Template = @($template) }
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Governance Policy Templates anzeigen' -Selection '2' -Result $result -Context $context -HostUi $ui *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+
+            $lines | Should -Contain 'HAUPTMENÜ'
+            @($lines | Where-Object { $_ -eq 'AUSGABE ABGESCHLOSSEN' }).Count | Should -Be 1
+            $ui.ReadCount | Should -Be 2
+        }
+
+        It 'repeats the summary prompt for invalid input and names both actions' {
+            $ui = New-FakeHostUi -Answers @('', 'x', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Test' -Selection '4' -Result ([pscustomobject]@{ Output = @() }) -HostUi $ui *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+
+            @($lines | Where-Object { $_ -match 'Bitte \[D\] für die Ausgabedetails oder \[H\] für das Hauptmenü eingeben\.' }).Count |
+                Should -Be 2
+            $ui.ReadCount | Should -Be 3
+        }
+
+        It 'repeats the details prompt for invalid input and names both actions' {
+            $ui = New-FakeHostUi -Answers @('D', 'x', 'Z', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Test' -Selection '4' -Result ([pscustomobject]@{ Output = @() }) -HostUi $ui *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+
+            @($lines | Where-Object { $_ -match 'Bitte \[Z\] für die Zusammenfassung oder \[H\] für das Hauptmenü eingeben\.' }).Count |
+                Should -Be 1
+            $ui.ReadCount | Should -Be 4
+        }
+
+        It 'keeps the existing [H] warning for operations without details' {
+            $ui = New-FakeHostUi -Answers @('', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Test' -ResultCount 0 -HostUi $ui *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+
+            @($lines | Where-Object { $_ -match 'Bitte \[H\] eingeben, um zum Hauptmenü zurückzukehren\.' }).Count | Should -Be 1
+        }
+    }
+
+    Context 'result retention and read-only rendering' {
+        It 'renders the retained result without rerunning the operation or reading Graph' {
+            $ui = New-FakeHostUi -Answers @('D', 'H')
+            $template = New-DetailTemplate
+            $result = [pscustomobject]@{ Output = @($template) }
+            $context = [pscustomobject]@{ GoverningTenantFqdn = 'master.example.com'; Template = @($template) }
+
+            Mock Invoke-AzureApiRequest { throw 'Graph must not be called from the details view.' }
+            Mock Invoke-GovernanceToolkitScript { throw 'No focused script may run from the details view.' }
+
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Governance Policy Templates anzeigen' -Selection '2' -Result $result -Context $context -HostUi $ui *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+
+            $lines | Should -Contain 'AUSGABEDETAILS'
+            Should -Invoke Invoke-AzureApiRequest -Times 0 -Exactly
+            Should -Invoke Invoke-GovernanceToolkitScript -Times 0 -Exactly
+        }
+
+        It 'does not mutate the retained structured result while rendering details' {
+            $ui = New-FakeHostUi -Answers @('D', 'Z', 'H')
+            $template = New-DetailTemplate
+            $result = [pscustomobject]@{ Output = @($template) }
+            $context = [pscustomobject]@{ GoverningTenantFqdn = 'master.example.com'; Template = @($template) }
+            $before = ($result | ConvertTo-Json -Depth 8 -Compress)
+
+            $null = @(
+                Show-GovernanceOperationCompletion -OperationName 'Governance Policy Templates anzeigen' -Selection '2' -Result $result -Context $context -HostUi $ui *>&1
+            )
+
+            ($result | ConvertTo-Json -Depth 8 -Compress) | Should -BeExactly $before
+            $result.Output.Count | Should -Be 1
+            $result.Output[0].Id | Should -BeExactly 'tpl-1'
+        }
+
+        It 'restores the operational detail gate after the details view' {
+            $ui = New-FakeHostUi -Answers @('D', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Test' -Selection '4' -Result ([pscustomobject]@{ Output = @() }) -HostUi $ui *>&1
+            )
+            $null = $captured
+
+            $script:OperationalDetailOutput | Should -BeFalse
+        }
+
+        It 'shows a clear notice instead of fabricating details when no structured result exists' {
+            $ui = New-FakeHostUi -Answers @('D', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Test' -Selection '4' -Result $null -HostUi $ui *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+
+            $lines | Should -Contain 'AUSGABEDETAILS'
+            $lines | Should -Contain 'Keine Vergleichsergebnisse vorhanden.'
+        }
+    }
+}
+Describe 'Interactive Ausgabedetails per operation (task 3)' {
+    BeforeAll {
+        function Get-DetailLine {
+            param([object[]] $Output)
+
+            return @(Get-CapturedConsoleLines -Output $Output | ForEach-Object { $_.Trim() })
+        }
+
+        function New-DetailTemplate {
+            param(
+                [string] $Id = 'tpl-1',
+                [string] $DisplayName = 'Bnk-Tier0-01',
+                [int] $Version = 4,
+                [string] $State = 'ManagedTemplate',
+                [object[]] $Role = @(),
+                [object[]] $Application = @()
+            )
+
+            return [pscustomobject]@{
+                Id                                     = $Id
+                DisplayName                            = $DisplayName
+                Description                            = 'Testtemplate'
+                Version                                = $Version
+                Tier                                   = 'Tier0'
+                Part                                   = 1
+                TemplateManagementState                = $State
+                ManagedPrefix                          = 'Bnk'
+                ManagedGroup                           = 'Bnk'
+                RoleAssignmentsAvailable               = $true
+                RoleAssignmentsState                   = 'Available'
+                RoleAssignmentsIssue                   = ''
+                ApplicationAssignmentsAvailable        = $true
+                ApplicationAssignmentsState            = 'Available'
+                ApplicationAssignmentsIssue            = ''
+                delegatedAdministrationRoleAssignments = [object[]] $Role
+                multiTenantApplicationsToProvision     = [object[]] $Application
+                OriginalObject                         = [pscustomobject]@{ id = $Id }
+            }
+        }
+
+        function New-DetailRelationship {
+            param(
+                [string] $RelationshipId = 'rel-1',
+                [string] $GovernedTenantId = '00000000-0000-0000-0000-0000000000b2',
+                [string] $GovernedTenantName = 'Member 1',
+                [string] $MemberName = 'Member 1',
+                [string] $MemberTenantFqdn = 'member1.example.com',
+                [string] $ConfigurationState = 'Konfiguriert',
+                [string] $TemplateId = 'tpl-1',
+                [string] $TemplateName = 'Bnk-Tier0-01',
+                [int] $Version = 4,
+                [string] $Status = 'active'
+            )
+
+            return [pscustomobject]@{
+                RelationshipId            = $RelationshipId
+                Status                    = $Status
+                DisplayName               = $TemplateName
+                GoverningTenantId         = '00000000-0000-0000-0000-0000000000a1'
+                GovernedTenantId          = $GovernedTenantId
+                GovernedTenantName        = $GovernedTenantName
+                MemberName                = $MemberName
+                MemberTenantFqdn          = $MemberTenantFqdn
+                MemberOrder               = 1
+                PolicyTemplateId          = $TemplateId
+                PolicyTemplateDisplayName = $TemplateName
+                PolicyTemplateVersion     = $Version
+                CreatedDateTime           = [DateTime]::UtcNow
+                RelationshipType          = 'governance'
+                CreatedType               = 'default'
+                DelegatedRoleSnapshot     = @()
+                ApplicationSnapshot       = @()
+                MemberConfigurationState  = $ConfigurationState
+                TemplateManagementState   = 'ManagedTemplate'
+                TemplateExists            = $true
+                IsSystemRelationship      = $false
+                OriginalObject            = [pscustomobject]@{ id = $RelationshipId }
+            }
+        }
+    }
+
+    Context 'option 1 onboarding details' {
+        It 'renders member identity, counters and diagnostics from the retained result' {
+            $result = [pscustomobject]@{
+                Output = @(
+                    [pscustomobject]@{
+                        MemberName             = 'Member 1'
+                        MemberTenantFqdn       = 'member1.example.com'
+                        MemberTenantId         = '00000000-0000-0000-0000-0000000000b2'
+                        Status                 = 'Onboarded'
+                        Reason                 = ''
+                        InvitationId           = 'inv-1'
+                        InvitationCreated      = $true
+                        InvitationReused       = $false
+                        TemplatesRequired      = 2
+                        InitialRequestsFound   = 0
+                        InitialRequestsCreated = 2
+                        RequestsAccepted       = 2
+                        RequestsSkipped        = 0
+                        RequestsFailed         = 0
+                        RelationshipsExpected  = 2
+                        RelationshipsVerified  = 2
+                        AuthenticationIdentity = 'admin@member1.example.com'
+                        Error                  = ''
+                        Diagnostics            = @('Tenant member1.example.com geprüft.')
+                    }
+                )
+            }
+            $ui = New-FakeHostUi -Answers @('D', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Onboarding' -Selection '1' -Result $result -HostUi $ui *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'AUSGABEDETAILS'
+            $joined | Should -Match '\[1\] Member 1 \| member1\.example\.com \| Onboarded'
+            $joined | Should -Match 'Tenant-ID: 00000000-0000-0000-0000-0000000000b2'
+            $joined | Should -Match 'Einladung: inv-1 \| neu erstellt'
+            (Get-CounterItem $lines) | Should -Contain 'Erwartete Beziehungen: 2'
+            (Get-CounterItem $lines) | Should -Contain 'Verifizierte Beziehungen: 2'
+            (Get-CounterItem $lines) | Should -Contain 'Requests erstellt: 2'
+            $joined | Should -Match 'Member-Konto: admin@member1\.example\.com'
+            $joined | Should -Match 'Diagnose: Tenant member1\.example\.com geprüft\.'
+        }
+
+        It 'never invents request or relationship identifiers that the onboarding result does not contain' {
+            $result = [pscustomobject]@{
+                Output = @(
+                    [pscustomobject]@{
+                        MemberName            = 'Member 1'
+                        MemberTenantFqdn      = 'member1.example.com'
+                        MemberTenantId        = '00000000-0000-0000-0000-0000000000b2'
+                        Status                = 'Onboarded'
+                        RelationshipsExpected = 1
+                        RelationshipsVerified = 1
+                        Diagnostics           = @()
+                    }
+                )
+            }
+            $ui = New-FakeHostUi -Answers @('D', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Onboarding' -Selection '1' -Result $result -HostUi $ui *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $joined | Should -Not -Match 'Request-IDs'
+            $joined | Should -Not -Match 'Beziehungs-IDs'
+            $joined | Should -Not -Match 'Einladung:'
+        }
+
+        It 'masks bearer tokens in onboarding error text' {
+            $result = [pscustomobject]@{
+                Output = @(
+                    [pscustomobject]@{
+                        MemberName       = 'Member 1'
+                        MemberTenantFqdn = 'member1.example.com'
+                        Status           = 'Failed'
+                        Error            = 'Aufruf fehlgeschlagen: Authorization: Bearer eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.sig'
+                        Diagnostics      = @()
+                    }
+                )
+            }
+            $ui = New-FakeHostUi -Answers @('D', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Onboarding' -Selection '1' -Result $result -HostUi $ui *>&1
+            )
+            $joined = (@(Get-DetailLine -Output $captured)) -join [Environment]::NewLine
+
+            $joined | Should -Not -Match 'eyJhbGciOiJub25lIn0'
+            $joined | Should -Match '<redacted'
+        }
+    }
+
+    Context 'option 2 template details' {
+        It 'renders the complete technical template details through the existing renderer' {
+            $role = [pscustomobject]@{
+                group        = [pscustomobject]@{ id = 'group-1'; displayName = 'Gruppe 1' }
+                roleTemplates = @([pscustomobject]@{ id = 'role-1'; name = 'Rolle 1' })
+            }
+            $application = [pscustomobject]@{
+                appId                   = 'app-1'
+                objectId                = 'sp-1'
+                requiredResourceAccesses = @(
+                    [pscustomobject]@{
+                        resourceAppId = 'res-1'
+                        permissions   = @(
+                            [pscustomobject]@{ id = 'perm-1'; name = 'Directory.Read.All'; type = 'Role' }
+                        )
+                    }
+                )
+            }
+            $template = New-DetailTemplate -Role @($role) -Application @($application)
+            $result = [pscustomobject]@{ Output = @($template) }
+            $context = [pscustomobject]@{ GoverningTenantFqdn = 'master.example.com'; Template = @($template) }
+            $ui = New-FakeHostUi -Answers @('D', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Governance Policy Templates anzeigen' -Selection '2' -Result $result -Context $context -HostUi $ui *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $joined | Should -Match 'Template-ID: tpl-1'
+            $joined | Should -Match 'Beschreibung: Testtemplate'
+            $joined | Should -Match 'Rollen-ID: role-1'
+            $joined | Should -Match 'Gruppen-ID: group-1'
+            $joined | Should -Match 'app-1'
+            $joined | Should -Match 'sp-1'
+            $joined | Should -Match 'perm-1'
+        }
+
+        It 'keeps untracked and system templates visible in the details view' {
+            $managed = New-DetailTemplate -Id 'tpl-1' -DisplayName 'Bnk-Tier0-01' -State 'ManagedTemplate'
+            $untracked = New-DetailTemplate -Id 'tpl-2' -DisplayName 'LAB-DirectoryReaders' -State 'UntrackedTemplate'
+            $system = New-DetailTemplate -Id 'tpl-3' -DisplayName 'Default' -State 'DefaultTemplate'
+            $result = [pscustomobject]@{ Output = @($managed, $untracked, $system) }
+            $context = [pscustomobject]@{
+                GoverningTenantFqdn = 'master.example.com'
+                Template            = @($managed, $untracked, $system)
+            }
+            $ui = New-FakeHostUi -Answers @('D', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Governance Policy Templates anzeigen' -Selection '2' -Result $result -Context $context -HostUi $ui *>&1
+            )
+            $joined = (@(Get-DetailLine -Output $captured)) -join [Environment]::NewLine
+
+            $joined | Should -Match 'Bnk-Tier0-01'
+            $joined | Should -Match 'LAB-DirectoryReaders'
+            $joined | Should -Match 'Default'
+        }
+
+        It 'shows a clear notice when the retained template inventory is empty' {
+            $ui = New-FakeHostUi -Answers @('D', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Governance Policy Templates anzeigen' -Selection '2' -Result ([pscustomobject]@{ Output = @() }) -HostUi $ui *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+
+            $lines | Should -Contain 'Keine Templates im abgeschlossenen Inventar vorhanden.'
+        }
+    }
+
+    Context 'option 3 relationship details' {
+        It 'renders configured and unconfigured tenants with stable identifiers' {
+            $configured = New-DetailRelationship
+            $unconfigured = New-DetailRelationship -RelationshipId 'rel-2' -GovernedTenantId '00000000-0000-0000-0000-0000000000c3' -GovernedTenantName 'Externer Tenant' -MemberName '' -MemberTenantFqdn '' -ConfigurationState 'Nicht konfiguriert' -TemplateId 'tpl-2' -TemplateName 'LAB-DirectoryReaders'
+            $result = [pscustomobject]@{ Output = @($configured, $unconfigured) }
+            $context = [pscustomobject]@{
+                GoverningTenantFqdn = 'master.example.com'
+                Member              = @([pscustomobject]@{ MemberName = 'Member 1'; MemberTenantFqdn = 'member1.example.com'; TenantId = '00000000-0000-0000-0000-0000000000b2' })
+                RelationshipStatus  = 'Active'
+                Scope               = 'AllInMaster'
+            }
+            $ui = New-FakeHostUi -Answers @('D', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Governance-Beziehungen anzeigen' -Selection '3' -Result $result -Context $context -HostUi $ui *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $joined | Should -Match 'GOVERNANCE-BEZIEHUNGEN'
+            $joined | Should -Match 'Umfang: Alle Beziehungen im Master \| Filter: Aktiv'
+            $joined | Should -Match 'NICHT KONFIGURIERTE TENANTS'
+            $joined | Should -Match 'Externer Tenant'
+            $joined | Should -Match 'rel-1'
+            $joined | Should -Match 'rel-2'
+            (Get-CounterItem $lines) | Should -Contain 'Beziehungen: 2'
+            (Get-CounterItem $lines) | Should -Contain 'Konfiguriert: 1'
+            (Get-CounterItem $lines) | Should -Contain 'Nicht konfiguriert: 1'
+        }
+
+        It 'reports ambiguous members from the retained result without assigning them' {
+            $ambiguous = New-DetailRelationship -RelationshipId 'rel-3' -ConfigurationState 'Mehrdeutig'
+            $result = [pscustomobject]@{ Output = @($ambiguous) }
+            $context = [pscustomobject]@{
+                GoverningTenantFqdn = 'master.example.com'
+                Member              = @()
+                RelationshipStatus  = 'Active'
+                Scope               = 'AllInMaster'
+            }
+            $ui = New-FakeHostUi -Answers @('D', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Governance-Beziehungen anzeigen' -Selection '3' -Result $result -Context $context -HostUi $ui *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $joined | Should -Match 'MEHRDEUTIGE KONFIGURATION'
+            $joined | Should -Match 'Grund: Der Member ist in der Konfiguration mehrdeutig definiert\.'
+            (Get-CounterItem $lines) | Should -Contain 'Mehrdeutig: 1'
+        }
+
+        It 'shows a clear notice when the retained relationship inventory is empty' {
+            $ui = New-FakeHostUi -Answers @('D', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Governance-Beziehungen anzeigen' -Selection '3' -Result ([pscustomobject]@{ Output = @() }) -HostUi $ui *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+
+            $lines | Should -Contain 'Keine Governance-Beziehungen entsprechen dem ausgewählten Filter.'
+        }
+    }
+}
+Describe 'Interactive Ausgabedetails for maintenance operations (task 3)' {
+    BeforeAll {
+        function Get-DetailLine {
+            param([object[]] $Output)
+
+            return @(Get-CapturedConsoleLines -Output $Output | ForEach-Object { $_.Trim() })
+        }
+    }
+
+    Context 'option 4 comparison details' {
+        BeforeAll {
+            function New-ComparisonRequest {
+                param(
+                    [string] $Id = 'req-1',
+                    [string] $Status = 'accepted',
+                    [string] $PolicyId = 'tpl-1'
+                )
+
+                return [pscustomobject]@{
+                    Id                    = $Id
+                    RequestId             = $Id
+                    PolicyId              = $PolicyId
+                    PolicyTemplateId      = $PolicyId
+                    Status                = $Status
+                    RequestStatus         = $Status
+                    ExpirationUtc         = [DateTime]::UtcNow.AddDays(1)
+                }
+            }
+
+            function New-ComparisonAssessment {
+                param(
+                    [string] $TemplateId = 'tpl-1',
+                    [string] $TemplateDisplayName = 'Bnk-Tier0-01',
+                    [object] $DesiredTemplateVersion = 4,
+                    [string] $RelationshipState = 'Current',
+                    [string] $RequestState = 'None',
+                    [object[]] $RelationshipIds = @('rel-1'),
+                    [object[]] $RequestIds = @(),
+                    [object[]] $Requests = @(),
+                    [object[]] $PendingRequestIds = @(),
+                    [object] $CurrentRelationshipVersion = 4,
+                    [bool] $DuplicateActiveRelationships = $false,
+                    [bool] $TemplateEmpty = $false,
+                    [string] $ClassificationReason = '',
+                    [object[]] $Diagnostics = @()
+                )
+
+                return [pscustomobject]@{
+                    MemberName                   = 'Member 1'
+                    MemberTenantFqdn             = 'member1.example.com'
+                    MemberTenantId               = '00000000-0000-0000-0000-0000000000b2'
+                    TemplateId                   = $TemplateId
+                    TemplateDisplayName          = $TemplateDisplayName
+                    DesiredTemplateVersion       = $DesiredTemplateVersion
+                    RelationshipState            = $RelationshipState
+                    RequestState                 = $RequestState
+                    RelationshipIds              = $RelationshipIds
+                    ActiveRelationshipCount      = @($RelationshipIds).Count
+                    SelectedRelationshipId       = if (@($RelationshipIds).Count -gt 0) { $RelationshipIds[0] } else { '' }
+                    CurrentRelationshipVersion   = $CurrentRelationshipVersion
+                    RequestIds                   = $RequestIds
+                    PendingRequestIds            = $PendingRequestIds
+                    PendingRequestCount          = @($PendingRequestIds).Count
+                    DuplicateActiveRelationships = $DuplicateActiveRelationships
+                    DuplicatePendingRequests     = $RequestState -eq 'DuplicatePending'
+                    AssignmentDataAvailable      = $true
+                    TemplateDataAvailable        = $true
+                    TemplateEmpty                = $TemplateEmpty
+                    ActionRequired               = $RelationshipState -in @('Missing', 'Stale', 'Empty', 'DataUnavailable')
+                    ClassificationReason         = $ClassificationReason
+                    Diagnostics                  = $Diagnostics
+                    Template                     = $null
+                    Relationships                = @()
+                    Requests                     = $Requests
+                }
+            }
+
+            function New-ComparisonMember {
+                param(
+                    [string] $MemberName = 'Member 1',
+                    [string] $MemberTenantFqdn = 'member1.example.com',
+                    [string] $AssessmentState = 'Maintenance',
+                    [object[]] $Assessments = @(),
+                    [object] $Counts = $null,
+                    [string] $AssessmentReason = '',
+                    [string] $Error = '',
+                    [object[]] $Diagnostics = @(),
+                    [object[]] $PendingRequestIds = @()
+                )
+
+                if ($null -eq $Counts) {
+                    $Counts = Get-GovernanceComparisonCounts -Assessment $Assessments
+                }
+
+                return [pscustomobject]@{
+                    Member              = $MemberTenantFqdn
+                    MemberTenantId      = '00000000-0000-0000-0000-0000000000b2'
+                    MemberName          = $MemberName
+                    MemberTenantFqdn    = $MemberTenantFqdn
+                    AssessmentState     = $AssessmentState
+                    AssessmentReason    = $AssessmentReason
+                    MaintenanceEligible = $AssessmentState -eq 'Maintenance'
+                    Counts              = $Counts
+                    Assessments         = $Assessments
+                    PendingRequestIds   = $PendingRequestIds
+                    Error               = $Error
+                    Diagnostics         = $Diagnostics
+                }
+            }
+
+            function Get-ComparisonDetailLines {
+                param([object[]] $Member)
+
+                $result = [pscustomobject]@{ Output = @($Member) }
+                $ui = New-FakeHostUi -Answers @('D', 'H')
+                $captured = @(
+                    Show-GovernanceOperationCompletion -OperationName 'Governance-Beziehungen vergleichen' -Selection '4' -Result $result -HostUi $ui *>&1
+                )
+
+                return @(Get-DetailLine -Output $captured)
+            }
+        }
+
+        It 'renders a current-only member with its existing state and relationship IDs' {
+            $assessment = New-ComparisonAssessment -ClassificationReason 'Mindestens eine aktive Beziehung verwendet Version 4.'
+            $lines = @(Get-ComparisonDetailLines -Member (New-ComparisonMember -Assessments @($assessment)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $joined | Should -Match 'Member 1 \| member1\.example\.com'
+            $joined | Should -Match 'Current: 1 \| Missing: 0 \| Stale: 0'
+            $lines | Should -Contain 'AKTUELLE BEZIEHUNGEN'
+            $joined | Should -Match 'Bnk-Tier0-01 \| v4 \| Current'
+            $joined | Should -Match 'Beziehung-ID: rel-1'
+            $joined | Should -Not -Match 'TEMPLATE-BEWERTUNGEN'
+            $joined | Should -Not -Match 'Request: None'
+            $joined | Should -Not -Match 'Grund: Mindestens eine aktive Beziehung verwendet Version 4\.'
+        }
+
+        It 'summarizes historical accepted requests instead of listing request IDs' {
+            $assessment = New-ComparisonAssessment -RequestIds @('req-1', 'req-2', 'req-3') -Requests @(
+                (New-ComparisonRequest -Id 'req-1' -Status 'accepted')
+                (New-ComparisonRequest -Id 'req-2' -Status 'accepted')
+                (New-ComparisonRequest -Id 'req-3' -Status 'accepted')
+            )
+            $lines = @(Get-ComparisonDetailLines -Member (New-ComparisonMember -Assessments @($assessment)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'REQUEST-HISTORIE'
+            $joined | Should -Match 'Bnk-Tier0-01 \| Historisch angenommene Requests: 3'
+            $joined | Should -Not -Match 'Request-IDs: req-1'
+            $joined | Should -Not -Match 'req-2'
+            $joined | Should -Not -Match 'req-3'
+        }
+
+        It 'omits the request history section when no historical requests exist' {
+            $assessment = New-ComparisonAssessment
+            $lines = @(Get-ComparisonDetailLines -Member (New-ComparisonMember -Assessments @($assessment)))
+
+            $lines | Should -Not -Contain 'REQUEST-HISTORIE'
+        }
+
+        It 'counts only accepted requests when request statuses are mixed' {
+            $assessment = New-ComparisonAssessment -RequestIds @('req-a', 'req-r', 'req-e') -Requests @(
+                (New-ComparisonRequest -Id 'req-a' -Status 'accepted')
+                (New-ComparisonRequest -Id 'req-r' -Status 'rejected')
+                (New-ComparisonRequest -Id 'req-e' -Status 'expired')
+            )
+            $lines = @(Get-ComparisonDetailLines -Member (New-ComparisonMember -Assessments @($assessment)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $joined | Should -Match 'Bnk-Tier0-01 \| Historisch angenommene Requests: 1'
+            $joined | Should -Not -Match 'Historisch angenommene Requests: 3'
+        }
+
+        It 'never invents a historical count when the request objects are missing' {
+            $assessment = New-ComparisonAssessment -RequestIds @('req-x', 'req-y')
+            $lines = @(Get-ComparisonDetailLines -Member (New-ComparisonMember -Assessments @($assessment)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'REQUEST-HISTORIE'
+            $joined | Should -Match 'Bnk-Tier0-01 \| Request-Historie nicht eindeutig klassifizierbar'
+            $joined | Should -Not -Match 'Historisch angenommene Requests'
+        }
+
+        It 'shows one concise note when historical correlation is ambiguous' {
+            $assessment = New-ComparisonAssessment -RequestIds @('req-1') -Requests @(
+                (New-ComparisonRequest -Id 'req-1' -Status 'accepted')
+            )
+            $assessment | Add-Member -NotePropertyName 'LifecycleCorrelation' -NotePropertyValue 'CorrelationAmbiguous'
+            $lines = @(Get-ComparisonDetailLines -Member (New-ComparisonMember -Assessments @($assessment)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $joined | Should -Match 'Hinweis: Historische Request-Zuordnungen sind nicht vollständig eindeutig\.'
+            $joined | Should -Match 'Dies beeinflusst die Bewertung aktueller Pending Requests nicht\.'
+            ([regex]::Matches($joined, 'nicht vollständig eindeutig')).Count | Should -Be 1
+        }
+
+        It 'renders a stale relationship with its version transition and stable IDs' {
+            $assessment = New-ComparisonAssessment -RelationshipState 'Stale' -CurrentRelationshipVersion 2 -DesiredTemplateVersion 3 -ClassificationReason "Die aktive Beziehung verwendet Version '2', das aktuelle Template Version '3'."
+            $lines = @(Get-ComparisonDetailLines -Member (New-ComparisonMember -Assessments @($assessment)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'VERALTETE BEZIEHUNGEN'
+            $joined | Should -Match 'Bnk-Tier0-01 \| v2 (?:->|\u2192) v3 \| Stale'
+            $joined | Should -Match 'Beziehung-ID: rel-1'
+            $joined | Should -Match 'Template-ID: tpl-1'
+            $joined | Should -Not -Match 'Grund: Die aktive Beziehung verwendet Version'
+        }
+
+        It 'renders a missing relationship with its template ID' {
+            $assessment = New-ComparisonAssessment -RelationshipState 'Missing' -RelationshipIds @() -CurrentRelationshipVersion $null -ClassificationReason 'Für das Template fehlt eine aktive Governance-Beziehung.'
+            $lines = @(Get-ComparisonDetailLines -Member (New-ComparisonMember -Assessments @($assessment)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'FEHLENDE BEZIEHUNGEN'
+            $joined | Should -Match 'Bnk-Tier0-01 \| v4 \| Missing'
+            $joined | Should -Match 'Template-ID: tpl-1'
+            $joined | Should -Not -Match 'Beziehung-ID:'
+        }
+
+        It 'renders a valid pending request with its request ID and status' {
+            $assessment = New-ComparisonAssessment -RelationshipState 'Missing' -RelationshipIds @() -CurrentRelationshipVersion $null -RequestState 'Pending' -PendingRequestIds @('req-pending-1') -RequestIds @('req-pending-1') -Requests @(
+                (New-ComparisonRequest -Id 'req-pending-1' -Status 'pending')
+            )
+            $lines = @(Get-ComparisonDetailLines -Member (New-ComparisonMember -Assessments @($assessment)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'AUSSTEHENDE REQUESTS'
+            $joined | Should -Match 'Bnk-Tier0-01 \| v4'
+            $joined | Should -Match 'Request-ID: req-pending-1'
+            $joined | Should -Match 'Status: Pending'
+            $joined | Should -Not -Match 'Historisch angenommene Requests'
+        }
+
+        It 'renders duplicate pending requests with their duplicate status' {
+            $assessment = New-ComparisonAssessment -RelationshipState 'Missing' -RelationshipIds @() -CurrentRelationshipVersion $null -RequestState 'DuplicatePending' -PendingRequestIds @('req-d1', 'req-d2') -RequestIds @('req-d1', 'req-d2') -Requests @(
+                (New-ComparisonRequest -Id 'req-d1' -Status 'pending')
+                (New-ComparisonRequest -Id 'req-d2' -Status 'pending')
+            )
+            $lines = @(Get-ComparisonDetailLines -Member (New-ComparisonMember -Assessments @($assessment)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'AUSSTEHENDE REQUESTS'
+            $joined | Should -Match 'Request-ID: req-d1, req-d2'
+            $joined | Should -Match 'Status: DuplicatePending'
+            (Get-CounterItem $lines) | Should -Contain 'Doppelte Requests: 1'
+        }
+
+        It 'keeps an unknown request status visible with its diagnostics' {
+            $assessment = New-ComparisonAssessment -RelationshipState 'Missing' -RelationshipIds @() -CurrentRelationshipVersion $null -RequestState 'Unknown' -Diagnostics @('Unbekannter Governance-Request-Status bei Request req-unknown.')
+            $lines = @(Get-ComparisonDetailLines -Member (New-ComparisonMember -Assessments @($assessment)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'UNKLARER REQUESTSTATUS'
+            $joined | Should -Match 'Bnk-Tier0-01 \| Unknown'
+            $joined | Should -Match 'Diagnose: Unbekannter Governance-Request-Status bei Request req-unknown\.'
+            (Get-CounterItem $lines) | Should -Contain 'Unklarer Requeststatus: 1'
+        }
+
+        It 'keeps Orphan, Empty and OtherGroup findings visible with their reasons' {
+            $orphan = New-ComparisonAssessment -TemplateId 'tpl-orphan' -TemplateDisplayName 'Bnk-Tier4-01' -RelationshipState 'Orphan' -RelationshipIds @('rel-orphan') -ClassificationReason "Die aktive Beziehung verweist auf die unbekannte Template-ID 'tpl-orphan'."
+            $empty = New-ComparisonAssessment -TemplateId 'tpl-empty' -TemplateDisplayName 'Bnk-Tier5-01' -RelationshipState 'Empty' -RelationshipIds @('rel-empty') -ClassificationReason 'Das zugehörige aktive Template besitzt weder Rollen- noch Anwendungszuweisungen.'
+            $otherGroup = New-ComparisonAssessment -TemplateId 'tpl-other' -TemplateDisplayName 'Atr-Tier1-01' -RelationshipState 'OtherGroup' -RelationshipIds @('rel-other') -ClassificationReason "Die aktive Beziehung verweist auf das bekannte Template 'tpl-other' außerhalb der Tenant-Gruppe."
+            $lines = @(Get-ComparisonDetailLines -Member (New-ComparisonMember -Assessments @($orphan, $empty, $otherGroup)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'VERWAISTE BEZIEHUNGEN'
+            $lines | Should -Contain 'LEERE BEZIEHUNGEN'
+            $lines | Should -Contain 'ANDERE TENANT-GRUPPE'
+            $joined | Should -Match 'Bnk-Tier4-01 \| Orphan'
+            $joined | Should -Match 'Template-ID: tpl-orphan'
+            $joined | Should -Match 'Beziehungs-IDs: rel-orphan'
+            $joined | Should -Match 'Bnk-Tier5-01 \| Empty'
+            $joined | Should -Match 'Atr-Tier1-01 \| OtherGroup'
+            $joined | Should -Match 'Grund: Das zugehörige aktive Template besitzt weder Rollen- noch Anwendungszuweisungen\.'
+            (Get-CounterItem $lines) | Should -Contain 'Orphan: 1'
+            (Get-CounterItem $lines) | Should -Contain 'Empty: 1'
+            (Get-CounterItem $lines) | Should -Contain 'OtherGroup: 1'
+        }
+
+        It 'keeps duplicate active relationships visible with their stable IDs' {
+            $assessment = New-ComparisonAssessment -RelationshipState 'Stale' -RelationshipIds @('rel-dup-1', 'rel-dup-2') -CurrentRelationshipVersion 1 -DesiredTemplateVersion 2 -DuplicateActiveRelationships $true -ClassificationReason "Die aktive Beziehung verwendet Version '1', das aktuelle Template Version '2'."
+            $lines = @(Get-ComparisonDetailLines -Member (New-ComparisonMember -Assessments @($assessment)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'DOPPELTE BEZIEHUNGEN'
+            $joined | Should -Match 'Bnk-Tier0-01 \| Doppelte aktive Beziehungen'
+            $joined | Should -Match 'Beziehungs-IDs: rel-dup-1, rel-dup-2'
+            (Get-CounterItem $lines) | Should -Contain 'Doppelte Beziehungen: 1'
+        }
+
+        It 'keeps unavailable assignment data visible with its reason' {
+            $assessment = New-ComparisonAssessment -RelationshipState 'DataUnavailable' -DesiredTemplateVersion $null -CurrentRelationshipVersion $null -ClassificationReason 'Beziehungs- oder Template-Zuweisungsdaten sind für eine verlässliche Bewertung nicht vollständig verfügbar.'
+            $lines = @(Get-ComparisonDetailLines -Member (New-ComparisonMember -Assessments @($assessment)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'DATEN NICHT VERFÜGBAR'
+            $joined | Should -Match 'Bnk-Tier0-01 \| DataUnavailable'
+            $joined | Should -Match 'Grund: Beziehungs- oder Template-Zuweisungsdaten sind für eine verlässliche Bewertung nicht vollständig verfügbar\.'
+            (Get-CounterItem $lines) | Should -Contain 'Daten nicht verfügbar: 1'
+        }
+
+        It 'keeps failed assessments and their diagnostics visible' {
+            $lines = @(
+                Get-ComparisonDetailLines -Member (New-ComparisonMember -AssessmentState 'Failed' -AssessmentReason 'Member konnte nicht gelesen werden.' -Error 'Member sign-in failed' -Diagnostics @('Tenant member1.example.com nicht erreichbar.'))
+            )
+            $joined = $lines -join [Environment]::NewLine
+
+            $joined | Should -Match 'Status: Failed'
+            $joined | Should -Match 'Bewertungsgrund: Member konnte nicht gelesen werden\.'
+            $joined | Should -Match 'Fehler: Member sign-in failed'
+            $joined | Should -Match 'Diagnose: Tenant member1\.example\.com nicht erreichbar\.'
+        }
+
+        It 'keeps onboarding required and pending visible with their reasons' {
+            $required = New-ComparisonMember -AssessmentState 'InitialOnboardingRequired' -AssessmentReason 'Keine aktive Governance-Beziehung und kein passender initial ausstehender Request.'
+            $pending = New-ComparisonMember -MemberName 'Member 2' -MemberTenantFqdn 'member2.example.com' -AssessmentState 'PendingOnboarding' -AssessmentReason 'Keine aktive Beziehung; 1 ausstehende initiale Request(s) für die konfigurierte Tenant-Gruppe.' -PendingRequestIds @('req-onboarding-1')
+            $lines = @(Get-ComparisonDetailLines -Member @($required, $pending))
+            $joined = $lines -join [Environment]::NewLine
+
+            $joined | Should -Match 'Status: InitialOnboardingRequired'
+            $joined | Should -Match 'Status: PendingOnboarding'
+            $joined | Should -Match 'Bewertungsgrund: Keine aktive Governance-Beziehung und kein passender initial ausstehender Request\.'
+            $joined | Should -Match 'Request-ID: req-onboarding-1'
+            $joined | Should -Match 'Status: Pending'
+        }
+
+        It 'renders multiple members in configuration order with one identity line each' {
+            $memberA = New-ComparisonMember -MemberName 'Member001' -MemberTenantFqdn 'member001.onmicrosoft.com' -Assessments @(
+                (New-ComparisonAssessment -TemplateId 'tpl-a' -TemplateDisplayName 'Bnk-Tier0-01' -RelationshipIds @('rel-a-1'))
+            )
+            $memberB = New-ComparisonMember -MemberName 'Member002' -MemberTenantFqdn 'member002.onmicrosoft.com' -Assessments @(
+                (New-ComparisonAssessment -TemplateId 'tpl-b' -TemplateDisplayName 'Bnk-Tier1-01' -RelationshipState 'Stale' -RelationshipIds @('rel-b-1') -CurrentRelationshipVersion 2 -DesiredTemplateVersion 3)
+            )
+            $lines = @(Get-ComparisonDetailLines -Member @($memberA, $memberB))
+            $joined = $lines -join [Environment]::NewLine
+
+            $joined | Should -Match 'Member001 \| member001\.onmicrosoft\.com'
+            $joined | Should -Match 'Member002 \| member002\.onmicrosoft\.com'
+            ([regex]::Matches($joined, 'Member001 \| member001\.onmicrosoft\.com')).Count | Should -Be 1
+            ([regex]::Matches($joined, 'Member002 \| member002\.onmicrosoft\.com')).Count | Should -Be 1
+            $joined.IndexOf('Member001') | Should -BeLessThan $joined.IndexOf('Member002')
+        }
+
+        It 'suppresses zero-only counters and empty sections' {
+            $assessment = New-ComparisonAssessment
+            $lines = @(Get-ComparisonDetailLines -Member (New-ComparisonMember -Assessments @($assessment)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $joined | Should -Not -Match 'PendingRequest: 0'
+            $joined | Should -Not -Match 'Orphan: 0'
+            $joined | Should -Not -Match 'Empty: 0'
+            $joined | Should -Not -Match 'OtherGroup: 0'
+            $joined | Should -Not -Match 'Doppelte Beziehungen: 0'
+            $joined | Should -Not -Match 'Doppelte Requests: 0'
+            $joined | Should -Not -Match 'Unklarer Requeststatus: 0'
+            $joined | Should -Not -Match 'Daten nicht verfügbar: 0'
+            $lines | Should -Not -Contain 'VERALTETE BEZIEHUNGEN'
+            $lines | Should -Not -Contain 'FEHLENDE BEZIEHUNGEN'
+            $lines | Should -Not -Contain 'AUSSTEHENDE REQUESTS'
+            $lines | Should -Not -Contain 'VERWAISTE BEZIEHUNGEN'
+            $lines | Should -Not -Contain 'LEERE BEZIEHUNGEN'
+            $lines | Should -Not -Contain 'ANDERE TENANT-GRUPPE'
+            $lines | Should -Not -Contain 'DOPPELTE BEZIEHUNGEN'
+            $lines | Should -Not -Contain 'UNKLARER REQUESTSTATUS'
+            $lines | Should -Not -Contain 'DATEN NICHT VERFÜGBAR'
+            $lines | Should -Not -Contain 'WEITERE HINWEISE'
+        }
+
+        It 'shows a clear notice when the retained comparison result is empty' {
+            $ui = New-FakeHostUi -Answers @('D', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Governance-Beziehungen vergleichen' -Selection '4' -Result ([pscustomobject]@{ Output = @() }) -HostUi $ui *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+
+            $lines | Should -Contain 'Keine Vergleichsergebnisse vorhanden.'
+        }
+
+        It 'preserves stable identifiers and never dumps raw objects' {
+            $assessment = New-ComparisonAssessment -RelationshipState 'Stale' -RelationshipIds @('rel-stable') -CurrentRelationshipVersion 2 -DesiredTemplateVersion 3
+            $assessment | Add-Member -NotePropertyName 'OriginalObject' -NotePropertyValue ([pscustomobject]@{ id = 'raw-relationship-object' })
+            $lines = @(Get-ComparisonDetailLines -Member (New-ComparisonMember -Assessments @($assessment)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $joined | Should -Match 'Beziehung-ID: rel-stable'
+            $joined | Should -Match 'Template-ID: tpl-1'
+            $joined | Should -Not -Match 'raw-relationship-object'
+            $joined | Should -Not -Match 'OriginalObject'
+        }
+
+        It 'keeps the structured result objects unchanged' {
+            $assessment = New-ComparisonAssessment -RelationshipState 'Stale' -RelationshipIds @('rel-1') -CurrentRelationshipVersion 2 -DesiredTemplateVersion 3 -RequestIds @('req-1') -Requests @(
+                (New-ComparisonRequest -Id 'req-1' -Status 'accepted')
+            )
+            $member = New-ComparisonMember -Assessments @($assessment)
+            $before = $member | ConvertTo-Json -Depth 8 -Compress
+
+            $null = @(Get-ComparisonDetailLines -Member $member)
+
+            ($member | ConvertTo-Json -Depth 8 -Compress) | Should -Be $before
+        }
+
+        It 'keeps the [D], [Z] and [H] navigation of the completion block unchanged' {
+            $assessment = New-ComparisonAssessment
+            $result = [pscustomobject]@{ Output = @((New-ComparisonMember -Assessments @($assessment))) }
+            $ui = New-FakeHostUi -Answers @('D', 'Z', 'D', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Governance-Beziehungen vergleichen' -Selection '4' -Result $result -HostUi $ui *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $joined | Should -Match '\[D\] Ausgabedetails'
+            $joined | Should -Match '\[H\] Hauptmenü'
+            $ui.ReadCount | Should -Be 4
+        }
+    }
+
+    Context 'option 5 update details' {
+        BeforeAll {
+            function New-UpdateDetailItem {
+                param(
+                    [string] $TemplateId = 'tpl-1',
+                    [string] $TemplateDisplayName = 'Bnk-Tier0-01',
+                    [object] $DesiredVersion = 4,
+                    [string] $State = 'Current',
+                    [string] $Action = 'NoUpdate',
+                    [string] $InitialRelationshipState = 'Current',
+                    [string] $InitialRequestState = 'None',
+                    [object[]] $InitialRelationshipIds = @('rel-1'),
+                    [object[]] $InitialRelationshipVersions = @(4),
+                    [object[]] $InitialRequestIds = @(),
+                    [string] $RequestId = '',
+                    [string] $AcceptanceStatus = 'NotAttempted',
+                    [string] $VerificationStatus = 'NotAttempted',
+                    [string] $TransitionType = '',
+                    [object[]] $FinalRelationshipIds = @(),
+                    [object[]] $FinalRelationshipVersions = @(),
+                    [int] $AcceptedRequestCount = 0,
+                    [string] $LifecycleCorrelation = 'None',
+                    [string] $Reason = '',
+                    [string] $Error = '',
+                    [object[]] $Diagnostics = @()
+                )
+
+                return [pscustomobject]@{
+                    UpdateItemId                = "item-$TemplateId"
+                    MemberName                  = 'Member 1'
+                    MemberTenantFqdn            = 'member1.example.com'
+                    MemberTenantId              = '00000000-0000-0000-0000-0000000000b2'
+                    TemplateId                  = $TemplateId
+                    TemplateDisplayName         = $TemplateDisplayName
+                    DesiredVersion              = $DesiredVersion
+                    State                       = $State
+                    Action                      = $Action
+                    InitialRelationshipState    = $InitialRelationshipState
+                    InitialRequestState         = $InitialRequestState
+                    InitialRelationshipIds      = $InitialRelationshipIds
+                    InitialRelationshipVersions = $InitialRelationshipVersions
+                    InitialRequestIds           = $InitialRequestIds
+                    RequestId                   = $RequestId
+                    AcceptanceStatus            = $AcceptanceStatus
+                    VerificationStatus          = $VerificationStatus
+                    TransitionType              = $TransitionType
+                    FinalRelationshipIds        = $FinalRelationshipIds
+                    FinalRelationshipVersions   = $FinalRelationshipVersions
+                    AcceptedRequestIds          = @()
+                    AcceptedRequestCount        = $AcceptedRequestCount
+                    PendingRequests             = @()
+                    RequestHistoryNotes         = @()
+                    LifecycleCorrelation        = $LifecycleCorrelation
+                    Reason                      = $Reason
+                    Error                       = $Error
+                    Diagnostics                 = $Diagnostics
+                }
+            }
+
+            function New-UpdateDetailMember {
+                param(
+                    [string] $Status = 'Current',
+                    [object[]] $Items = @(),
+                    [string] $Error = '',
+                    [object[]] $Diagnostics = @()
+                )
+
+                return [pscustomobject]@{
+                    MemberName            = 'Member 1'
+                    MemberTenantFqdn      = 'member1.example.com'
+                    MemberTenantId        = '00000000-0000-0000-0000-0000000000b2'
+                    Status                = $Status
+                    UpdatesRequired       = 0
+                    RequestsCreated       = 0
+                    RequestsAccepted      = 0
+                    RelationshipsVerified = 0
+                    RequestsStillPending  = 0
+                    BlockedItems          = 0
+                    ExcludedItems         = 0
+                    Error                 = $Error
+                    Diagnostics           = $Diagnostics
+                    Items                 = $Items
+                }
+            }
+
+            function Get-UpdateDetailLines {
+                param([object[]] $Member)
+
+                $result = [pscustomobject]@{ Output = @($Member) }
+                $ui = New-FakeHostUi -Answers @('D', 'H')
+                $captured = @(
+                    Show-GovernanceOperationCompletion -OperationName 'Governance-Beziehungen aktualisieren' -Selection '5' -Result $result -HostUi $ui *>&1
+                )
+
+                return @(Get-DetailLine -Output $captured)
+            }
+        }
+
+        It 'renders a current-only member without execution or verification fields' {
+            $item = New-UpdateDetailItem
+            $lines = @(Get-UpdateDetailLines -Member (New-UpdateDetailMember -Items @($item)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $joined | Should -Match 'Member 1 \| member1\.example\.com'
+            $joined | Should -Match 'Status: Current \| Beziehungen: 1'
+            $lines | Should -Contain 'AKTUELLE BEZIEHUNGEN'
+            $joined | Should -Match 'Bnk-Tier0-01 \| v4 \| Current'
+            $joined | Should -Match 'Beziehung-ID: rel-1'
+            $lines | Should -Contain 'Keine Änderungen ausgeführt.'
+            $joined | Should -Not -Match 'Annahme:'
+            $joined | Should -Not -Match 'Verifikation:'
+            $joined | Should -Not -Match 'Endbeziehung:'
+            $joined | Should -Not -Match 'Übergang:'
+            $joined | Should -Not -Match 'Updates erforderlich:'
+            $joined | Should -Not -Match 'Blockierte Elemente:'
+        }
+
+        It 'summarizes historical accepted requests without repeating request IDs' {
+            $item = New-UpdateDetailItem -AcceptedRequestCount 8
+            $lines = @(Get-UpdateDetailLines -Member (New-UpdateDetailMember -Items @($item)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'REQUEST-HISTORIE'
+            $joined | Should -Match 'Bnk-Tier0-01 \| Historisch angenommene Requests: 8'
+            $joined | Should -Not -Match 'Angenommene Request-IDs:'
+            $joined | Should -Not -Match 'Ausgangs-Requests:'
+            $joined | Should -Not -Match 'Hinweis: Request'
+        }
+
+        It 'shows one concise note when historical correlation is ambiguous' {
+            $item = New-UpdateDetailItem -AcceptedRequestCount 8 -LifecycleCorrelation 'CorrelationAmbiguous'
+            $lines = @(Get-UpdateDetailLines -Member (New-UpdateDetailMember -Items @($item)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $joined | Should -Match 'Hinweis: Historische Request-Zuordnungen sind nicht vollständig eindeutig\.'
+            $joined | Should -Match 'Dies beeinflusst die Bewertung aktueller Pending Requests nicht\.'
+            ([regex]::Matches($joined, 'nicht vollständig eindeutig')).Count | Should -Be 1
+            $joined | Should -Not -Match 'NICHT VERIFIZIERTE ÄNDERUNGEN'
+        }
+
+        It 'renders a verified in-place update with request, relationship and transition evidence' {
+            $item = New-UpdateDetailItem -State 'Accepted_Verified' -Action 'Complete' -InitialRelationshipState 'Stale' -InitialRelationshipVersions @(3) -DesiredVersion 4 -RequestId 'req-1' -AcceptanceStatus 'Accepted' -VerificationStatus 'Verified' -TransitionType 'InPlaceUpdated' -FinalRelationshipIds @('rel-1') -FinalRelationshipVersions @(4) -AcceptedRequestCount 1
+            $lines = @(Get-UpdateDetailLines -Member (New-UpdateDetailMember -Status 'Updated' -Items @($item)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'AKTUALISIERTE BEZIEHUNGEN'
+            $joined | Should -Match 'Bnk-Tier0-01 \| v3 (?:->|\u2192) v4 \| Verifiziert'
+            $joined | Should -Match 'Request-ID: req-1'
+            $joined | Should -Match 'Beziehung-ID: rel-1'
+            $joined | Should -Match 'Übergang: InPlaceUpdated'
+            $joined | Should -Not -Match 'Keine Änderungen ausgeführt\.'
+        }
+
+        It 'renders a replaced relationship with old and new relationship IDs' {
+            $item = New-UpdateDetailItem -State 'Accepted_Verified' -Action 'Complete' -InitialRelationshipState 'Stale' -InitialRelationshipIds @('rel-old') -InitialRelationshipVersions @(2) -DesiredVersion 3 -RequestId 'req-2' -AcceptanceStatus 'Accepted' -VerificationStatus 'Verified' -TransitionType 'ReplacedRelationship' -FinalRelationshipIds @('rel-new') -FinalRelationshipVersions @(3)
+            $lines = @(Get-UpdateDetailLines -Member (New-UpdateDetailMember -Status 'Updated' -Items @($item)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'AKTUALISIERTE BEZIEHUNGEN'
+            $joined | Should -Match 'Bnk-Tier0-01 \| v2 (?:->|\u2192) v3 \| Verifiziert'
+            $joined | Should -Match 'Alte Beziehung: rel-old'
+            $joined | Should -Match 'Neue Beziehung: rel-new'
+            $joined | Should -Match 'Übergang: ReplacedRelationship'
+            $joined | Should -Not -Match 'Beziehung-ID: rel-new'
+        }
+
+        It 'renders a newly created relationship in its own section' {
+            $item = New-UpdateDetailItem -State 'Accepted_Verified' -Action 'Complete' -InitialRelationshipState 'Missing' -InitialRelationshipIds @() -InitialRelationshipVersions @() -DesiredVersion 1 -RequestId 'req-3' -AcceptanceStatus 'Accepted' -VerificationStatus 'Verified' -TransitionType 'CreatedNewRelationship' -FinalRelationshipIds @('rel-created') -FinalRelationshipVersions @(1)
+            $lines = @(Get-UpdateDetailLines -Member (New-UpdateDetailMember -Status 'Updated' -Items @($item)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'NEU ERSTELLTE BEZIEHUNGEN'
+            $lines | Should -Not -Contain 'AKTUALISIERTE BEZIEHUNGEN'
+            $joined | Should -Match 'Bnk-Tier0-01 \| v1 \| Verifiziert'
+            $joined | Should -Match 'Request-ID: req-3'
+            $joined | Should -Match 'Beziehung-ID: rel-created'
+            $joined | Should -Match 'Übergang: CreatedNewRelationship'
+        }
+
+        It 'renders a valid pending request with its approval status' {
+            $item = New-UpdateDetailItem -State 'Stale_PendingRequest' -Action 'AcceptPendingRequest' -InitialRelationshipState 'Stale' -InitialRequestState 'Pending' -InitialRelationshipVersions @(1) -DesiredVersion 2 -RequestId 'req-pending'
+            $lines = @(Get-UpdateDetailLines -Member (New-UpdateDetailMember -Status 'PendingApproval' -Items @($item)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'AUSSTEHENDE REQUESTS'
+            $joined | Should -Match 'Bnk-Tier0-01 \| v2'
+            $joined | Should -Match 'Request-ID: req-pending'
+            $joined | Should -Match 'Status: Genehmigung ausstehend'
+            $joined | Should -Not -Match 'Keine Änderungen ausgeführt\.'
+        }
+
+        It 'keeps a request creation failure visible with its error and diagnostics' {
+            $item = New-UpdateDetailItem -State 'RequestCreationFailed' -Action 'NoUpdate' -InitialRelationshipState 'Missing' -InitialRelationshipIds @() -InitialRelationshipVersions @() -DesiredVersion 1 -Reason 'Request-Erstellung fehlgeschlagen.' -Error 'Forbidden' -Diagnostics @('RequestCreationFailed: Forbidden')
+            $lines = @(Get-UpdateDetailLines -Member (New-UpdateDetailMember -Status 'Failed' -Items @($item)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'FEHLGESCHLAGENE ELEMENTE'
+            $joined | Should -Match 'Bnk-Tier0-01 \| Fehlgeschlagen'
+            $joined | Should -Match 'Fehler: Forbidden'
+            $joined | Should -Match 'Diagnose: RequestCreationFailed: Forbidden'
+            $joined | Should -Match 'Nächster Schritt: Diagnose prüfen und Option \[5\] erneut ausführen\.'
+        }
+
+        It 'keeps a request acceptance failure visible' {
+            $item = New-UpdateDetailItem -State 'AcceptanceFailed' -Action 'NoUpdate' -InitialRelationshipState 'Missing' -InitialRelationshipIds @() -InitialRelationshipVersions @() -DesiredVersion 1 -RequestId 'req-4' -AcceptanceStatus 'Failed' -Reason 'Member-Authentifizierung oder Annahme fehlgeschlagen.' -Error 'AADSTS65001'
+            $lines = @(Get-UpdateDetailLines -Member (New-UpdateDetailMember -Status 'Failed' -Items @($item)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'FEHLGESCHLAGENE ELEMENTE'
+            $joined | Should -Match 'Request-ID: req-4'
+            $joined | Should -Match 'Fehler: AADSTS65001'
+        }
+
+        It 'keeps a verification failure visible as a failed element' {
+            $item = New-UpdateDetailItem -State 'VerificationFailed' -Action 'ReviewVerification' -InitialRelationshipState 'Stale' -InitialRelationshipVersions @(1) -DesiredVersion 2 -RequestId 'req-5' -AcceptanceStatus 'Accepted' -VerificationStatus 'Failed' -Reason 'Die Master-Verifikation ist technisch fehlgeschlagen.'
+            $lines = @(Get-UpdateDetailLines -Member (New-UpdateDetailMember -Status 'Failed' -Items @($item)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'FEHLGESCHLAGENE ELEMENTE'
+            $joined | Should -Match 'Request-ID: req-5'
+            $joined | Should -Match 'Grund: Die Master-Verifikation ist technisch fehlgeschlagen\.'
+        }
+
+        It 'keeps an accepted but unverified change visible' {
+            $item = New-UpdateDetailItem -State 'Accepted_Unverified' -Action 'ReviewVerification' -InitialRelationshipState 'Stale' -InitialRelationshipVersions @(1) -DesiredVersion 2 -RequestId 'req-6' -AcceptanceStatus 'Accepted' -VerificationStatus 'Unverified' -Reason 'Der angenommene Request wurde nicht eindeutig verifiziert.'
+            $lines = @(Get-UpdateDetailLines -Member (New-UpdateDetailMember -Status 'PendingApproval' -Items @($item)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'NICHT VERIFIZIERTE ÄNDERUNGEN'
+            $joined | Should -Match 'Bnk-Tier0-01 \| v1 (?:->|\u2192) v2 \| Nicht verifiziert'
+            $joined | Should -Match 'Request-ID: req-6'
+            $joined | Should -Match 'Grund: Der angenommene Request wurde nicht eindeutig verifiziert\.'
+        }
+
+        It 'keeps blocked items, their reason and the next step visible' {
+            $item = New-UpdateDetailItem -State 'Blocked' -Action 'ReviewRequest' -InitialRelationshipState 'Missing' -InitialRequestState 'Pending' -InitialRelationshipIds @() -InitialRelationshipVersions @() -Reason 'Ein widersprüchlicher Request liegt vor.'
+            $lines = @(Get-UpdateDetailLines -Member (New-UpdateDetailMember -Status 'Blocked' -Items @($item)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'BLOCKIERTE ELEMENTE'
+            $joined | Should -Match 'Bnk-Tier0-01 \| Blockiert'
+            $joined | Should -Match 'Template-ID: tpl-1'
+            $joined | Should -Match 'Grund: Ein widersprüchlicher Request liegt vor\.'
+            $joined | Should -Match 'Nächster Schritt: Widersprüchlichen oder unklaren Requestzustand klären'
+            $joined | Should -Not -Match 'Keine Änderungen ausgeführt\.'
+        }
+
+        It 'keeps a skipped item visible in its own section' {
+            $item = New-UpdateDetailItem -State 'AcceptanceSkipped' -Action 'NoUpdate' -InitialRelationshipState 'Missing' -InitialRelationshipIds @() -InitialRelationshipVersions @() -DesiredVersion 1 -RequestId 'req-7' -AcceptanceStatus 'Skipped' -Reason 'Der Operator hat die Annahme abgelehnt.'
+            $lines = @(Get-UpdateDetailLines -Member (New-UpdateDetailMember -Status 'Skipped' -Items @($item)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'ÜBERSPRUNGENE ELEMENTE'
+            $joined | Should -Match 'Bnk-Tier0-01 \| Übersprungen'
+            $joined | Should -Match 'Request-ID: req-7'
+            $joined | Should -Match 'Grund: Der Operator hat die Annahme abgelehnt\.'
+        }
+
+        It 'keeps excluded OtherGroup items visible without treating them as blocked' {
+            $item = New-UpdateDetailItem -State 'Excluded' -Action 'NoUpdate' -InitialRelationshipState 'OtherGroup' -InitialRelationshipIds @() -InitialRelationshipVersions @() -DesiredVersion 1 -Reason 'Template gehört zu einer anderen Gruppe.'
+            $lines = @(Get-UpdateDetailLines -Member (New-UpdateDetailMember -Items @($item)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'AUSGESCHLOSSENE ELEMENTE'
+            $lines | Should -Not -Contain 'BLOCKIERTE ELEMENTE'
+            $joined | Should -Match 'Grund: Template gehört zu einer anderen Gruppe\.'
+            $joined | Should -Match 'Hinweis: Ausgeschlossen, kein Fehler\.'
+        }
+
+        It 'keeps cleanup and onboarding items visible with their next steps' {
+            $cleanupItem = New-UpdateDetailItem -TemplateId 'tpl-2' -TemplateDisplayName 'Bnk-Tier1-01' -State 'CleanupOnly' -InitialRelationshipState 'Orphan' -DesiredVersion 1 -Reason 'Verwaiste Beziehung ohne gültiges Template.'
+            $onboardingItem = New-UpdateDetailItem -TemplateId '' -TemplateDisplayName '' -State 'OnboardingOnly' -InitialRelationshipState '' -InitialRelationshipIds @() -InitialRelationshipVersions @() -DesiredVersion $null -Reason 'Onboarding ist noch nicht abgeschlossen.'
+            $lines = @(Get-UpdateDetailLines -Member (New-UpdateDetailMember -Items @($cleanupItem, $onboardingItem)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'WEITERE HINWEISE'
+            $joined | Should -Match 'Bnk-Tier1-01 \| Nur Bereinigung'
+            $joined | Should -Match 'Nächster Schritt: Option \[6\] Remove-GovernanceRelationshipCandidate verwenden\.'
+            $joined | Should -Match 'Member-Ebene \| Nur Onboarding'
+            $joined | Should -Match 'Nächster Schritt: Option \[1\] Invoke-GovernanceTenantOnboarding verwenden\.'
+        }
+
+        It 'renders mixed member outcomes in separate sections without duplication' {
+            $currentItem = New-UpdateDetailItem -TemplateId 'tpl-1' -TemplateDisplayName 'Bnk-Tier0-01'
+            $updatedItem = New-UpdateDetailItem -TemplateId 'tpl-2' -TemplateDisplayName 'Bnk-Tier1-01' -State 'Accepted_Verified' -Action 'Complete' -InitialRelationshipState 'Stale' -InitialRelationshipIds @('rel-2') -InitialRelationshipVersions @(2) -DesiredVersion 3 -RequestId 'req-2' -AcceptanceStatus 'Accepted' -VerificationStatus 'Verified' -TransitionType 'InPlaceUpdated' -FinalRelationshipIds @('rel-2') -FinalRelationshipVersions @(3)
+            $pendingItem = New-UpdateDetailItem -TemplateId 'tpl-3' -TemplateDisplayName 'Bnk-Tier2-01' -State 'Missing_PendingRequest' -Action 'AcceptPendingRequest' -InitialRelationshipState 'Missing' -InitialRelationshipIds @() -InitialRelationshipVersions @() -DesiredVersion 1 -RequestId 'req-3'
+            $blockedItem = New-UpdateDetailItem -TemplateId 'tpl-4' -TemplateDisplayName 'Bnk-Tier3-01' -State 'Blocked' -Action 'ReviewRequest' -InitialRelationshipState 'Missing' -InitialRelationshipIds @() -InitialRelationshipVersions @() -Reason 'Der Requestzustand ist nicht lesbar.'
+            $lines = @(
+                Get-UpdateDetailLines -Member (New-UpdateDetailMember -Status 'PartiallyUpdated' -Items @(
+                        $currentItem, $updatedItem, $pendingItem, $blockedItem
+                    ))
+            )
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'AKTUELLE BEZIEHUNGEN'
+            $lines | Should -Contain 'AKTUALISIERTE BEZIEHUNGEN'
+            $lines | Should -Contain 'AUSSTEHENDE REQUESTS'
+            $lines | Should -Contain 'BLOCKIERTE ELEMENTE'
+            $joined | Should -Match 'Status: PartiallyUpdated \| Beziehungen: 4'
+            $joined | Should -Not -Match 'Keine Änderungen ausgeführt\.'
+            ([regex]::Matches($joined, 'Member 1 \| member1\.example\.com')).Count | Should -Be 1
+        }
+
+        It 'omits empty sections and zero-only counters' {
+            $item = New-UpdateDetailItem
+            $lines = @(Get-UpdateDetailLines -Member (New-UpdateDetailMember -Items @($item)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Not -Contain 'AKTUALISIERTE BEZIEHUNGEN'
+            $lines | Should -Not -Contain 'NEU ERSTELLTE BEZIEHUNGEN'
+            $lines | Should -Not -Contain 'AUSSTEHENDE REQUESTS'
+            $lines | Should -Not -Contain 'BLOCKIERTE ELEMENTE'
+            $lines | Should -Not -Contain 'ÜBERSPRUNGENE ELEMENTE'
+            $lines | Should -Not -Contain 'FEHLGESCHLAGENE ELEMENTE'
+            $lines | Should -Not -Contain 'NICHT VERIFIZIERTE ÄNDERUNGEN'
+            $lines | Should -Not -Contain 'AUSGESCHLOSSENE ELEMENTE'
+            $lines | Should -Not -Contain 'WEITERE HINWEISE'
+            $joined | Should -Not -Match 'Blockierte Elemente: 0'
+            $joined | Should -Not -Match 'Ausgeschlossene Elemente: 0'
+            $joined | Should -Not -Match 'Weiterhin ausstehend: 0'
+        }
+
+        It 'keeps failed member assessments and their diagnostics visible' {
+            $lines = @(
+                Get-UpdateDetailLines -Member (New-UpdateDetailMember -Status 'Failed' -Error 'Member konnte nicht gelesen werden.' -Diagnostics @('Tenant member1.example.com nicht erreichbar.'))
+            )
+            $joined = $lines -join [Environment]::NewLine
+
+            $joined | Should -Match 'Status: Failed \| Beziehungen: 0'
+            $joined | Should -Match 'Fehler: Member konnte nicht gelesen werden\.'
+            $joined | Should -Match 'Diagnose: Tenant member1\.example\.com nicht erreichbar\.'
+            $joined | Should -Not -Match 'Keine Änderungen ausgeführt\.'
+        }
+
+        It 'does not claim a no-action outcome for a member without items' {
+            $lines = @(Get-UpdateDetailLines -Member (New-UpdateDetailMember -Items @()))
+            $joined = $lines -join [Environment]::NewLine
+
+            $joined | Should -Match 'Status: Current \| Beziehungen: 0'
+            $joined | Should -Not -Match 'Keine Änderungen ausgeführt\.'
+        }
+
+        It 'shows a clear notice when the retained update result is empty' {
+            $ui = New-FakeHostUi -Answers @('D', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Governance-Beziehungen aktualisieren' -Selection '5' -Result ([pscustomobject]@{ Output = @() }) -HostUi $ui *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+
+            $lines | Should -Contain 'Keine Aktualisierungsergebnisse vorhanden.'
+        }
+
+        It 'preserves stable identifiers and never dumps raw objects' {
+            $item = New-UpdateDetailItem -State 'Accepted_Verified' -Action 'Complete' -InitialRelationshipState 'Stale' -InitialRelationshipVersions @(3) -DesiredVersion 4 -RequestId 'req-stable' -AcceptanceStatus 'Accepted' -VerificationStatus 'Verified' -TransitionType 'InPlaceUpdated' -FinalRelationshipIds @('rel-stable') -FinalRelationshipVersions @(4)
+            $item | Add-Member -MemberType NoteProperty -Name 'OriginalObject' -Value ([pscustomobject]@{ id = 'raw-relationship-object' })
+            $lines = @(Get-UpdateDetailLines -Member (New-UpdateDetailMember -Status 'Updated' -Items @($item)))
+            $joined = $lines -join [Environment]::NewLine
+
+            $joined | Should -Match 'Request-ID: req-stable'
+            $joined | Should -Match 'Beziehung-ID: rel-stable'
+            $joined | Should -Not -Match 'raw-relationship-object'
+            $joined | Should -Not -Match 'OriginalObject'
+        }
+
+        It 'keeps the structured result objects unchanged' {
+            $item = New-UpdateDetailItem -State 'Accepted_Verified' -Action 'Complete' -InitialRelationshipState 'Stale' -InitialRelationshipVersions @(3) -DesiredVersion 4 -RequestId 'req-1' -AcceptanceStatus 'Accepted' -VerificationStatus 'Verified' -TransitionType 'InPlaceUpdated' -FinalRelationshipIds @('rel-1') -FinalRelationshipVersions @(4) -AcceptedRequestCount 2
+            $member = New-UpdateDetailMember -Status 'Updated' -Items @($item)
+            $before = $member | ConvertTo-Json -Depth 8 -Compress
+
+            $null = @(Get-UpdateDetailLines -Member $member)
+
+            ($member | ConvertTo-Json -Depth 8 -Compress) | Should -Be $before
+        }
+
+        It 'keeps the [D], [Z] and [H] navigation of the completion block unchanged' {
+            $item = New-UpdateDetailItem
+            $result = [pscustomobject]@{ Output = @((New-UpdateDetailMember -Items @($item))) }
+            $ui = New-FakeHostUi -Answers @('D', 'Z', 'D', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Governance-Beziehungen aktualisieren' -Selection '5' -Result $result -HostUi $ui *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $joined | Should -Match '\[D\] Ausgabedetails'
+            $joined | Should -Match '\[H\] Hauptmenü'
+            $ui.ReadCount | Should -Be 4
+        }
+    }
+
+    Context 'option 6 cleanup details' {
+        It 'renders candidate identity, confirmation, termination and verification evidence' {
+            $item = [pscustomobject]@{
+                CleanupItemId              = 'cleanup-1'
+                MemberName                 = 'Member 1'
+                MemberTenantFqdn           = 'member1.example.com'
+                RelationshipId             = 'rel-1'
+                RelationshipState          = 'Orphan'
+                Category                   = 'Candidate'
+                CandidateType              = 'Orphan'
+                PolicyTemplateId           = 'tpl-1'
+                PolicyTemplateVersion      = 3
+                TemplateDisplayName        = 'Bnk-Tier0-01'
+                InitialRelationshipStatus  = 'active'
+                ConfirmationDecision       = 'Confirmed'
+                RevalidationStatus         = 'Unchanged'
+                TerminationRequestStatus   = 'Accepted'
+                VerificationStatus         = 'Verified'
+                FinalRelationshipStatus    = 'terminated'
+                Outcome                    = 'TerminatedVerified'
+                OutcomeReason              = 'Beendigung verifiziert.'
+                PatchClientRequestId       = 'client-1'
+                PatchRequestId             = 'request-1'
+                Error                      = ''
+                Diagnostics                = @()
+            }
+            $result = [pscustomobject]@{
+                Output = @(
+                    [pscustomobject]@{
+                        MemberName       = 'Member 1'
+                        MemberTenantFqdn = 'member1.example.com'
+                        Status           = 'Terminated'
+                        CandidatesFound  = 1
+                        CandidatesTerminated = 1
+                        CandidatesVerified = 1
+                        CandidatesAcceptedUnverified = 0
+                        CandidatesOutcomeUnknown = 0
+                        BlockedItems     = 0
+                        ExcludedItems    = 0
+                        Error            = ''
+                        Items            = @($item)
+                    }
+                )
+            }
+            $ui = New-FakeHostUi -Answers @('D', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Bereinigungskandidaten beenden' -Selection '6' -Result $result -HostUi $ui *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $joined | Should -Match '\[1\] Member 1 \| member1\.example\.com \| Terminated'
+            (Get-CounterItem $lines) | Should -Contain 'Kandidaten gefunden: 1'
+            (Get-CounterItem $lines) | Should -Contain 'Verifiziert: 1'
+            $joined | Should -Match 'Orphan \| v3 \| Candidate \| TerminatedVerified'
+            $joined | Should -Match 'Beziehung-ID: rel-1'
+            $joined | Should -Match 'Template-ID: tpl-1'
+            $joined | Should -Match 'Bestätigung: Confirmed'
+            $joined | Should -Match 'Revalidierung: Unchanged'
+            $joined | Should -Match 'Beendigungsanforderung: Accepted'
+            $joined | Should -Match 'Endverifikation: Verified'
+            $joined | Should -Match 'Endstatus: terminated'
+            $joined | Should -Match 'Grund: Beendigung verifiziert\.'
+            $joined | Should -Match 'client-request-id: client-1'
+            $joined | Should -Match 'request-id: request-1'
+        }
+
+        It 'never presents an unverified termination as verified' {
+            $item = [pscustomobject]@{
+                CleanupItemId         = 'cleanup-1'
+                MemberName            = 'Member 1'
+                MemberTenantFqdn      = 'member1.example.com'
+                RelationshipId        = 'rel-1'
+                Category              = 'Candidate'
+                CandidateType         = 'Orphan'
+                PolicyTemplateId      = 'tpl-1'
+                PolicyTemplateVersion = 3
+                Outcome               = 'TerminationAcceptedUnverified'
+                OutcomeReason         = 'Beendigung angenommen, aber nicht verifiziert.'
+                VerificationStatus    = 'Unverified'
+                FinalRelationshipStatus = 'active'
+                Error                 = ''
+                Diagnostics           = @()
+            }
+            $result = [pscustomobject]@{
+                Output = @(
+                    [pscustomobject]@{
+                        MemberName                   = 'Member 1'
+                        MemberTenantFqdn             = 'member1.example.com'
+                        Status                       = 'PartiallyTerminated'
+                        CandidatesFound              = 1
+                        CandidatesTerminated         = 1
+                        CandidatesVerified           = 0
+                        CandidatesAcceptedUnverified = 1
+                        CandidatesOutcomeUnknown     = 0
+                        BlockedItems                 = 0
+                        ExcludedItems                = 0
+                        Error                        = ''
+                        Items                        = @($item)
+                    }
+                )
+            }
+            $ui = New-FakeHostUi -Answers @('D', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Bereinigungskandidaten beenden' -Selection '6' -Result $result -HostUi $ui *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            (Get-CounterItem $lines) | Should -Contain 'Verifiziert: 0'
+            (Get-CounterItem $lines) | Should -Contain 'Unverifiziert: 1'
+            $joined | Should -Match 'Endverifikation: Unverified'
+            $joined | Should -Match 'Endstatus: active'
+        }
+
+        It 'keeps blocked candidates and their reason visible' {
+            $item = [pscustomobject]@{
+                CleanupItemId         = 'cleanup-1'
+                MemberName            = 'Member 1'
+                MemberTenantFqdn      = 'member1.example.com'
+                RelationshipId        = 'rel-1'
+                Category              = 'Blocked'
+                CandidateType         = 'Empty'
+                PolicyTemplateId      = 'tpl-1'
+                PolicyTemplateVersion = 3
+                Outcome               = 'Blocked'
+                BlockReasonCode       = 'StateChanged'
+                EligibilityReason     = 'Der Beziehungsstatus hat sich geändert.'
+                Error                 = ''
+                Diagnostics           = @()
+            }
+            $result = [pscustomobject]@{
+                Output = @(
+                    [pscustomobject]@{
+                        MemberName       = 'Member 1'
+                        MemberTenantFqdn = 'member1.example.com'
+                        Status           = 'Blocked'
+                        CandidatesFound  = 1
+                        CandidatesTerminated = 0
+                        CandidatesVerified = 0
+                        CandidatesAcceptedUnverified = 0
+                        CandidatesOutcomeUnknown = 0
+                        BlockedItems     = 1
+                        ExcludedItems    = 0
+                        Error            = ''
+                        Items            = @($item)
+                    }
+                )
+            }
+            $ui = New-FakeHostUi -Answers @('D', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Bereinigungskandidaten beenden' -Selection '6' -Result $result -HostUi $ui *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            (Get-CounterItem $lines) | Should -Contain 'Blockiert: 1'
+            $joined | Should -Match 'Empty \| v3 \| Blocked \| Blocked'
+            $joined | Should -Match 'Grund: Der Beziehungsstatus hat sich geändert\.'
+        }
+
+        It 'shows a clear notice when the retained cleanup result is empty' {
+            $ui = New-FakeHostUi -Answers @('D', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Bereinigungskandidaten beenden' -Selection '6' -Result ([pscustomobject]@{ Output = @() }) -HostUi $ui *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+
+            $lines | Should -Contain 'Keine Bereinigungsergebnisse vorhanden.'
+        }
+    }
+}
+Describe 'Interactive Ausgabedetails wiring and regression (task 3)' {
+    BeforeAll {
+        function Get-DetailLine {
+            param([object[]] $Output)
+
+            return @(Get-CapturedConsoleLines -Output $Output | ForEach-Object { $_.Trim() })
+        }
+    }
+
+    Context 'launcher wiring' {
+        It 'passes selection, retained result and detail context only for the visible operations 1 to 6' {
+            $launcherText = [System.IO.File]::ReadAllText($script:LauncherPath)
+
+            $launcherText | Should -Match '\$completionParameters\.Selection = \[string\] \$choice'
+            $launcherText | Should -Match '\$completionParameters\.Result = \$outcome'
+            $launcherText | Should -Match '\$completionParameters\.Context = Get-SafeProperty -InputObject \$outcome -Name ''DetailContext'''
+            $launcherText | Should -Match "\`$choice -in @\('1', '2', '3', '4', '5', '6'\)"
+        }
+
+        It 'keeps the completion block free of Graph, authentication and PIM calls' {
+            $consoleText = [System.IO.File]::ReadAllText((Join-Path -Path $script:ToolkitRoot -ChildPath 'Console.ps1'))
+            $ast = [System.Management.Automation.Language.Parser]::ParseInput($consoleText, [ref] $null, [ref] $null)
+            $functions = @(
+                'Show-GovernanceOperationCompletion',
+                'Show-GovernanceOperationDetails',
+                'Write-GovernanceOnboardingDetails',
+                'Write-GovernanceTemplateInventoryDetails',
+                'Write-GovernanceRelationshipInventoryDetails',
+                'Write-GovernanceComparisonDetails',
+                'Write-GovernanceMaintenanceUpdateDetails',
+                'Write-GovernanceRelationshipCleanupDetails'
+            )
+
+            foreach ($name in $functions) {
+                $definition = $ast.FindAll({
+                        param($node)
+
+                        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+                        $node.Name -eq $name
+                    }, $true)
+
+                $definition.Count | Should -Be 1 -Because "$name must exist exactly once"
+                $body = $definition[0].Extent.Text
+
+                $body | Should -Not -Match 'Invoke-MgGraphRequest' -Because "$name must not call Graph"
+                $body | Should -Not -Match 'Invoke-AzureApiRequest' -Because "$name must not call Graph"
+                $body | Should -Not -Match 'Connect-AzureApiEngine' -Because "$name must not authenticate"
+                $body | Should -Not -Match 'Invoke-GovernanceToolkitScript' -Because "$name must not rerun a focused script"
+                $body | Should -Not -Match 'Invoke-GovernancePim' -Because "$name must not activate PIM"
+                $body | Should -Not -Match 'New-GovernanceDiagnosticRecord' -Because "$name must not build error diagnostics"
+            }
+        }
+
+        It 'keeps the technical diagnostic path untouched' {
+            $consoleText = [System.IO.File]::ReadAllText((Join-Path -Path $script:ToolkitRoot -ChildPath 'Console.ps1'))
+
+            $consoleText | Should -Match 'function Write-GovernanceTrace'
+            $consoleText | Should -Match 'function Write-GovernanceDiagnosticDetails'
+            $consoleText | Should -Match 'function Invoke-GovernanceErrorDecision'
+            $consoleText | Should -Match '\$script:DiagnosticOutput'
+        }
+
+        It 'keeps the operational detail gate closed outside the details view' {
+            $consoleText = [System.IO.File]::ReadAllText((Join-Path -Path $script:ToolkitRoot -ChildPath 'Console.ps1'))
+
+            $consoleText | Should -Match '\$script:OperationalDetailOutput = \$false'
+            $consoleText | Should -Match '\(-not \$OperationalDetail -or \$script:OperationalDetailOutput\)'
+        }
+    }
+
+    Context 'regression of the existing operations' {
+        It 'keeps the option 2 compact inventory unchanged in normal mode' {
+            $template = [pscustomobject]@{
+                Id                                     = 'tpl-1'
+                DisplayName                            = 'Bnk-Tier0-01'
+                Version                                = 4
+                TemplateManagementState                = 'ManagedTemplate'
+                RoleAssignmentsAvailable               = $true
+                ApplicationAssignmentsAvailable        = $true
+                delegatedAdministrationRoleAssignments = @()
+                multiTenantApplicationsToProvision     = @()
+            }
+            $captured = @(
+                Write-GovernanceTemplateList -GoverningTenantFqdn 'master.example.com' -Template @($template) -Scope 'All' *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+
+            $lines | Should -Contain 'TEMPLATE-INVENTAR'
+            (Get-CounterItem $lines) | Should -Contain 'Templates: 1'
+            $lines | Should -Contain 'Bnk-Tier0-01 | v4 | Rollen: 0 | Apps: 0'
+            $lines | Should -Not -Contain 'Template-ID: tpl-1'
+        }
+
+        It 'keeps the option 5 concise no-action result unchanged' {
+            $results = @(
+                [pscustomobject]@{
+                    MemberName            = 'Member 1'
+                    MemberTenantFqdn      = 'member1.example.com'
+                    MemberTenantId        = '00000000-0000-0000-0000-0000000000b2'
+                    Status                = 'Current'
+                    UpdatesRequired       = 0
+                    RequestsStillPending  = 0
+                    RelationshipsVerified = 0
+                    BlockedItems          = 0
+                    ExcludedItems         = 0
+                    Error                 = ''
+                    Items                 = @([pscustomobject]@{ State = 'Current' })
+                }
+            )
+            $captured = @(Write-GovernanceMaintenanceUpdateSummary -Result $results *>&1)
+            $lines = @(Get-DetailLine -Output $captured)
+
+            $lines | Should -Contain 'AKTUALISIERUNGSERGEBNIS'
+            (Get-CounterItem $lines) | Should -Contain 'Member geprüft: 1'
+            $lines | Should -Contain 'Keine Änderungen erforderlich.'
+        }
+
+        It 'keeps the option 3 inventory renderer unchanged outside the details view' {
+            $relationship = [pscustomobject]@{
+                RelationshipId            = 'rel-1'
+                Status                    = 'active'
+                DisplayName               = 'Bnk-Tier0-01'
+                GoverningTenantId         = '00000000-0000-0000-0000-0000000000a1'
+                GovernedTenantId          = '00000000-0000-0000-0000-0000000000b2'
+                GovernedTenantName        = 'Member 1'
+                MemberName                = 'Member 1'
+                MemberTenantFqdn          = 'member1.example.com'
+                MemberOrder               = 1
+                PolicyTemplateId          = 'tpl-1'
+                PolicyTemplateDisplayName = 'Bnk-Tier0-01'
+                PolicyTemplateVersion     = 4
+                CreatedDateTime           = [DateTime]::UtcNow
+                RelationshipType          = 'governance'
+                CreatedType               = 'default'
+                DelegatedRoleSnapshot     = @()
+                ApplicationSnapshot       = @()
+                MemberConfigurationState  = 'Konfiguriert'
+                TemplateManagementState   = 'ManagedTemplate'
+                TemplateExists            = $true
+                IsSystemRelationship      = $false
+                OriginalObject            = [pscustomobject]@{ id = 'rel-1' }
+            }
+            $captured = @(
+                Write-GovernanceRelationshipInventory -Member @([pscustomobject]@{ MemberName = 'Member 1'; MemberTenantFqdn = 'member1.example.com'; TenantId = '00000000-0000-0000-0000-0000000000b2' }) -Relationship @($relationship) -Scope 'AllInMaster' *>&1
+            )
+            $lines = @(Get-DetailLine -Output $captured)
+
+            $lines | Should -Contain 'GOVERNANCE-BEZIEHUNGEN'
+            $lines | Should -Not -Contain 'Template-ID: tpl-1'
+            $lines | Should -Not -Contain 'Governed-Tenant-ID: 00000000-0000-0000-0000-0000000000b2'
+        }
+
+        It 'keeps the operational detail lines hidden in the normal option 3 view' {
+            $relationship = [pscustomobject]@{
+                RelationshipId            = 'rel-1'
+                Status                    = 'active'
+                DisplayName               = 'Bnk-Tier0-01'
+                GoverningTenantId         = '00000000-0000-0000-0000-0000000000a1'
+                GovernedTenantId          = '00000000-0000-0000-0000-0000000000b2'
+                GovernedTenantName        = 'Member 1'
+                MemberName                = 'Member 1'
+                MemberTenantFqdn          = 'member1.example.com'
+                MemberOrder               = 1
+                PolicyTemplateId          = 'tpl-1'
+                PolicyTemplateDisplayName = 'Bnk-Tier0-01'
+                PolicyTemplateVersion     = 4
+                CreatedDateTime           = [DateTime]::UtcNow
+                RelationshipType          = 'governance'
+                CreatedType               = 'default'
+                DelegatedRoleSnapshot     = @()
+                ApplicationSnapshot       = @()
+                MemberConfigurationState  = 'Konfiguriert'
+                TemplateManagementState   = 'ManagedTemplate'
+                TemplateExists            = $true
+                IsSystemRelationship      = $false
+                OriginalObject            = [pscustomobject]@{ id = 'rel-1' }
+            }
+            $captured = @(
+                Write-GovernanceRelationshipInventory -Member @([pscustomobject]@{ MemberName = 'Member 1'; MemberTenantFqdn = 'member1.example.com'; TenantId = '00000000-0000-0000-0000-0000000000b2' }) -Relationship @($relationship) -Scope 'AllInMaster' *>&1
+            )
+            $joined = (@(Get-DetailLine -Output $captured)) -join [Environment]::NewLine
+
+            $joined | Should -Not -Match 'Konfigurierte Member in der Konfiguration:'
+        }
+
+        It 'keeps the operational detail lines visible inside the details view' {
+            $relationship = [pscustomobject]@{
+                RelationshipId            = 'rel-1'
+                Status                    = 'active'
+                DisplayName               = 'Bnk-Tier0-01'
+                GoverningTenantId         = '00000000-0000-0000-0000-0000000000a1'
+                GovernedTenantId          = '00000000-0000-0000-0000-0000000000b2'
+                GovernedTenantName        = 'Member 1'
+                MemberName                = 'Member 1'
+                MemberTenantFqdn          = 'member1.example.com'
+                MemberOrder               = 1
+                PolicyTemplateId          = 'tpl-1'
+                PolicyTemplateDisplayName = 'Bnk-Tier0-01'
+                PolicyTemplateVersion     = 4
+                CreatedDateTime           = [DateTime]::UtcNow
+                RelationshipType          = 'governance'
+                CreatedType               = 'default'
+                DelegatedRoleSnapshot     = @()
+                ApplicationSnapshot       = @()
+                MemberConfigurationState  = 'Konfiguriert'
+                TemplateManagementState   = 'ManagedTemplate'
+                TemplateExists            = $true
+                IsSystemRelationship      = $false
+                OriginalObject            = [pscustomobject]@{ id = 'rel-1' }
+            }
+            $result = [pscustomobject]@{ Output = @($relationship) }
+            $context = [pscustomobject]@{
+                GoverningTenantFqdn = 'master.example.com'
+                Member              = @([pscustomobject]@{ MemberName = 'Member 1'; MemberTenantFqdn = 'member1.example.com'; TenantId = '00000000-0000-0000-0000-0000000000b2' })
+                RelationshipStatus  = 'Active'
+                Scope               = 'AllInMaster'
+            }
+            $ui = New-FakeHostUi -Answers @('D', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Governance-Beziehungen anzeigen' -Selection '3' -Result $result -Context $context -HostUi $ui *>&1
+            )
+            $joined = (@(Get-DetailLine -Output $captured)) -join [Environment]::NewLine
+
+            $joined | Should -Match 'Konfigurierte Member in der Konfiguration: 1'
+            $joined | Should -Match 'Template-ID: tpl-1'
+            $joined | Should -Match 'Governed-Tenant-ID: 00000000-0000-0000-0000-0000000000b2'
+        }
+
+        It 'keeps the direct focused scripts free of the interactive details navigation' {
+            $focusedScripts = @(
+                'Get-GovernanceTemplate.ps1'
+                'Get-GovernanceRelationship.ps1'
+                'Compare-GovernanceRelationship.ps1'
+                'Update-GovernanceRelationship.ps1'
+                'Remove-GovernanceRelationshipCandidate.ps1'
+                'Invoke-GovernanceTenantOnboarding.ps1'
+            )
+
+            foreach ($scriptName in $focusedScripts) {
+                $path = Join-Path -Path $script:RelationshipsRoot -ChildPath $scriptName
+
+                if (-not (Test-Path -LiteralPath $path)) {
+                    continue
+                }
+
+                $text = [System.IO.File]::ReadAllText($path)
+                $text | Should -Not -Match 'Show-GovernanceOperationDetails' -Because "$scriptName must stay non-interactive"
+                $text | Should -Not -Match '\[D\] Ausgabedetails' -Because "$scriptName must stay non-interactive"
+            }
+        }
+
+        It 'keeps the interactive details navigation out of the planned operation 7' {
+            $launcherText = [System.IO.File]::ReadAllText($script:LauncherPath)
+
+            $launcherText | Should -Match 'Show-GovernancePlannedOperation'
+            $launcherText | Should -Not -Match 'Show-GovernanceOperationDetails -Selection ''7'''
+        }
+    }
+}
+Describe 'Compact option 4 comparison report (task 4)' {
+    BeforeAll {
+        # Einheitliche Hilfsfunktion: schreibt die erzeugten Konsolenzeilen getrimmt zurück.
+        function Get-ComparisonLine {
+            param([object[]] $Output)
+
+            return @(Get-CapturedConsoleLines -Output $Output | ForEach-Object { $_.Trim() })
+        }
+
+        function New-ComparisonMember {
+            param(
+                [string] $Name,
+                [string] $Fqdn,
+                [string] $TenantId,
+                [string] $State = 'Maintenance',
+                [hashtable] $Counts = @{},
+                [object[]] $Assessments = @(),
+                [string] $Error = ''
+            )
+
+            $counterValues = @{
+                Current                = 0
+                Missing                = 0
+                Stale                  = 0
+                PendingRequest         = 0
+                Orphan                 = 0
+                Empty                  = 0
+                OtherGroup             = 0
+                DuplicateRelationships = 0
+                DuplicateRequests      = 0
+                UnknownRequest         = 0
+                DataUnavailable        = 0
+            }
+
+            foreach ($key in @($Counts.Keys)) {
+                $counterValues[$key] = [int] $Counts[$key]
+            }
+
+            return [pscustomobject]@{
+                MemberName       = $Name
+                MemberTenantFqdn = $Fqdn
+                MemberTenantId   = $TenantId
+                AssessmentState  = $State
+                Counts           = [pscustomobject] $counterValues
+                Assessments      = @($Assessments)
+                Error            = $Error
+            }
+        }
+
+        function New-ComparisonAssessment {
+            param(
+                [string] $TemplateName,
+                [string] $TemplateId,
+                [string] $RelationshipState,
+                [string] $RequestState = 'None',
+                [object] $CurrentVersion = $null,
+                [object] $DesiredVersion = $null,
+                [object[]] $RelationshipIds = @(),
+                [object[]] $RequestIds = @(),
+                [object[]] $PendingRequestIds = @(),
+                [string] $Reason = '',
+                [bool] $TemplateEmpty = $false,
+                [bool] $DuplicateActiveRelationships = $false,
+                [bool] $DuplicatePendingRequests = $false
+            )
+
+            return [pscustomobject]@{
+                TemplateDisplayName          = $TemplateName
+                TemplateId                   = $TemplateId
+                RelationshipState            = $RelationshipState
+                RequestState                 = $RequestState
+                CurrentRelationshipVersion   = $CurrentVersion
+                DesiredTemplateVersion       = $DesiredVersion
+                RelationshipIds              = [string[]] @($RelationshipIds)
+                RequestIds                   = [string[]] @($RequestIds)
+                PendingRequestIds            = [string[]] @($PendingRequestIds)
+                ClassificationReason         = $Reason
+                TemplateEmpty                = $TemplateEmpty
+                DuplicateActiveRelationships = $DuplicateActiveRelationships
+                DuplicatePendingRequests     = $DuplicatePendingRequests
+            }
+        }
+    }
+
+    BeforeEach {
+        $script:ConsoleWidthOverride = 120
+    }
+
+    Context 'single Member without deviations' {
+        It 'renders the compact Member002 report with only Current, Missing and Stale' {
+            $results = @(
+                New-ComparisonMember -Name 'Member002' -Fqdn 'm365x61557987.onmicrosoft.com' -TenantId 'id-2' -Counts @{ Current = 3 }
+            )
+
+            $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $lines = @(Get-ComparisonLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'BEZIEHUNGSPFLEGE - VERGLEICHSERGEBNIS'
+            $lines | Should -Contain 'Member002 | m365x61557987.onmicrosoft.com'
+            $lines | Should -Contain 'Current: 3 | Missing: 0 | Stale: 0'
+            $lines | Should -Contain 'Keine Abweichungen festgestellt.'
+            $joined | Should -Not -Match 'MEMBER-ÜBERSICHT'
+            $joined | Should -Not -Match 'NÄCHSTE SCHRITTE'
+            $joined | Should -Not -Match 'WEITERE BEFUNDE'
+            $joined | Should -Not -Match 'HANDLUNGSBEDARF'
+            $joined | Should -Not -Match 'Member geprüft:'
+        }
+
+        It 'suppresses every zero counter except the three mandatory counters' {
+            $results = @(
+                New-ComparisonMember -Name 'Member002' -Fqdn 'member002.example.com' -TenantId 'id-2' -Counts @{ Current = 3 }
+            )
+
+            $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $counters = @(Get-CounterItem @(Get-ComparisonLine -Output $captured))
+
+            foreach ($suppressed in @(
+                    'PendingRequest: 0'
+                    'Orphan: 0'
+                    'Empty: 0'
+                    'OtherGroup: 0'
+                    'Doppelte Beziehungen: 0'
+                    'Doppelte Requests: 0'
+                    'Unklarer Requeststatus: 0'
+                    'Daten nicht verfügbar: 0'
+                    'Fehlgeschlagene Member: 0'
+                    'Verarbeitete Member: 1'
+                )) {
+                $counters | Should -Not -Contain $suppressed
+            }
+
+            $counters | Should -Contain 'Current: 3'
+            $counters | Should -Contain 'Missing: 0'
+            $counters | Should -Contain 'Stale: 0'
+        }
+
+        It 'never claims Keine Abweichungen when no Member was assessed successfully' {
+            $results = @(
+                New-ComparisonMember -Name 'Member001' -Fqdn 'member001.example.com' -TenantId 'id-1' -State 'Failed' -Error 'Member nicht erreichbar.'
+            )
+
+            $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $joined = @(Get-ComparisonLine -Output $captured) -join [Environment]::NewLine
+
+            $joined | Should -Not -Match 'Keine Abweichungen festgestellt\.'
+            $joined | Should -Match 'FEHLGESCHLAGENE MEMBER'
+            $joined | Should -Match 'Fehler: Member nicht erreichbar\.'
+            $joined | Should -Match 'Die Gesamtbewertung ist unvollständig\.'
+        }
+
+        It 'never claims Keine Abweichungen when data is unavailable' {
+            $assessment = New-ComparisonAssessment -TemplateName 'Bnk-Tier0-01' -TemplateId 'tpl-1' -RelationshipState 'DataUnavailable' -Reason 'Zuweisungen fehlen.'
+            $results = @(
+                New-ComparisonMember -Name 'Member001' -Fqdn 'member001.example.com' -TenantId 'id-1' -Counts @{ DataUnavailable = 1 } -Assessments @($assessment)
+            )
+
+            $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $joined = @(Get-ComparisonLine -Output $captured) -join [Environment]::NewLine
+
+            $joined | Should -Not -Match 'Keine Abweichungen festgestellt\.'
+            $joined | Should -Match 'Daten nicht verfügbar: 1'
+            $joined | Should -Match 'Zuweisungen fehlen\.'
+        }
+    }
+
+    Context 'multiple Members' {
+        It 'renders one header, one block per Member and no duplicated Member summary' {
+            $results = @(
+                New-ComparisonMember -Name 'Member001' -Fqdn 'member001.onmicrosoft.com' -TenantId 'id-1' -Counts @{ Current = 3 }
+                New-ComparisonMember -Name 'Member002' -Fqdn 'member002.onmicrosoft.com' -TenantId 'id-2' -Counts @{ Current = 2; Missing = 1; Stale = 1 } -Assessments @(
+                    New-ComparisonAssessment -TemplateName 'Bnk-Tier1-01' -TemplateId 'tpl-1' -RelationshipState 'Stale' -CurrentVersion 2 -DesiredVersion 3 -RelationshipIds @('rel-1') -Reason 'Version 2 entspricht nicht der Sollversion 3.'
+                    New-ComparisonAssessment -TemplateName 'Bnk-Tier2-01' -TemplateId 'tpl-2' -RelationshipState 'Missing' -DesiredVersion 1 -Reason 'Für das Template fehlt eine aktive Governance-Beziehung.'
+                )
+                New-ComparisonMember -Name 'Member003' -Fqdn 'member003.onmicrosoft.com' -TenantId 'id-3' -Counts @{ Current = 4 }
+            )
+
+            $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $lines = @(Get-ComparisonLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'Member geprüft: 3 | Mit Handlungsbedarf: 1'
+            $lines | Should -Contain 'Member001 | member001.onmicrosoft.com'
+            $lines | Should -Contain 'Member002 | member002.onmicrosoft.com'
+            $lines | Should -Contain 'Member003 | member003.onmicrosoft.com'
+            $lines | Should -Contain 'Current: 2 | Missing: 1 | Stale: 1'
+
+            # Die Member-Zusammenfassung erscheint genau einmal; die Identität gruppiert zusätzlich den Handlungsbedarf.
+            @($lines | Where-Object { $_ -eq 'Current: 2 | Missing: 1 | Stale: 1' }).Count | Should -Be 1
+            @($lines | Where-Object { $_ -eq 'Current: 3 | Missing: 0 | Stale: 0' }).Count | Should -Be 1
+            @($lines | Where-Object { $_ -eq 'Current: 4 | Missing: 0 | Stale: 0' }).Count | Should -Be 1
+            $joined | Should -Not -Match 'MEMBER-ÜBERSICHT'
+            $joined | Should -Not -Match 'NÄCHSTE SCHRITTE'
+        }
+
+        It 'keeps the complete reporting for mixed Member results' {
+            $results = @(
+                New-ComparisonMember -Name 'Member001' -Fqdn 'member001.onmicrosoft.com' -TenantId 'id-1' -Counts @{ Current = 3 }
+                New-ComparisonMember -Name 'Member002' -Fqdn 'member002.onmicrosoft.com' -TenantId 'id-2' -Counts @{ Current = 1; Stale = 1 } -Assessments @(
+                    New-ComparisonAssessment -TemplateName 'Bnk-Tier1-01' -TemplateId 'tpl-1' -RelationshipState 'Stale' -CurrentVersion 1 -DesiredVersion 2 -RelationshipIds @('rel-1') -Reason 'Version 1 entspricht nicht der Sollversion 2.'
+                )
+            )
+
+            $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $joined = @(Get-ComparisonLine -Output $captured) -join [Environment]::NewLine
+
+            $joined | Should -Match 'Member geprüft: 2 \| Mit Handlungsbedarf: 1'
+            $joined | Should -Match 'Member001 \| member001\.onmicrosoft\.com'
+            $joined | Should -Match 'Member002 \| member002\.onmicrosoft\.com'
+            $joined | Should -Match 'Aktualisieren:'
+            $joined | Should -Not -Match 'Keine Abweichungen festgestellt\.'
+        }
+    }
+
+    Context 'Stale and Missing presentation' {
+        It 'renders a Stale relationship as a version transition without repeating the classification' {
+            $assessment = New-ComparisonAssessment -TemplateName 'Bnk-Tier1-01' -TemplateId 'tpl-1' -RelationshipState 'Stale' -CurrentVersion 2 -DesiredVersion 3 -RelationshipIds @('rel-1') -Reason 'Version 2 entspricht nicht der Sollversion 3.'
+            $results = @(
+                New-ComparisonMember -Name 'Member002' -Fqdn 'member002.onmicrosoft.com' -TenantId 'id-2' -Counts @{ Current = 2; Stale = 1 } -Assessments @($assessment)
+            )
+
+            $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $lines = @(Get-ComparisonLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'HANDLUNGSBEDARF'
+            $lines | Should -Contain 'Aktualisieren:'
+            @($lines | Where-Object { $_ -match '^Bnk-Tier1-01 \| v2 (?:->|.) v3$' }).Count | Should -Be 1
+            $joined | Should -Not -Match 'Zustand: Stale'
+            $joined | Should -Not -Match 'Aktion: Aktualisierung erforderlich'
+            $joined | Should -Not -Match 'Beziehungszustand:'
+            $joined | Should -Not -Match 'Requestzustand:'
+        }
+
+        It 'renders Missing relationships as numbered informational deployment findings' {
+            $results = @(
+                New-ComparisonMember -Name 'Member002' -Fqdn 'member002.onmicrosoft.com' -TenantId 'id-2' -Counts @{ Current = 1; Missing = 2 } -Assessments @(
+                    New-ComparisonAssessment -TemplateName 'Bnk-Tier2-01' -TemplateId 'tpl-2' -RelationshipState 'Missing' -DesiredVersion 1 -Reason 'Für das Template fehlt eine aktive Governance-Beziehung.'
+                    New-ComparisonAssessment -TemplateName 'Bnk-Tier3-01' -TemplateId 'tpl-3' -RelationshipState 'Missing' -DesiredVersion 4 -Reason 'Für das Template fehlt eine aktive Governance-Beziehung.'
+                )
+            )
+
+            $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $lines = @(Get-ComparisonLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'Optional bereitstellen:'
+            $lines | Should -Contain '1. Bnk-Tier2-01 | v1'
+            $lines | Should -Contain '2. Bnk-Tier3-01 | v4'
+            $joined | Should -Not -Match 'Aktualisieren:'
+            $joined | Should -Not -Match 'Option \[5\]'
+        }
+
+        It 'renders mixed Missing and Stale findings in one Handlungsbedarf section' {
+            $results = @(
+                New-ComparisonMember -Name 'Member002' -Fqdn 'member002.onmicrosoft.com' -TenantId 'id-2' -Counts @{ Current = 1; Missing = 1; Stale = 1 } -Assessments @(
+                    New-ComparisonAssessment -TemplateName 'Bnk-Tier1-01' -TemplateId 'tpl-1' -RelationshipState 'Stale' -CurrentVersion 2 -DesiredVersion 3 -RelationshipIds @('rel-1') -Reason 'Version 2 entspricht nicht der Sollversion 3.'
+                    New-ComparisonAssessment -TemplateName 'Bnk-Tier2-01' -TemplateId 'tpl-2' -RelationshipState 'Missing' -DesiredVersion 1 -Reason 'Für das Template fehlt eine aktive Governance-Beziehung.'
+                )
+            )
+
+            $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $lines = @(Get-ComparisonLine -Output $captured)
+
+            $lines | Should -Contain 'Aktualisieren:'
+            $lines | Should -Contain 'Optional bereitstellen:'
+            @($lines | Where-Object { $_ -match '^Bnk-Tier1-01 \| v2 (?:->|.) v3$' }).Count | Should -Be 1
+            $lines | Should -Contain '1. Bnk-Tier2-01 | v1'
+        }
+
+        It 'does not offer an empty template as a deployment finding' {
+            $results = @(
+                New-ComparisonMember -Name 'Member002' -Fqdn 'member002.onmicrosoft.com' -TenantId 'id-2' -Counts @{ Current = 1 } -Assessments @(
+                    New-ComparisonAssessment -TemplateName 'Bnk-Tier0-01' -TemplateId 'tpl-0' -RelationshipState 'Missing' -DesiredVersion 1 -TemplateEmpty $true -Reason 'Das gültige Template ist leer und besitzt keine aktive Beziehung; ein Request ist nicht erforderlich.'
+                )
+            )
+
+            $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $joined = @(Get-ComparisonLine -Output $captured) -join [Environment]::NewLine
+
+            $joined | Should -Not -Match 'Optional bereitstellen:'
+            $joined | Should -Not -Match 'Aktualisieren:'
+        }
+    }
+
+    Context 'exceptional findings' {
+        It 'keeps Orphan findings visible with the relationship ID and template ID' {
+            $assessment = New-ComparisonAssessment -TemplateName 'Nicht verfügbar' -TemplateId 'policy-orphan' -RelationshipState 'Orphan' -RelationshipIds @('rel-orphan') -Reason "Die aktive Beziehung verweist auf die unbekannte Template-ID 'policy-orphan'."
+            $results = @(
+                New-ComparisonMember -Name 'Member002' -Fqdn 'member002.onmicrosoft.com' -TenantId 'id-2' -Counts @{ Current = 1; Orphan = 1 } -Assessments @($assessment)
+            )
+
+            $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $lines = @(Get-ComparisonLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'WEITERE BEFUNDE'
+            $lines | Should -Contain 'Orphan: 1'
+            $joined | Should -Match 'rel-orphan \| Die aktive Beziehung verweist auf die unbekannte Template-ID'
+            $joined | Should -Match 'Template-ID: policy-orphan'
+            $joined | Should -Match 'Option \[6\] Remove-GovernanceRelationshipCandidate'
+            $joined | Should -Not -Match 'Keine Abweichungen festgestellt\.'
+        }
+
+        It 'keeps Empty findings visible with the relationship ID' {
+            $assessment = New-ComparisonAssessment -TemplateName 'Bnk-Tier0-01' -TemplateId 'tpl-empty' -RelationshipState 'Empty' -RelationshipIds @('rel-empty') -Reason 'Das zugehörige aktive Template besitzt weder Rollen- noch Anwendungszuweisungen.'
+            $results = @(
+                New-ComparisonMember -Name 'Member002' -Fqdn 'member002.onmicrosoft.com' -TenantId 'id-2' -Counts @{ Empty = 1 } -Assessments @($assessment)
+            )
+
+            $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $lines = @(Get-ComparisonLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'Empty: 1'
+            $joined | Should -Match 'Bnk-Tier0-01 \| Das zugehörige aktive Template'
+            $joined | Should -Match 'Beziehung-ID: rel-empty'
+            $joined | Should -Match 'Option \[6\] Remove-GovernanceRelationshipCandidate'
+        }
+
+        It 'keeps OtherGroup findings visible without treating them as work' {
+            $assessment = New-ComparisonAssessment -TemplateName 'Atr-Tier1-01' -TemplateId 'tpl-other' -RelationshipState 'OtherGroup' -RelationshipIds @('rel-other') -Reason "Die aktive Beziehung verweist auf das bekannte Template 'tpl-other' außerhalb der Tenant-Gruppe."
+            $results = @(
+                New-ComparisonMember -Name 'Member002' -Fqdn 'member002.onmicrosoft.com' -TenantId 'id-2' -Counts @{ Current = 1; OtherGroup = 1 } -Assessments @($assessment)
+            )
+
+            $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $lines = @(Get-ComparisonLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'OtherGroup: 1'
+            $joined | Should -Match 'Atr-Tier1-01 \| Die aktive Beziehung verweist auf das bekannte Template'
+            $joined | Should -Match 'Beziehung-ID: rel-other'
+            $joined | Should -Not -Match 'Keine Abweichungen festgestellt\.'
+        }
+
+        It 'keeps pending requests visible with their request IDs and next step' {
+            $assessment = New-ComparisonAssessment -TemplateName 'Bnk-Tier1-01' -TemplateId 'tpl-1' -RelationshipState 'Current' -RequestState 'Pending' -RelationshipIds @('rel-1') -RequestIds @('req-1') -PendingRequestIds @('req-1') -Reason 'Mindestens eine aktive Beziehung verwendet Version 3.'
+            $results = @(
+                New-ComparisonMember -Name 'Member002' -Fqdn 'member002.onmicrosoft.com' -TenantId 'id-2' -Counts @{ Current = 1; PendingRequest = 1 } -Assessments @($assessment)
+            )
+
+            $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $lines = @(Get-ComparisonLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'PendingRequest: 1'
+            $joined | Should -Match 'Request-ID: req-1'
+            $joined | Should -Match 'Option \[5\] Update-GovernanceRelationship für ausstehende Requests'
+            $joined | Should -Not -Match 'Keine Abweichungen festgestellt\.'
+        }
+
+        It 'keeps duplicate active relationships visible with every relationship ID' {
+            $assessment = New-ComparisonAssessment -TemplateName 'Bnk-Tier1-01' -TemplateId 'tpl-1' -RelationshipState 'Current' -RelationshipIds @('rel-1', 'rel-2') -DuplicateActiveRelationships $true -Reason 'Mindestens eine aktive Beziehung verwendet Version 3.'
+            $results = @(
+                New-ComparisonMember -Name 'Member002' -Fqdn 'member002.onmicrosoft.com' -TenantId 'id-2' -Counts @{ Current = 1; DuplicateRelationships = 1 } -Assessments @($assessment)
+            )
+
+            $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $lines = @(Get-ComparisonLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'Doppelte Beziehungen: 1'
+            $joined | Should -Match '2 aktive Beziehungen'
+            $joined | Should -Match 'Beziehungs-IDs: rel-1, rel-2'
+        }
+
+        It 'keeps duplicate pending requests visible with every request ID' {
+            $assessment = New-ComparisonAssessment -TemplateName 'Bnk-Tier1-01' -TemplateId 'tpl-1' -RelationshipState 'Current' -RequestState 'DuplicatePending' -RelationshipIds @('rel-1') -RequestIds @('req-1', 'req-2') -PendingRequestIds @('req-1', 'req-2') -DuplicatePendingRequests $true -Reason 'Mindestens eine aktive Beziehung verwendet Version 3.'
+            $results = @(
+                New-ComparisonMember -Name 'Member002' -Fqdn 'member002.onmicrosoft.com' -TenantId 'id-2' -Counts @{ Current = 1; PendingRequest = 1; DuplicateRequests = 1 } -Assessments @($assessment)
+            )
+
+            $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $lines = @(Get-ComparisonLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            (Get-CounterItem $lines) | Should -Contain 'Doppelte Requests: 1'
+            $joined | Should -Match '2 ausstehende Requests'
+            $joined | Should -Match 'Request-IDs: req-1, req-2'
+        }
+
+        It 'keeps an unknown request status visible with its structured reason' {
+            $assessment = New-ComparisonAssessment -TemplateName 'Bnk-Tier1-01' -TemplateId 'tpl-1' -RelationshipState 'Current' -RequestState 'Unknown' -RelationshipIds @('rel-1') -RequestIds @('req-1') -Reason 'Der Requeststatus ist nicht verlässlich auswertbar.'
+            $results = @(
+                New-ComparisonMember -Name 'Member002' -Fqdn 'member002.onmicrosoft.com' -TenantId 'id-2' -Counts @{ Current = 1; UnknownRequest = 1 } -Assessments @($assessment)
+            )
+
+            $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $lines = @(Get-ComparisonLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'Unklarer Requeststatus: 1'
+            $joined | Should -Match 'Der Requeststatus ist nicht verlässlich auswertbar\.'
+            $joined | Should -Match 'Request-IDs: req-1'
+        }
+
+        It 'keeps unavailable data visible with the structured reason' {
+            $assessment = New-ComparisonAssessment -TemplateName 'Bnk-Tier1-01' -TemplateId 'tpl-1' -RelationshipState 'DataUnavailable' -Reason 'Beziehungs- oder Template-Zuweisungsdaten sind nicht vollständig verfügbar.'
+            $results = @(
+                New-ComparisonMember -Name 'Member002' -Fqdn 'member002.onmicrosoft.com' -TenantId 'id-2' -Counts @{ DataUnavailable = 1 } -Assessments @($assessment)
+            )
+
+            $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $lines = @(Get-ComparisonLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'Daten nicht verfügbar: 1'
+            $joined | Should -Match 'Beziehungs- oder Template-Zuweisungsdaten sind nicht vollständig verfügbar\.'
+        }
+    }
+
+    Context 'onboarding and failed assessments' {
+        It 'keeps onboarding required and pending onboarding visible with the next step' {
+            $results = @(
+                New-ComparisonMember -Name 'Initial Member' -Fqdn 'initial.example.com' -TenantId 'initial-id' -State 'InitialOnboardingRequired'
+                New-ComparisonMember -Name 'Pending Member' -Fqdn 'pending.example.com' -TenantId 'pending-id' -State 'PendingOnboarding'
+            )
+
+            $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $lines = @(Get-ComparisonLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'ONBOARDING ERFORDERLICH'
+            $lines | Should -Contain 'AUSSTEHENDES ONBOARDING'
+            $joined | Should -Match 'Initial Member \| initial\.example\.com'
+            $joined | Should -Match 'Pending Member \| pending\.example\.com'
+            @($lines | Where-Object { $_ -eq 'Nächster Schritt: Option [1] Invoke-GovernanceTenantOnboarding' }).Count | Should -Be 2
+            $joined | Should -Not -Match 'Keine Abweichungen festgestellt\.'
+        }
+
+        It 'keeps failed assessments and their diagnostics visible' {
+            $results = @(
+                New-ComparisonMember -Name 'Member001' -Fqdn 'member001.example.com' -TenantId 'id-1' -State 'Failed' -Error 'Member konnte nicht gelesen werden.'
+            )
+
+            $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $lines = @(Get-ComparisonLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'FEHLGESCHLAGENE MEMBER'
+            $joined | Should -Match 'Member001 \| member001\.example\.com'
+            $joined | Should -Match 'Fehler: Member konnte nicht gelesen werden\.'
+            $joined | Should -Match 'Die Gesamtbewertung ist unvollständig\.'
+        }
+
+        It 'reports an ambiguous Member configuration as a failed assessment instead of assigning it' {
+            $results = @(
+                New-ComparisonMember -Name 'Member001' -Fqdn 'member001.example.com' -TenantId 'id-1' -State 'Failed' -Error 'Member ist mehreren Gruppen zugeordnet; die Konfiguration ist mehrdeutig.'
+            )
+
+            $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $joined = @(Get-ComparisonLine -Output $captured) -join [Environment]::NewLine
+
+            $joined | Should -Match 'FEHLGESCHLAGENE MEMBER'
+            $joined | Should -Match 'mehrdeutig'
+            $joined | Should -Not -Match 'Keine Abweichungen festgestellt\.'
+        }
+    }
+
+    Context 'read-only guarantees and structured results' {
+        It 'never calls Microsoft Graph and never changes the structured result' {
+            $assessment = New-ComparisonAssessment -TemplateName 'Bnk-Tier1-01' -TemplateId 'tpl-1' -RelationshipState 'Stale' -CurrentVersion 2 -DesiredVersion 3 -RelationshipIds @('rel-1') -Reason 'Version 2 entspricht nicht der Sollversion 3.'
+            $results = @(
+                New-ComparisonMember -Name 'Member002' -Fqdn 'member002.onmicrosoft.com' -TenantId 'id-2' -Counts @{ Current = 2; Stale = 1 } -Assessments @($assessment)
+            )
+            $before = ($results | ConvertTo-Json -Depth 8)
+            Mock Invoke-Graph { throw 'Der Vergleichsbericht muss lokal bleiben.' }
+
+            $null = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $after = ($results | ConvertTo-Json -Depth 8)
+
+            $after | Should -BeExactly $before
+            Should -Invoke Invoke-Graph -Times 0 -Exactly
+        }
+
+        It 'keeps the complete comparison details available through [D] Ausgabedetails' {
+            $assessment = New-ComparisonAssessment -TemplateName 'Bnk-Tier1-01' -TemplateId 'tpl-1' -RelationshipState 'Stale' -RequestState 'Pending' -CurrentVersion 2 -DesiredVersion 3 -RelationshipIds @('rel-1') -RequestIds @('req-1') -PendingRequestIds @('req-1') -Reason 'Version 2 entspricht nicht der Sollversion 3.'
+            $result = [pscustomobject]@{
+                Output = @(
+                    New-ComparisonMember -Name 'Member002' -Fqdn 'member002.onmicrosoft.com' -TenantId 'id-2' -Counts @{ Current = 2; Stale = 1; PendingRequest = 1 } -Assessments @($assessment)
+                )
+            }
+            $ui = New-FakeHostUi -Answers @('D', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Governance-Beziehungen vergleichen' -Selection '4' -Result $result -HostUi $ui *>&1
+            )
+            $lines = @(Get-CapturedConsoleLines -Output $captured | ForEach-Object { $_.Trim() })
+            $joined = $lines -join [Environment]::NewLine
+
+            $joined | Should -Match 'AUSGABEDETAILS'
+            $joined | Should -Match 'Member002 \| member002\.onmicrosoft\.com'
+            (Get-CounterItem $lines) | Should -Contain 'PendingRequest: 1'
+            $joined | Should -Match 'VERALTETE BEZIEHUNGEN'
+            $joined | Should -Match 'Template-ID: tpl-1'
+            $joined | Should -Match 'Beziehung-ID: rel-1'
+            $joined | Should -Match 'Request-ID: req-1'
+            $joined | Should -Match 'Status: Pending'
+        }
+
+        It 'keeps the option 4 completion block free of duplicated comparison counters' {
+            $result = [pscustomobject]@{
+                Output = @(
+                    New-ComparisonMember -Name 'Member002' -Fqdn 'member002.onmicrosoft.com' -TenantId 'id-2' -Counts @{ Current = 3 }
+                )
+                ProcessedMembers          = 1
+                ActionableMembers         = 0
+                OnboardingRequiredMembers = 0
+                PendingOnboardingMembers  = 0
+                FailedMembers             = 0
+                Missing                   = 0
+                Stale                     = 0
+                PendingRequest            = 0
+                Orphan                    = 0
+                Empty                     = 0
+                OtherGroup                = 0
+            }
+            $presentation = Get-GovernanceOperationCompletionPresentation -Selection '4' -Outcome $result
+            $ui = New-FakeHostUi -Answers @('H')
+            $captured = @(
+                Show-GovernanceOperationCompletion -OperationName 'Governance-Beziehungen vergleichen' -Outcome $presentation.Outcome -Summary @($presentation.Summary) -Selection '4' -Result $result -HostUi $ui *>&1
+            )
+            $lines = @(Get-CapturedConsoleLines -Output $captured | ForEach-Object { $_.Trim() })
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'AUSGABE ABGESCHLOSSEN'
+            $lines | Should -Contain 'Vorgang: Governance-Beziehungen vergleichen'
+            $lines | Should -Contain 'Ergebnis: Keine Abweichungen'
+            $lines | Should -Contain 'Member geprüft: 1'
+            $joined | Should -Not -Match 'Fehlende Beziehungen:'
+            $joined | Should -Not -Match 'Veraltete Beziehungen:'
+            $joined | Should -Not -Match 'Verwaiste Beziehungen:'
+            $joined | Should -Not -Match 'Leere Beziehungen:'
+            $joined | Should -Not -Match 'Andere Gruppe:'
+            $joined | Should -Not -Match 'Fehlgeschlagene Member:'
+            $lines | Should -Contain '[D] Ausgabedetails'
+            $lines | Should -Contain '[H] Hauptmenü'
+        }
+
+        It 'leaves the completion presentation of options 1, 2, 3, 5 and 6 unchanged' {
+            $option1 = Get-GovernanceOperationCompletionPresentation -Selection '1' -Outcome ([pscustomobject]@{
+                    Output = @([pscustomobject]@{ Status = 'Onboarded'; RelationshipsVerified = 2 })
+                })
+            $option2 = Get-GovernanceOperationCompletionPresentation -Selection '2' -Outcome ([pscustomobject]@{
+                    Output = @([pscustomobject]@{ TemplateManagementState = 'ManagedTemplate' })
+                })
+            $option3 = Get-GovernanceOperationCompletionPresentation -Selection '3' -Outcome ([pscustomobject]@{
+                    Output = @([pscustomobject]@{ GovernedTenantId = 'id-1'; MemberConfigurationState = 'Konfiguriert' })
+                })
+            $option5 = Get-GovernanceOperationCompletionPresentation -Selection '5' -Outcome ([pscustomobject]@{
+                    Output = @([pscustomobject]@{ Status = 'Updated' })
+                    ProcessedMembers = 1
+                    UpdatedMembers = 1
+                })
+            $option6 = Get-GovernanceOperationCompletionPresentation -Selection '6' -Outcome ([pscustomobject]@{
+                    Output = @([pscustomobject]@{ Status = 'Terminated' })
+                    ProcessedMembers = 1
+                    CleanedMembers = 1
+                })
+
+            $option1.Summary[0].Label | Should -BeExactly 'Member geprüft'
+            $option2.Summary[0].Label | Should -BeExactly 'Templates gefunden'
+            $option3.Summary[0].Label | Should -BeExactly 'Beziehungen gefunden'
+            $option5.Summary[0].Label | Should -BeExactly 'Member geprüft'
+            $option6.Summary[0].Label | Should -BeExactly 'Member geprüft'
+            @($option5.Summary | Where-Object { $_.Label -eq 'Member aktualisiert' }).Count | Should -Be 1
+            @($option6.Summary | Where-Object { $_.Label -eq 'Beziehungen beendet' }).Count | Should -Be 1
+        }
+    }
+
+    Context 'deterministic ordering and case-insensitive identity' {
+        It 'keeps the result order and deduplicates Members case-insensitively' {
+            $results = @(
+                New-ComparisonMember -Name 'Member002' -Fqdn 'member002.onmicrosoft.com' -TenantId '0ABF2C12-AFAE-4EEC-928F-C24449740BC5' -Counts @{ Current = 3 }
+                New-ComparisonMember -Name 'Member001' -Fqdn 'member001.onmicrosoft.com' -TenantId 'id-1' -Counts @{ Current = 1 }
+                New-ComparisonMember -Name 'Member002' -Fqdn 'member002.onmicrosoft.com' -TenantId '0abf2c12-afae-4eec-928f-c24449740bc5' -Counts @{ Current = 3 }
+            )
+
+            $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $lines = @(Get-ComparisonLine -Output $captured)
+
+            @($lines | Where-Object { $_ -eq 'Member002 | member002.onmicrosoft.com' }).Count | Should -Be 1
+            $lines | Should -Contain 'Member geprüft: 2 | Mit Handlungsbedarf: 0'
+            $member002Index = [array]::IndexOf($lines, 'Member002 | member002.onmicrosoft.com')
+            $member001Index = [array]::IndexOf($lines, 'Member001 | member001.onmicrosoft.com')
+            $member002Index | Should -BeLessThan $member001Index
+        }
+    }
+}
+
+Describe 'Shared relationship maintenance eligibility (task 1)' {
+    BeforeAll {
+        $script:EligibilityMasterId = '3d2f8d8e-8f3a-4f56-8f0a-6b6a9d4a2c11'
+        $script:EligibilityMemberId = '0abf2c12-afae-4eec-928f-c24449740bc5'
+        $script:EligibilityManagedTemplateId = '11111111-1111-1111-1111-111111111111'
+        $script:EligibilityUntrackedTemplateId = '22222222-2222-2222-2222-222222222222'
+
+        function New-EligibilityTemplate {
+            param(
+                [string] $Id = $script:EligibilityManagedTemplateId,
+                [string] $DisplayName = 'Bnk-Tier0-01',
+                [object] $Version = 2,
+                [string] $State = 'ManagedTemplate'
+            )
+
+            return [pscustomobject]@{
+                Id                               = $Id
+                DisplayName                      = $DisplayName
+                Version                          = $Version
+                TemplateManagementState          = $State
+                RoleAssignmentsAvailable         = $true
+                ApplicationAssignmentsAvailable  = $true
+            }
+        }
+
+        function New-EligibilityInventory {
+            param(
+                [object[]] $Templates = @(),
+                [bool] $Complete = $true
+            )
+
+            $byId = [System.Collections.Generic.Dictionary[string, object]]::new(
+                [System.StringComparer]::OrdinalIgnoreCase
+            )
+
+            foreach ($template in @($Templates)) {
+                $byId[[string] $template.Id] = $template
+            }
+
+            return [pscustomobject]@{
+                Templates                 = [object[]] @($Templates)
+                TemplateById              = $byId
+                TemplateInventoryComplete = $Complete
+                TemplateInventoryIssue    = if ($Complete) { '' } else { 'Das Template-Inventar ist unvollständig.' }
+            }
+        }
+
+        function New-EligibilityRelationship {
+            param(
+                [string] $Id = 'rel-1',
+                [string] $PolicyId = $script:EligibilityManagedTemplateId,
+                [object] $Version = 1,
+                [string] $Status = 'active',
+                [string] $GovernedTenantId = $script:EligibilityMemberId,
+                [string] $GoverningTenantId = $script:EligibilityMasterId,
+                [string] $CreatedType = 'approvedByAdmin'
+            )
+
+            return [pscustomobject]@{
+                id                = $Id
+                governingTenantId = $GoverningTenantId
+                governedTenantId  = $GovernedTenantId
+                status            = $Status
+                createdType       = $CreatedType
+                policySnapshot    = [pscustomobject]@{ policyId = $PolicyId; version = $Version }
+            }
+        }
+
+        function New-EligibilityMember {
+            param(
+                [string] $TenantId = $script:EligibilityMemberId,
+                [bool] $Resolved = $true,
+                [string] $State = 'Configured'
+            )
+
+            return [pscustomobject]@{
+                MemberName            = 'Member002'
+                MemberTenantFqdn      = 'm365x61557987.onmicrosoft.com'
+                MemberTenantId        = $TenantId
+                TenantId              = $TenantId
+                ConfigurationResolved = $Resolved
+                ConfigurationState    = $State
+            }
+        }
+
+        function Invoke-Eligibility {
+            param(
+                [object] $Relationship,
+                [object] $ConfiguredMember,
+                [object] $TemplateInventory,
+                [object[]] $RelationshipInventory = @(),
+                [string] $GoverningTenantId = $script:EligibilityMasterId,
+                [string] $GovernedTenantId = $script:EligibilityMemberId
+            )
+
+            return Test-GovernanceRelationshipMaintenanceEligibility -Relationship $Relationship -GoverningTenantId $GoverningTenantId -GovernedTenantId $GovernedTenantId -ConfiguredMember $ConfiguredMember -TemplateInventory $TemplateInventory -RelationshipInventory $RelationshipInventory
+        }
+
+        $script:EligibilityInventory = New-EligibilityInventory -Templates @(
+            (New-EligibilityTemplate -Id $script:EligibilityManagedTemplateId -DisplayName 'Bnk-Tier0-01' -Version 2 -State 'ManagedTemplate')
+            (New-EligibilityTemplate -Id $script:EligibilityUntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2 -State 'UntrackedTemplate')
+        )
+        $script:EligibilityMember = New-EligibilityMember
+    }
+
+    Context 'template classification is preserved' {
+        It 'keeps a managed template name as ManagedTemplate' {
+            $classification = Get-GovernanceTemplateManagementClassification -Template ([pscustomobject]@{
+                    id          = $script:EligibilityManagedTemplateId
+                    displayName = 'Bnk-Tier0-01'
+                })
+
+            $classification.TemplateManagementState | Should -BeExactly 'ManagedTemplate'
+            $classification.ManagedPrefix | Should -BeExactly 'Bnk'
+        }
+
+        It 'keeps a non-managed template name as UntrackedTemplate' {
+            foreach ($name in @('LAB-DirectoryReaders', 'Nikita´s App')) {
+                $classification = Get-GovernanceTemplateManagementClassification -Template ([pscustomobject]@{
+                        id          = $script:EligibilityUntrackedTemplateId
+                        displayName = $name
+                    })
+
+                $classification.TemplateManagementState | Should -BeExactly 'UntrackedTemplate'
+                $classification.ManagedPrefix | Should -BeExactly ''
+            }
+        }
+
+        It 'keeps the system template as DefaultTemplate' {
+            $classification = Get-GovernanceTemplateManagementClassification -Template ([pscustomobject]@{
+                    id          = 'default'
+                    displayName = 'Default'
+                })
+
+            $classification.TemplateManagementState | Should -BeExactly 'DefaultTemplate'
+        }
+
+        It 'keeps a managed name with an invalid template ID as MalformedManagedTemplate' {
+            $classification = Get-GovernanceTemplateManagementClassification -Template ([pscustomobject]@{
+                    id          = 'ungültige id!'
+                    displayName = 'Bnk-Tier0-01'
+                })
+
+            $classification.TemplateManagementState | Should -BeExactly 'MalformedManagedTemplate'
+        }
+
+        It 'keeps a template without usable identity as UnknownTemplateData' {
+            $classification = Get-GovernanceTemplateManagementClassification -Template ([pscustomobject]@{
+                    id          = ''
+                    displayName = 'LAB-DirectoryReaders'
+                })
+
+            $classification.TemplateManagementState | Should -BeExactly 'UnknownTemplateData'
+        }
+    }
+
+    Context 'eligible existing relationships' {
+        It 'marks a managed Current relationship as eligible' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -Version 2) -ConfiguredMember $script:EligibilityMember -TemplateInventory $script:EligibilityInventory
+
+            $result.MaintenanceEligible | Should -BeTrue
+            $result.MaintenanceState | Should -BeExactly 'Current'
+            $result.TemplateManagementState | Should -BeExactly 'ManagedTemplate'
+            $result.BlockingReasons.Count | Should -Be 0
+        }
+
+        It 'marks a managed Stale relationship as eligible' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -Version 1) -ConfiguredMember $script:EligibilityMember -TemplateInventory $script:EligibilityInventory
+
+            $result.MaintenanceEligible | Should -BeTrue
+            $result.MaintenanceState | Should -BeExactly 'Stale'
+            $result.RelationshipVersion | Should -Be 1
+            $result.CurrentTemplateVersion | Should -Be 2
+        }
+
+        It 'marks an untracked Current relationship as eligible' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -PolicyId $script:EligibilityUntrackedTemplateId -Version 2) -ConfiguredMember $script:EligibilityMember -TemplateInventory $script:EligibilityInventory
+
+            $result.MaintenanceEligible | Should -BeTrue
+            $result.MaintenanceState | Should -BeExactly 'Current'
+            $result.TemplateManagementState | Should -BeExactly 'UntrackedTemplate'
+        }
+
+        It 'marks an untracked Stale relationship as eligible' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -PolicyId $script:EligibilityUntrackedTemplateId -Version 1) -ConfiguredMember $script:EligibilityMember -TemplateInventory $script:EligibilityInventory
+
+            $result.MaintenanceEligible | Should -BeTrue
+            $result.MaintenanceState | Should -BeExactly 'Stale'
+            $result.TemplateManagementState | Should -BeExactly 'UntrackedTemplate'
+        }
+
+        It 'marks an untracked relationship without any naming prefix as eligible' {
+            $inventory = New-EligibilityInventory -Templates @(
+                (New-EligibilityTemplate -Id $script:EligibilityUntrackedTemplateId -DisplayName 'Nikita´s App' -Version 3 -State 'UntrackedTemplate')
+            )
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -PolicyId $script:EligibilityUntrackedTemplateId -Version 2) -ConfiguredMember $script:EligibilityMember -TemplateInventory $inventory
+
+            $result.MaintenanceEligible | Should -BeTrue
+            $result.MaintenanceState | Should -BeExactly 'Stale'
+            $result.TemplateManagementState | Should -BeExactly 'UntrackedTemplate'
+        }
+
+        It 'matches by TemplateId even when the display name differs' {
+            $inventory = New-EligibilityInventory -Templates @(
+                (New-EligibilityTemplate -Id $script:EligibilityUntrackedTemplateId -DisplayName 'Ganz anderer Name' -Version 2 -State 'UntrackedTemplate')
+            )
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -PolicyId $script:EligibilityUntrackedTemplateId -Version 2) -ConfiguredMember $script:EligibilityMember -TemplateInventory $inventory
+
+            $result.MaintenanceEligible | Should -BeTrue
+            $result.MaintenanceState | Should -BeExactly 'Current'
+        }
+
+        It 'compares GUIDs case-insensitively' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -PolicyId $script:EligibilityUntrackedTemplateId.ToUpperInvariant() -Version 2) -ConfiguredMember $script:EligibilityMember -TemplateInventory $script:EligibilityInventory -GoverningTenantId $script:EligibilityMasterId.ToUpperInvariant() -GovernedTenantId $script:EligibilityMemberId.ToUpperInvariant()
+
+            $result.MaintenanceEligible | Should -BeTrue
+            $result.MaintenanceState | Should -BeExactly 'Current'
+        }
+
+        It 'requires the exact configured Member tenant ID' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -Version 2) -ConfiguredMember (New-EligibilityMember -TenantId 'ffffffff-ffff-ffff-ffff-ffffffffffff') -TemplateInventory $script:EligibilityInventory
+
+            $result.MaintenanceEligible | Should -BeFalse
+            $result.BlockingReasonCodes | Should -Contain 'GovernedTenantMismatch'
+        }
+
+        It 'requires the exact Master tenant ID' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -Version 2 -GoverningTenantId 'ffffffff-ffff-ffff-ffff-ffffffffffff') -ConfiguredMember $script:EligibilityMember -TemplateInventory $script:EligibilityInventory
+
+            $result.MaintenanceEligible | Should -BeFalse
+            $result.BlockingReasonCodes | Should -Contain 'GoverningTenantMismatch'
+        }
+    }
+
+    Context 'version semantics' {
+        It 'treats equal versions as Current' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -Version 2) -ConfiguredMember $script:EligibilityMember -TemplateInventory $script:EligibilityInventory
+
+            $result.MaintenanceState | Should -BeExactly 'Current'
+        }
+
+        It 'treats an older snapshot version as Stale' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -Version 1) -ConfiguredMember $script:EligibilityMember -TemplateInventory $script:EligibilityInventory
+
+            $result.MaintenanceState | Should -BeExactly 'Stale'
+        }
+
+        It 'never treats a newer snapshot version as Stale' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -Version 5) -ConfiguredMember $script:EligibilityMember -TemplateInventory $script:EligibilityInventory
+
+            $result.MaintenanceEligible | Should -BeFalse
+            $result.MaintenanceState | Should -BeExactly 'Blocked'
+            $result.BlockingReasonCodes | Should -Contain 'RelationshipVersionAhead'
+        }
+
+        It 'blocks a missing relationship version' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -Version $null) -ConfiguredMember $script:EligibilityMember -TemplateInventory $script:EligibilityInventory
+
+            $result.MaintenanceEligible | Should -BeFalse
+            $result.BlockingReasonCodes | Should -Contain 'RelationshipVersionUnavailable'
+            $result.RelationshipStateHint | Should -BeExactly 'DataUnavailable'
+        }
+
+        It 'blocks a malformed relationship version' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -Version 'keine Zahl') -ConfiguredMember $script:EligibilityMember -TemplateInventory $script:EligibilityInventory
+
+            $result.MaintenanceEligible | Should -BeFalse
+            $result.BlockingReasonCodes | Should -Contain 'RelationshipVersionUnavailable'
+        }
+
+        It 'blocks a malformed template version' {
+            $inventory = New-EligibilityInventory -Templates @(
+                (New-EligibilityTemplate -Id $script:EligibilityManagedTemplateId -Version 'keine Zahl')
+            )
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -Version 1) -ConfiguredMember $script:EligibilityMember -TemplateInventory $inventory
+
+            $result.MaintenanceEligible | Should -BeFalse
+            $result.BlockingReasonCodes | Should -Contain 'TemplateVersionUnavailable'
+        }
+    }
+
+    Context 'safety cases' {
+        It 'blocks an inactive relationship' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -Status 'pending') -ConfiguredMember $script:EligibilityMember -TemplateInventory $script:EligibilityInventory
+
+            $result.MaintenanceEligible | Should -BeFalse
+            $result.BlockingReasonCodes | Should -Contain 'RelationshipNotActive'
+        }
+
+        It 'blocks a terminated relationship' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -Status 'terminated') -ConfiguredMember $script:EligibilityMember -TemplateInventory $script:EligibilityInventory
+
+            $result.MaintenanceEligible | Should -BeFalse
+            $result.BlockingReasonCodes | Should -Contain 'RelationshipNotActive'
+        }
+
+        It 'blocks an automatically created relationship' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -CreatedType 'addOnTenant') -ConfiguredMember $script:EligibilityMember -TemplateInventory $script:EligibilityInventory
+
+            $result.MaintenanceEligible | Should -BeFalse
+            $result.BlockingReasonCodes | Should -Contain 'AutomaticRelationship'
+        }
+
+        It 'blocks duplicate active relationships for the same template' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -Id 'rel-1' -Version 2) -ConfiguredMember $script:EligibilityMember -TemplateInventory $script:EligibilityInventory -RelationshipInventory @(
+                (New-EligibilityRelationship -Id 'rel-1' -Version 2)
+                (New-EligibilityRelationship -Id 'rel-2' -Version 2)
+            )
+
+            $result.MaintenanceEligible | Should -BeFalse
+            $result.BlockingReasonCodes | Should -Contain 'DuplicateActiveRelationships'
+        }
+
+        It 'counts the evaluated relationship itself when it is absent from the inventory' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -Id 'rel-1' -Version 2) -ConfiguredMember $script:EligibilityMember -TemplateInventory $script:EligibilityInventory -RelationshipInventory @(
+                (New-EligibilityRelationship -Id 'rel-2' -Version 2)
+            )
+
+            $result.MaintenanceEligible | Should -BeFalse
+            $result.BlockingReasonCodes | Should -Contain 'DuplicateActiveRelationships'
+        }
+
+        It 'blocks a missing referenced template and keeps the Orphan hint' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -PolicyId '33333333-3333-3333-3333-333333333333') -ConfiguredMember $script:EligibilityMember -TemplateInventory $script:EligibilityInventory
+
+            $result.MaintenanceEligible | Should -BeFalse
+            $result.BlockingReasonCodes | Should -Contain 'TemplateMissing'
+            $result.RelationshipStateHint | Should -BeExactly 'Orphan'
+            $result.TemplateManagementState | Should -BeExactly ''
+        }
+
+        It 'blocks an incomplete template inventory' {
+            $inventory = New-EligibilityInventory -Templates @(
+                (New-EligibilityTemplate -Id $script:EligibilityManagedTemplateId -Version 2)
+            ) -Complete $false
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -Version 2) -ConfiguredMember $script:EligibilityMember -TemplateInventory $inventory
+
+            $result.MaintenanceEligible | Should -BeFalse
+            $result.BlockingReasonCodes | Should -Contain 'TemplateInventoryIncomplete'
+            $result.RelationshipStateHint | Should -BeExactly 'DataUnavailable'
+        }
+
+        It 'blocks when no template inventory is supplied' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -Version 2) -ConfiguredMember $script:EligibilityMember -TemplateInventory $null
+
+            $result.MaintenanceEligible | Should -BeFalse
+            $result.BlockingReasonCodes | Should -Contain 'TemplateInventoryIncomplete'
+        }
+
+        It 'blocks an ambiguous Member configuration' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -Version 2) -ConfiguredMember (New-EligibilityMember -Resolved $false -State 'AmbiguousMemberConfiguration') -TemplateInventory $script:EligibilityInventory
+
+            $result.MaintenanceEligible | Should -BeFalse
+            $result.BlockingReasonCodes | Should -Contain 'MemberConfigurationAmbiguous'
+        }
+
+        It 'blocks an unconfigured Member' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -Version 2) -ConfiguredMember $null -TemplateInventory $script:EligibilityInventory
+
+            $result.MaintenanceEligible | Should -BeFalse
+            $result.BlockingReasonCodes | Should -Contain 'MemberNotConfigured'
+        }
+
+        It 'blocks an unresolved Member identity' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -Version 2) -ConfiguredMember (New-EligibilityMember -Resolved $false) -TemplateInventory $script:EligibilityInventory
+
+            $result.MaintenanceEligible | Should -BeFalse
+            $result.BlockingReasonCodes | Should -Contain 'MemberIdentityUnresolved'
+        }
+
+        It 'blocks a Member tenant mismatch' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -Version 2) -ConfiguredMember $script:EligibilityMember -TemplateInventory $script:EligibilityInventory -GovernedTenantId 'ffffffff-ffff-ffff-ffff-ffffffffffff'
+
+            $result.MaintenanceEligible | Should -BeFalse
+            $result.BlockingReasonCodes | Should -Contain 'GovernedTenantMismatch'
+        }
+
+        It 'blocks a missing RelationshipId' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -Id '' -Version 2) -ConfiguredMember $script:EligibilityMember -TemplateInventory $script:EligibilityInventory
+
+            $result.MaintenanceEligible | Should -BeFalse
+            $result.BlockingReasonCodes | Should -Contain 'RelationshipIdMissing'
+            $result.RelationshipStateHint | Should -BeExactly 'DataUnavailable'
+        }
+
+        It 'blocks a missing PolicyTemplateId' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -PolicyId '' -Version 2) -ConfiguredMember $script:EligibilityMember -TemplateInventory $script:EligibilityInventory
+
+            $result.MaintenanceEligible | Should -BeFalse
+            $result.BlockingReasonCodes | Should -Contain 'PolicyTemplateIdMissing'
+            $result.RelationshipStateHint | Should -BeExactly 'DataUnavailable'
+        }
+
+        It 'blocks unavailable relationship data' {
+            $result = Invoke-Eligibility -Relationship $null -ConfiguredMember $script:EligibilityMember -TemplateInventory $script:EligibilityInventory
+
+            $result.MaintenanceEligible | Should -BeFalse
+            $result.MaintenanceState | Should -BeExactly 'Blocked'
+            $result.BlockingReasonCodes | Should -Contain 'RelationshipDataUnavailable'
+            $result.RelationshipStateHint | Should -BeExactly 'DataUnavailable'
+        }
+
+        It 'blocks a conflicting template identity' {
+            $inventory = New-EligibilityInventory -Templates @(
+                (New-EligibilityTemplate -Id $script:EligibilityManagedTemplateId -Version 2)
+            )
+            $inventory.TemplateById[$script:EligibilityManagedTemplateId] = New-EligibilityTemplate -Id 'anders' -Version 2
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -Version 2) -ConfiguredMember $script:EligibilityMember -TemplateInventory $inventory
+
+            $result.MaintenanceEligible | Should -BeFalse
+            $result.BlockingReasonCodes | Should -Contain 'TemplateIdentityMismatch'
+        }
+    }
+
+    Context 'contract shape and purity' {
+        It 'returns the documented structured contract' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -Version 2) -ConfiguredMember $script:EligibilityMember -TemplateInventory $script:EligibilityInventory
+
+            foreach ($propertyName in @(
+                    'RelationshipId'
+                    'GovernedTenantId'
+                    'GoverningTenantId'
+                    'PolicyTemplateId'
+                    'TemplateManagementState'
+                    'RelationshipVersion'
+                    'CurrentTemplateVersion'
+                    'MaintenanceEligible'
+                    'MaintenanceState'
+                    'BlockingReasons'
+                    'BlockingReasonCodes'
+                    'RelationshipStateHint'
+                )) {
+                $result.PSObject.Properties.Name | Should -Contain $propertyName
+            }
+
+            $result.RelationshipId | Should -BeExactly 'rel-1'
+            $result.GovernedTenantId | Should -BeExactly $script:EligibilityMemberId
+            $result.GoverningTenantId | Should -BeExactly $script:EligibilityMasterId
+            $result.PolicyTemplateId | Should -BeExactly $script:EligibilityManagedTemplateId
+        }
+
+        It 'formats blocking reasons as code and plain text' {
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -Status 'terminated') -ConfiguredMember $script:EligibilityMember -TemplateInventory $script:EligibilityInventory
+
+            $result.BlockingReasons.Count | Should -BeGreaterThan 0
+            $result.BlockingReasons[0] | Should -Match '^RelationshipNotActive: '
+        }
+
+        It 'does not mutate the relationship, the Member or the inventory' {
+            $relationship = New-EligibilityRelationship -Version 1
+            $member = New-EligibilityMember
+            $inventory = $script:EligibilityInventory
+            $relationshipBefore = $relationship | ConvertTo-Json -Depth 6 -Compress
+            $memberBefore = $member | ConvertTo-Json -Depth 6 -Compress
+            $inventoryBefore = $inventory | ConvertTo-Json -Depth 6 -Compress
+
+            $null = Invoke-Eligibility -Relationship $relationship -ConfiguredMember $member -TemplateInventory $inventory
+
+            ($relationship | ConvertTo-Json -Depth 6 -Compress) | Should -Be $relationshipBefore
+            ($member | ConvertTo-Json -Depth 6 -Compress) | Should -Be $memberBefore
+            ($inventory | ConvertTo-Json -Depth 6 -Compress) | Should -Be $inventoryBefore
+        }
+
+        It 'never calls Graph, authentication, PIM or a focused script' {
+            $relationshipsText = [System.IO.File]::ReadAllText((Join-Path -Path $script:ToolkitRoot -ChildPath 'Relationships.ps1'))
+            $ast = [System.Management.Automation.Language.Parser]::ParseInput($relationshipsText, [ref] $null, [ref] $null)
+            $definition = @(
+                $ast.FindAll({
+                        param($node)
+
+                        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+                        $node.Name -eq 'Test-GovernanceRelationshipMaintenanceEligibility'
+                    }, $true)
+            )
+
+            $definition.Count | Should -Be 1
+            $body = $definition[0].Extent.Text
+
+            $body | Should -Not -Match 'Invoke-MgGraphRequest'
+            $body | Should -Not -Match 'Invoke-AzureApiRequest'
+            $body | Should -Not -Match 'Connect-AzureApiEngine'
+            $body | Should -Not -Match 'Invoke-GovernancePim'
+            $body | Should -Not -Match 'Invoke-GovernanceToolkitScript'
+            $body | Should -Not -Match 'New-GovernanceRequest'
+            $body | Should -Not -Match 'Invoke-GovernanceMaintenanceUpdate'
+            $body | Should -Not -Match 'Get-GovernanceManagedTemplateNameMatch'
+            $body | Should -Not -Match 'ManagedTemplateNamePattern'
+        }
+
+        It 'is wired into the option 4 assessment but never into a mutation path' {
+            # Nur echte Aufrufe zählen; Kommentar- und Hilfetexte, die den Funktionsnamen nennen, werden ignoriert.
+            $callPattern = '(?m)^\s*(?!function\s)[^\r\n]*Test-GovernanceRelationshipMaintenanceEligibility\s*(?:@|\()'
+            $relationshipsText = [System.IO.File]::ReadAllText(
+                (Join-Path -Path $script:ToolkitRoot -ChildPath 'Relationships.ps1')
+            )
+            $callSites = @([regex]::Matches($relationshipsText, $callPattern))
+
+            # Genau ein Aufruf: die lesende Bewertung bestehender Beziehungen in Invoke-GovernanceMaintenanceAssessment.
+            $callSites.Count | Should -Be 1
+
+            foreach ($moduleName in @('Termination.ps1', 'Console.ps1')) {
+                $moduleText = [System.IO.File]::ReadAllText((Join-Path -Path $script:ToolkitRoot -ChildPath $moduleName))
+                $mutationCallSites = @([regex]::Matches($moduleText, $callPattern))
+
+                $mutationCallSites.Count | Should -Be 0 -Because "$moduleName must not call the eligibility function"
+            }
+        }
+    }
+
+    Context 'regression of the existing operations' {
+        It 'does not treat an untracked template as an automatic Missing candidate' {
+            $inventory = New-EligibilityInventory -Templates @(
+                (New-EligibilityTemplate -Id $script:EligibilityUntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2 -State 'UntrackedTemplate')
+            )
+            $result = Invoke-Eligibility -Relationship (New-EligibilityRelationship -PolicyId $script:EligibilityUntrackedTemplateId -Version 2) -ConfiguredMember $script:EligibilityMember -TemplateInventory $inventory
+
+            $result.MaintenanceState | Should -BeExactly 'Current'
+            $result.MaintenanceEligible | Should -BeTrue
+            $result.RelationshipStateHint | Should -BeExactly ''
+        }
+
+        It 'keeps the option 4 comparison classification unchanged for managed templates' {
+            $template = [pscustomobject]@{
+                Id                               = $script:EligibilityUntrackedTemplateId
+                DisplayName                      = 'LAB-DirectoryReaders'
+                Version                          = 2
+                RoleAssignmentsAvailable         = $true
+                ApplicationAssignmentsAvailable  = $true
+                RoleCount                        = 1
+                ApplicationCount                 = 1
+            }
+            $relationship = [pscustomobject]@{
+                id                = 'rel-1'
+                governingTenantId = $script:EligibilityMasterId
+                governedTenantId  = $script:EligibilityMemberId
+                status            = 'active'
+                createdType       = 'approvedByAdmin'
+                policySnapshot    = [pscustomobject]@{ policyId = $script:EligibilityUntrackedTemplateId; version = 1 }
+            }
+            $assessment = New-GovernanceMaintenanceAssessmentItem -Member $script:EligibilityMember -Template $template -Relationship @($relationship) -Request @()
+
+            $assessment.RelationshipState | Should -BeExactly 'Stale'
+            # Die Zulässigkeitsfelder sind additiv; ohne Übergabe bleiben sie neutral.
+            $assessment.MaintenanceEligible | Should -BeNullOrEmpty
+            $assessment.MaintenanceState | Should -BeExactly ''
+            @($assessment.MaintenanceBlockingReasons).Count | Should -Be 0
+        }
+
+        It 'keeps the option 6 termination guard unchanged' {
+            $relationship = New-EligibilityRelationship -Version 2
+
+            Test-TerminationEligible -Relationship $relationship | Should -BeTrue
+            Test-TerminationEligible -Relationship (New-EligibilityRelationship -Status 'terminated') | Should -BeFalse
+            Test-TerminationEligible -Relationship (New-EligibilityRelationship -CreatedType 'addOnTenant') | Should -BeFalse
+        }
+
+        It 'keeps the managed relationship filter unchanged' {
+            Test-ManagedRelationship -Relationship (New-EligibilityRelationship -Version 2) | Should -BeTrue
+            Test-ManagedRelationship -Relationship (New-EligibilityRelationship -Status 'terminated') | Should -BeFalse
+            Test-ManagedRelationship -Relationship (New-EligibilityRelationship -CreatedType 'addOnTenant') | Should -BeFalse
+            Test-ManagedRelationship -Relationship (New-EligibilityRelationship -PolicyId 'default') | Should -BeFalse
+        }
+    }
+}
+
+Describe 'Untracked template drift detection in option 4 (task 2)' {
+    BeforeAll {
+        $script:DriftMasterId = '3d2f8d8e-8f3a-4f56-8f0a-6b6a9d4a2c11'
+        $script:DriftMemberId = '0abf2c12-afae-4eec-928f-c24449740bc5'
+        $script:DriftManagedTemplateId = '11111111-1111-1111-1111-111111111111'
+        $script:DriftUntrackedTemplateId = '22222222-2222-2222-2222-222222222222'
+
+        function New-DriftTemplate {
+            param(
+                [string] $Id = $script:DriftManagedTemplateId,
+                [string] $DisplayName = 'Bnk-Tier0-01',
+                [object] $Version = 3,
+                [int] $Roles = 1,
+                [int] $Applications = 0
+            )
+
+            $roleAssignments = @()
+            if ($Roles -gt 0) {
+                $roleAssignments = @([pscustomobject]@{
+                        groupDisplayName = 'GDAP-Drift'
+                        roleTemplates    = @([pscustomobject]@{ id = 'role-1'; name = 'Rolle 1' })
+                    })
+            }
+
+            $applicationAssignments = @()
+            if ($Applications -gt 0) {
+                $applicationAssignments = @([pscustomobject]@{
+                        appId       = 'app-1'
+                        displayName = 'Anwendung 1'
+                    })
+            }
+
+            return [pscustomobject]@{
+                Id                                     = $Id
+                DisplayName                            = $DisplayName
+                Description                            = 'Drift-Template'
+                Version                                = $Version
+                Tier                                   = 0
+                Part                                   = 1
+                RoleCount                              = $Roles
+                ApplicationCount                       = $Applications
+                RoleAssignmentsAvailable               = $true
+                ApplicationAssignmentsAvailable        = $true
+                RoleAssignmentsIssue                   = ''
+                ApplicationAssignmentsIssue            = ''
+                DelegatedAdministrationRoleAssignments = $roleAssignments
+                MultiTenantApplicationsToProvision     = $applicationAssignments
+            }
+        }
+
+        function New-DriftMember {
+            param(
+                [string] $Fqdn = 'member1.example.com',
+                [string] $TenantId = $script:DriftMemberId,
+                [string] $Name = 'Member 1',
+                [string] $Group = 'tenantGroupBank',
+                [string] $Prefix = 'Bnk'
+            )
+
+            return [pscustomobject]@{
+                MemberName            = $Name
+                MemberTenantFqdn      = $Fqdn
+                TenantId              = $TenantId
+                MemberTenantId        = $TenantId
+                Group                 = $Group
+                Prefix                = $Prefix
+                ConfigurationState    = 'Configured'
+                ConfigurationResolved = $true
+                ConfigurationError    = ''
+            }
+        }
+
+        function New-DriftRelationship {
+            param(
+                [string] $Id,
+                [string] $PolicyId,
+                [object] $Version = 3,
+                [string] $Status = 'active',
+                [string] $CreatedType = 'approvedByAdmin',
+                [string] $GovernedTenantId = $script:DriftMemberId
+            )
+
+            return [pscustomobject]@{
+                id                = $Id
+                governedTenantId  = $GovernedTenantId
+                governingTenantId = $script:DriftMasterId
+                status            = $Status
+                createdType       = $CreatedType
+                policySnapshot    = [pscustomobject]@{ policyId = $PolicyId; version = $Version }
+            }
+        }
+
+        # Einheitlicher Aufruf des Assessments mit genau einem verwalteten und optional einem nicht nachverfolgten Template.
+        function Invoke-DriftAssessment {
+            param(
+                [object[]] $Relationship = @(),
+                [object[]] $Member = @(),
+                [object] $ManagedTemplate = $null,
+                [object] $UntrackedTemplate = $null,
+                [object[]] $Request = @(),
+                [bool] $ManagedTemplateStateMissing = $false
+            )
+
+            $script:DriftManaged = if ($null -ne $ManagedTemplate) { $ManagedTemplate } else { New-DriftTemplate }
+            $script:DriftUntracked = $UntrackedTemplate
+            $script:DriftRequests = @($Request)
+            $script:DriftManagedStateMissing = $ManagedTemplateStateMissing
+            $script:DriftMembers = if ($Member.Count -gt 0) { @($Member) } else { @(New-DriftMember) }
+
+            Mock Get-ManagedTemplate {
+                $managedEntry = [pscustomobject]@{
+                    Id          = $script:DriftManaged.Id
+                    DisplayName = $script:DriftManaged.DisplayName
+                    Version     = $script:DriftManaged.Version
+                }
+
+                if (-not $script:DriftManagedStateMissing) {
+                    $managedEntry | Add-Member -NotePropertyName 'TemplateManagementState' -NotePropertyValue 'ManagedTemplate'
+                }
+
+                $AllTemplate.Add($managedEntry)
+
+                if ($null -ne $script:DriftUntracked) {
+                    $AllTemplate.Add([pscustomobject]@{
+                            Id                      = $script:DriftUntracked.Id
+                            DisplayName             = $script:DriftUntracked.DisplayName
+                            Version                 = $script:DriftUntracked.Version
+                            TemplateManagementState = 'UntrackedTemplate'
+                        })
+                }
+
+                return $script:DriftManaged
+            }
+            Mock Get-GovernanceRequest { return $script:DriftRequests }
+
+            $parameters = @{
+                MasterSession          = [pscustomobject]@{ TenantId = $script:DriftMasterId }
+                GoverningTenantFqdn    = 'master.example.com'
+                ConfigurationPath      = 'C:\Config\governanceRelationships.json'
+                PrefetchedRelationship = @($Relationship)
+                PrefetchedMember       = @($script:DriftMembers)
+            }
+
+            return @(Invoke-GovernanceMaintenanceAssessment @parameters)
+        }
+
+        function Get-DriftAssessmentItem {
+            param(
+                [object[]] $Result,
+                [string] $TemplateId
+            )
+
+            return @(
+                @($Result)[0].Assessments |
+                    Where-Object { [string] $_.TemplateId -eq $TemplateId }
+            )[0]
+        }
+    }
+
+    BeforeEach {
+        Mock Assert-SessionKind {}
+        Mock Get-MemberPreflightError {}
+        Mock Resolve-GovernanceTenantId {}
+        Mock Get-AllGovernanceRelationship {}
+    }
+
+    Context 'managed templates keep their existing classification' {
+        It 'keeps a managed Current relationship Current and marks it as ManagedTemplate' {
+            $managed = New-DriftTemplate -Version 3
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -Relationship @(New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3)
+
+            $item = Get-DriftAssessmentItem -Result $result -TemplateId $managed.Id
+
+            $item.RelationshipState | Should -BeExactly 'Current'
+            $item.TemplateManagementState | Should -BeExactly 'ManagedTemplate'
+            $item.DesiredTemplateVersion | Should -Be 3
+            $result[0].Counts.Current | Should -Be 1
+            $result[0].Counts.Stale | Should -Be 0
+        }
+
+        It 'keeps a managed Stale relationship Stale and reports the version transition' {
+            $managed = New-DriftTemplate -Version 3
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -Relationship @(New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 2)
+
+            $item = Get-DriftAssessmentItem -Result $result -TemplateId $managed.Id
+
+            $item.RelationshipState | Should -BeExactly 'Stale'
+            $item.CurrentRelationshipVersion | Should -Be 2
+            $item.DesiredTemplateVersion | Should -Be 3
+            $result[0].Counts.Stale | Should -Be 1
+        }
+
+        It 'keeps a managed Missing template Missing without inventing a relationship' {
+            $managed = New-DriftTemplate -Version 3
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -Relationship @(New-DriftRelationship -Id 'rel-other' -PolicyId 'template-elsewhere' -Version 1)
+
+            $item = Get-DriftAssessmentItem -Result $result -TemplateId $managed.Id
+
+            $item.RelationshipState | Should -BeExactly 'Missing'
+            $result[0].Counts.Missing | Should -Be 1
+        }
+
+        It 'derives the managed classification from the template object when the inventory entry omits it' {
+            $managed = New-DriftTemplate -Version 3
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -ManagedTemplateStateMissing $true `
+                -Relationship @(New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3)
+
+            $item = Get-DriftAssessmentItem -Result $result -TemplateId $managed.Id
+
+            $item.RelationshipState | Should -BeExactly 'Current'
+            $item.TemplateManagementState | Should -BeExactly 'ManagedTemplate'
+        }
+    }
+
+    Context 'untracked templates are assessed instead of being collapsed' {
+        It 'classifies a Current relationship to an untracked template as Current and never as OtherGroup or Orphan' {
+            $managed = New-DriftTemplate -Version 3
+            $untracked = New-DriftTemplate -Id $script:DriftUntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-DriftRelationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 2
+                )
+
+            $item = Get-DriftAssessmentItem -Result $result -TemplateId $untracked.Id
+
+            $item.RelationshipState | Should -BeExactly 'Current'
+            $item.TemplateManagementState | Should -BeExactly 'UntrackedTemplate'
+            $item.MaintenanceEligible | Should -BeTrue
+            $item.MaintenanceState | Should -BeExactly 'Current'
+            $result[0].Counts.OtherGroup | Should -Be 0
+            $result[0].Counts.Orphan | Should -Be 0
+            $result[0].Counts.Current | Should -Be 2
+        }
+
+        It 'classifies a Stale relationship to an untracked template as Stale and counts it exactly once' {
+            $managed = New-DriftTemplate -Version 3
+            $untracked = New-DriftTemplate -Id $script:DriftUntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-DriftRelationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+                )
+
+            $item = Get-DriftAssessmentItem -Result $result -TemplateId $untracked.Id
+
+            $item.RelationshipState | Should -BeExactly 'Stale'
+            $item.CurrentRelationshipVersion | Should -Be 1
+            $item.DesiredTemplateVersion | Should -Be 2
+            $item.MaintenanceState | Should -BeExactly 'Stale'
+            $result[0].Counts.Stale | Should -Be 1
+            $result[0].Counts.OtherGroup | Should -Be 0
+            $result[0].Counts.Orphan | Should -Be 0
+        }
+
+        It 'never invents a Missing finding for an untracked template without a relationship' {
+            $managed = New-DriftTemplate -Version 3
+            $untracked = New-DriftTemplate -Id $script:DriftUntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3)
+
+            @($result[0].Assessments | Where-Object { [string] $_.TemplateId -eq $untracked.Id }).Count | Should -Be 0
+            $result[0].Counts.Missing | Should -Be 0
+        }
+
+        It 'matches the untracked template ID case-insensitively' {
+            $managed = New-DriftTemplate -Version 3
+            $untracked = New-DriftTemplate -Id $script:DriftUntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-DriftRelationship -Id 'rel-untracked' -PolicyId $script:DriftUntrackedTemplateId.ToUpperInvariant() -Version 1
+                )
+
+            $item = Get-DriftAssessmentItem -Result $result -TemplateId $untracked.Id
+
+            $item.RelationshipState | Should -BeExactly 'Stale'
+            $result[0].Counts.Stale | Should -Be 1
+        }
+
+        It 'keeps the untracked template display name from the shared inventory' {
+            $managed = New-DriftTemplate -Version 3
+            $untracked = New-DriftTemplate -Id $script:DriftUntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-DriftRelationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+                )
+
+            $item = Get-DriftAssessmentItem -Result $result -TemplateId $untracked.Id
+
+            $item.TemplateDisplayName | Should -BeExactly 'LAB-DirectoryReaders'
+        }
+
+        It 'keeps a managed template of another group as OtherGroup' {
+            $managed = New-DriftTemplate -Version 3
+            $otherGroup = New-DriftTemplate -Id '33333333-3333-3333-3333-333333333333' -DisplayName 'Atr-Tier0-01' -Version 1
+            $script:DriftOtherGroup = $otherGroup
+            $script:DriftManaged = $managed
+            $script:DriftUntracked = $null
+            $script:DriftRequests = @()
+            $script:DriftManagedStateMissing = $false
+            $script:DriftMembers = @(New-DriftMember)
+
+            Mock Get-ManagedTemplate {
+                $AllTemplate.Add([pscustomobject]@{
+                        Id                      = $script:DriftManaged.Id
+                        DisplayName             = $script:DriftManaged.DisplayName
+                        Version                 = $script:DriftManaged.Version
+                        TemplateManagementState = 'ManagedTemplate'
+                    })
+                $AllTemplate.Add([pscustomobject]@{
+                        Id                      = $script:DriftOtherGroup.Id
+                        DisplayName             = $script:DriftOtherGroup.DisplayName
+                        Version                 = $script:DriftOtherGroup.Version
+                        TemplateManagementState = 'ManagedTemplate'
+                    })
+                return $script:DriftManaged
+            }
+            Mock Get-GovernanceRequest { return @() }
+
+            $parameters = @{
+                MasterSession          = [pscustomobject]@{ TenantId = $script:DriftMasterId }
+                GoverningTenantFqdn    = 'master.example.com'
+                ConfigurationPath      = 'C:\Config\governanceRelationships.json'
+                PrefetchedRelationship = @(
+                    New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-DriftRelationship -Id 'rel-other-group' -PolicyId $otherGroup.Id -Version 1
+                )
+                PrefetchedMember       = @($script:DriftMembers)
+            }
+            $result = @(Invoke-GovernanceMaintenanceAssessment @parameters)
+
+            $item = Get-DriftAssessmentItem -Result $result -TemplateId $otherGroup.Id
+
+            $item.RelationshipState | Should -BeExactly 'OtherGroup'
+            $result[0].Counts.OtherGroup | Should -Be 1
+        }
+
+        It 'keeps a truly missing template as Orphan' {
+            $managed = New-DriftTemplate -Version 3
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -Relationship @(
+                    New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-DriftRelationship -Id 'rel-gone' -PolicyId '44444444-4444-4444-4444-444444444444' -Version 1
+                )
+
+            $item = Get-DriftAssessmentItem -Result $result -TemplateId '44444444-4444-4444-4444-444444444444'
+
+            $item.RelationshipState | Should -BeExactly 'Orphan'
+            $result[0].Counts.Orphan | Should -Be 1
+        }
+    }
+
+    Context 'safety of the shared eligibility contract' {
+        It 'blocks an untracked relationship with duplicate active relationships instead of guessing' {
+            $managed = New-DriftTemplate -Version 3
+            $untracked = New-DriftTemplate -Id $script:DriftUntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-DriftRelationship -Id 'rel-untracked-1' -PolicyId $untracked.Id -Version 1
+                    New-DriftRelationship -Id 'rel-untracked-2' -PolicyId $untracked.Id -Version 1
+                )
+
+            $item = Get-DriftAssessmentItem -Result $result -TemplateId $untracked.Id
+
+            $item.MaintenanceEligible | Should -BeFalse
+            $item.MaintenanceState | Should -BeExactly 'Blocked'
+            $item.MaintenanceBlockingReasonCodes | Should -Contain 'DuplicateActiveRelationships'
+            $item.RelationshipState | Should -BeExactly 'DataUnavailable'
+        }
+
+        It 'blocks an untracked relationship whose version is ahead of the template version' {
+            $managed = New-DriftTemplate -Version 3
+            $untracked = New-DriftTemplate -Id $script:DriftUntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-DriftRelationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 5
+                )
+
+            $item = Get-DriftAssessmentItem -Result $result -TemplateId $untracked.Id
+
+            $item.MaintenanceEligible | Should -BeFalse
+            $item.MaintenanceBlockingReasonCodes | Should -Contain 'RelationshipVersionAhead'
+            $item.RelationshipState | Should -BeExactly 'DataUnavailable'
+        }
+
+        It 'blocks an untracked relationship of an automatically created addOnTenant relationship' {
+            $managed = New-DriftTemplate -Version 3
+            $untracked = New-DriftTemplate -Id $script:DriftUntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-DriftRelationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1 -CreatedType 'addOnTenant'
+                )
+
+            # Automatisch erzeugte Beziehungen erreichen die Bewertung nicht; sie bleiben unverändert und unsichtbar.
+            @($result[0].Assessments | Where-Object { [string] $_.TemplateId -eq $untracked.Id }).Count | Should -Be 0
+            $result[0].Counts.Orphan | Should -Be 0
+            $result[0].Counts.OtherGroup | Should -Be 0
+        }
+
+        It 'blocks an untracked relationship whose governed tenant does not match the Member' {
+            $managed = New-DriftTemplate -Version 3
+            $untracked = New-DriftTemplate -Id $script:DriftUntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-DriftRelationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1 -GovernedTenantId '99999999-9999-9999-9999-999999999999'
+                )
+
+            # Die Beziehung gehört zu einem anderen Tenant und wird deshalb gar nicht erst diesem Member zugeordnet.
+            @($result[0].Assessments | Where-Object { [string] $_.TemplateId -eq $untracked.Id }).Count | Should -Be 0
+        }
+
+        It 'reports an ambiguous Member configuration instead of assigning the first group' {
+            $managed = New-DriftTemplate -Version 3
+            $untracked = New-DriftTemplate -Id $script:DriftUntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $ambiguousMember = New-DriftMember
+            $ambiguousMember | Add-Member -NotePropertyName 'ConfigurationState' -NotePropertyValue 'AmbiguousMemberConfiguration' -Force
+            $ambiguousMember | Add-Member -NotePropertyName 'ConfigurationResolved' -NotePropertyValue $false -Force
+            $ambiguousMember | Add-Member -NotePropertyName 'ConfigurationError' -NotePropertyValue 'Der Member steht in mehreren Tenant-Gruppen.' -Force
+
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Member @($ambiguousMember) `
+                -Relationship @(
+                    New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-DriftRelationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+                )
+
+            $item = Get-DriftAssessmentItem -Result $result -TemplateId $untracked.Id
+
+            $item.MaintenanceEligible | Should -BeFalse
+            $item.MaintenanceBlockingReasonCodes | Should -Contain 'MemberConfigurationAmbiguous'
+            $item.RelationshipState | Should -BeExactly 'DataUnavailable'
+        }
+    }
+
+    Context 'option 5 executes an untracked template update through the same lifecycle' {
+        It 'plans an untracked Stale relationship as an executable Stale update' {
+            $managed = New-DriftTemplate -Version 3
+            $untracked = New-DriftTemplate -Id $script:DriftUntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-DriftRelationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+                )
+
+            $plan = @(
+                New-GovernanceMaintenanceUpdatePlan `
+                    -Assessment $result `
+                    -ConfiguredMember @(New-DriftMember) `
+                    -MasterTenantId $script:DriftMasterId
+            )
+
+            $untrackedItem = @($plan[0].Items | Where-Object { [string] $_.TemplateId -eq $untracked.Id })[0]
+
+            $untrackedItem.State | Should -BeExactly 'Stale_NoRequest'
+            $untrackedItem.Action | Should -BeExactly 'CreateRequest'
+            $untrackedItem.CreationStatus | Should -BeExactly 'Planned'
+            $untrackedItem.AcceptanceStatus | Should -BeExactly 'NotAttempted'
+            $untrackedItem.DesiredVersion | Should -Be 2
+            $untrackedItem.InitialRelationshipState | Should -BeExactly 'Stale'
+            $plan[0].UpdatesRequired | Should -Be 1
+            $plan[0].BlockedItems | Should -Be 0
+        }
+
+        It 'no longer defines a deferred maintenance state' {
+            $script:MaintenanceActionableStates | Should -Not -Contain 'DeferredMaintenance'
+            $script:MaintenanceNewRequestStates | Should -Not -Contain 'DeferredMaintenance'
+            $script:MaintenancePendingRequestStates | Should -Not -Contain 'DeferredMaintenance'
+            $script:MaintenanceBlockedStates | Should -Not -Contain 'DeferredMaintenance'
+            $script:MaintenanceFailedStates | Should -Not -Contain 'DeferredMaintenance'
+            $script:MaintenanceExcludedStates | Should -Not -Contain 'DeferredMaintenance'
+            Get-Variable -Name 'MaintenanceDeferredStates' -Scope Script -ErrorAction SilentlyContinue |
+                Should -BeNullOrEmpty
+        }
+
+        It 'presents an untracked Stale item as a normal request-creation category' {
+            $item = [pscustomobject]@{
+                State                    = 'Stale_NoRequest'
+                Action                   = 'CreateRequest'
+                Reason                   = 'Für die Stale-Beziehung besteht kein gültiger Pending Request.'
+                InitialRelationshipState = 'Stale'
+                InitialRequestState      = 'None'
+                CreationStatus           = 'Planned'
+                AcceptanceDecision       = 'None'
+                AcceptanceStatus         = 'NotAttempted'
+            }
+
+            $presentation = Get-GovernanceMaintenanceUpdateItemPresentation -Item $item
+
+            $presentation.Category | Should -BeExactly 'Request neu erforderlich'
+            $presentation.Blocked | Should -BeFalse
+        }
+
+        It 'keeps a managed Stale relationship executable so option 5 behavior is unchanged' {
+            $managed = New-DriftTemplate -Version 3
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -Relationship @(New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 2)
+
+            $plan = @(
+                New-GovernanceMaintenanceUpdatePlan `
+                    -Assessment $result `
+                    -ConfiguredMember @(New-DriftMember) `
+                    -MasterTenantId $script:DriftMasterId
+            )
+
+            $item = @($plan[0].Items | Where-Object { [string] $_.TemplateId -eq $managed.Id })[0]
+
+            $item.State | Should -BeExactly 'Stale_NoRequest'
+            $item.Action | Should -BeExactly 'CreateRequest'
+            $plan[0].UpdatesRequired | Should -Be 1
+        }
+
+        It 'uses the identical plan state for a managed and an untracked Stale relationship' {
+            $managed = New-DriftTemplate -Version 3
+            $untracked = New-DriftTemplate -Id $script:DriftUntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 2
+                    New-DriftRelationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+                )
+
+            $plan = @(
+                New-GovernanceMaintenanceUpdatePlan `
+                    -Assessment $result `
+                    -ConfiguredMember @(New-DriftMember) `
+                    -MasterTenantId $script:DriftMasterId
+            )
+
+            $managedItem = @($plan[0].Items | Where-Object { [string] $_.TemplateId -eq $managed.Id })[0]
+            $untrackedItem = @($plan[0].Items | Where-Object { [string] $_.TemplateId -eq $untracked.Id })[0]
+
+            $untrackedItem.State | Should -BeExactly $managedItem.State
+            $untrackedItem.Action | Should -BeExactly $managedItem.Action
+            $untrackedItem.CreationStatus | Should -BeExactly $managedItem.CreationStatus
+            $plan[0].UpdatesRequired | Should -Be 2
+        }
+
+        It 'keeps the plan consistent with an executable untracked item' {
+            $managed = New-DriftTemplate -Version 3
+            $untracked = New-DriftTemplate -Id $script:DriftUntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-DriftRelationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+                )
+
+            $plan = @(
+                New-GovernanceMaintenanceUpdatePlan `
+                    -Assessment $result `
+                    -ConfiguredMember @(New-DriftMember) `
+                    -MasterTenantId $script:DriftMasterId
+            )
+            $consistency = Test-GovernanceMaintenanceUpdatePlanConsistency -MemberPlan $plan
+
+            $consistency.Consistent | Should -BeTrue
+        }
+
+        It 'never plans an untracked template without a relationship as Missing' {
+            $managed = New-DriftTemplate -Version 3
+            $untracked = New-DriftTemplate -Id $script:DriftUntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3)
+
+            $plan = @(
+                New-GovernanceMaintenanceUpdatePlan `
+                    -Assessment $result `
+                    -ConfiguredMember @(New-DriftMember) `
+                    -MasterTenantId $script:DriftMasterId
+            )
+
+            @($plan[0].Items | Where-Object { [string] $_.TemplateId -eq $untracked.Id }).Count | Should -Be 0
+            $plan[0].UpdatesRequired | Should -Be 0
+            $result[0].Counts.Missing | Should -Be 0
+        }
+
+        It 'keeps an untracked Current relationship without any update' {
+            $managed = New-DriftTemplate -Version 3
+            $untracked = New-DriftTemplate -Id $script:DriftUntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-DriftRelationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 2
+                )
+
+            $plan = @(
+                New-GovernanceMaintenanceUpdatePlan `
+                    -Assessment $result `
+                    -ConfiguredMember @(New-DriftMember) `
+                    -MasterTenantId $script:DriftMasterId
+            )
+
+            $untrackedItem = @($plan[0].Items | Where-Object { [string] $_.TemplateId -eq $untracked.Id })[0]
+
+            $untrackedItem.State | Should -BeExactly 'Current'
+            $untrackedItem.Action | Should -BeExactly 'NoUpdate'
+            $plan[0].UpdatesRequired | Should -Be 0
+        }
+
+        It 'blocks an untracked Stale relationship with duplicate active relationships' {
+            $managed = New-DriftTemplate -Version 3
+            $untracked = New-DriftTemplate -Id $script:DriftUntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-DriftRelationship -Id 'rel-untracked-1' -PolicyId $untracked.Id -Version 1
+                    New-DriftRelationship -Id 'rel-untracked-2' -PolicyId $untracked.Id -Version 1
+                )
+
+            $plan = @(
+                New-GovernanceMaintenanceUpdatePlan `
+                    -Assessment $result `
+                    -ConfiguredMember @(New-DriftMember) `
+                    -MasterTenantId $script:DriftMasterId
+            )
+
+            $untrackedItem = @($plan[0].Items | Where-Object { [string] $_.TemplateId -eq $untracked.Id })[0]
+
+            $untrackedItem.State | Should -BeExactly 'DataUnavailable'
+            $untrackedItem.Action | Should -BeExactly 'NoUpdate'
+            $plan[0].UpdatesRequired | Should -Be 0
+            $plan[0].BlockedItems | Should -Be 1
+        }
+
+        It 'blocks an untracked Stale relationship whose version is ahead of the template version' {
+            $managed = New-DriftTemplate -Version 3
+            $untracked = New-DriftTemplate -Id $script:DriftUntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-DriftRelationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 5
+                )
+
+            $plan = @(
+                New-GovernanceMaintenanceUpdatePlan `
+                    -Assessment $result `
+                    -ConfiguredMember @(New-DriftMember) `
+                    -MasterTenantId $script:DriftMasterId
+            )
+
+            $untrackedItem = @($plan[0].Items | Where-Object { [string] $_.TemplateId -eq $untracked.Id })[0]
+
+            $untrackedItem.State | Should -BeExactly 'DataUnavailable'
+            $plan[0].UpdatesRequired | Should -Be 0
+            $plan[0].BlockedItems | Should -Be 1
+        }
+
+        It 'keeps a truly missing template as an Orphan cleanup finding and never as an update' {
+            $managed = New-DriftTemplate -Version 3
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -Relationship @(
+                    New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-DriftRelationship -Id 'rel-gone' -PolicyId '44444444-4444-4444-4444-444444444444' -Version 1
+                )
+
+            $plan = @(
+                New-GovernanceMaintenanceUpdatePlan `
+                    -Assessment $result `
+                    -ConfiguredMember @(New-DriftMember) `
+                    -MasterTenantId $script:DriftMasterId
+            )
+
+            $orphanItem = @($plan[0].Items | Where-Object { [string] $_.TemplateId -eq '44444444-4444-4444-4444-444444444444' })[0]
+
+            $orphanItem.State | Should -BeExactly 'CleanupOnly'
+            $orphanItem.Action | Should -BeExactly 'NoUpdate'
+            $plan[0].UpdatesRequired | Should -Be 0
+        }
+    }
+
+
+    Context 'option 4 presentation of untracked findings' {
+        BeforeAll {
+            function New-DriftPresentationMember {
+                param(
+                    [string] $Name = 'Member002',
+                    [string] $Fqdn = 'm365x61557987.onmicrosoft.com',
+                    [string] $TenantId = 'id-2',
+                    [hashtable] $Counts = @{},
+                    [object[]] $Assessments = @()
+                )
+
+                $counterValues = @{
+                    Current                = 0
+                    Missing                = 0
+                    Stale                  = 0
+                    PendingRequest         = 0
+                    Orphan                 = 0
+                    Empty                  = 0
+                    OtherGroup             = 0
+                    DuplicateRelationships = 0
+                    DuplicateRequests      = 0
+                    UnknownRequest         = 0
+                    DataUnavailable        = 0
+                }
+
+                foreach ($key in @($Counts.Keys)) {
+                    $counterValues[$key] = [int] $Counts[$key]
+                }
+
+                return [pscustomobject]@{
+                    MemberName       = $Name
+                    MemberTenantFqdn = $Fqdn
+                    MemberTenantId   = $TenantId
+                    AssessmentState  = 'Maintenance'
+                    Counts           = [pscustomobject] $counterValues
+                    Assessments      = @($Assessments)
+                    Error            = ''
+                }
+            }
+
+            function New-DriftPresentationAssessment {
+                param(
+                    [string] $TemplateName,
+                    [string] $TemplateId,
+                    [string] $RelationshipState,
+                    [string] $TemplateManagementState = '',
+                    [object] $CurrentVersion = $null,
+                    [object] $DesiredVersion = $null,
+                    [object] $MaintenanceEligible = $null,
+                    [string] $MaintenanceState = '',
+                    [object[]] $RelationshipIds = @()
+                )
+
+                return [pscustomobject]@{
+                    TemplateDisplayName        = $TemplateName
+                    TemplateId                 = $TemplateId
+                    RelationshipState          = $RelationshipState
+                    RequestState               = 'None'
+                    CurrentRelationshipVersion = $CurrentVersion
+                    DesiredTemplateVersion     = $DesiredVersion
+                    RelationshipIds            = [string[]] @($RelationshipIds)
+                    RequestIds                 = [string[]] @()
+                    PendingRequestIds          = [string[]] @()
+                    ClassificationReason       = ''
+                    TemplateEmpty              = $false
+                    DuplicateActiveRelationships = $false
+                    DuplicatePendingRequests   = $false
+                    TemplateManagementState    = $TemplateManagementState
+                    MaintenanceEligible        = $MaintenanceEligible
+                    MaintenanceState           = $MaintenanceState
+                    MaintenanceBlockingReasons = [string[]] @()
+                    MaintenanceBlockingReasonCodes = [string[]] @()
+                }
+            }
+        }
+
+        BeforeEach {
+            $script:ConsoleWidthOverride = 120
+        }
+
+        It 'shows the untracked Stale finding in the compact report without a deferred hint' {
+            $results = @(
+                New-DriftPresentationMember -Counts @{ Current = 1; Stale = 1 } -Assessments @(
+                    New-DriftPresentationAssessment -TemplateName 'Bnk-Tier0-01' -TemplateId 'tpl-managed' -RelationshipState 'Current' -TemplateManagementState 'ManagedTemplate' -DesiredVersion 3
+                    New-DriftPresentationAssessment -TemplateName 'LAB-DirectoryReaders' -TemplateId 'tpl-lab' -RelationshipState 'Stale' -TemplateManagementState 'UntrackedTemplate' -CurrentVersion 1 -DesiredVersion 2 -MaintenanceEligible $true -MaintenanceState 'Stale'
+                )
+            )
+
+            $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $lines = @(Get-CapturedConsoleLines -Output $captured | ForEach-Object { $_.Trim() })
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'Current: 1 | Missing: 0 | Stale: 1'
+            $joined | Should -Match 'LAB-DirectoryReaders \| v1 (?:->|.) v2'
+            $joined | Should -Not -Match 'noch nicht aktualisiert'
+            $joined | Should -Not -Match 'Keine Abweichungen festgestellt'
+        }
+
+        It 'omits any deferred hint when no untracked finding exists' {
+            $results = @(
+                New-DriftPresentationMember -Counts @{ Current = 3 } -Assessments @(
+                    New-DriftPresentationAssessment -TemplateName 'Bnk-Tier0-01' -TemplateId 'tpl-managed' -RelationshipState 'Current' -TemplateManagementState 'ManagedTemplate' -DesiredVersion 3
+                )
+            )
+
+            $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $joined = @(Get-CapturedConsoleLines -Output $captured | ForEach-Object { $_.Trim() }) -join [Environment]::NewLine
+
+            $joined | Should -Not -Match 'Nicht nachverfolgte Templates'
+            $joined | Should -Match 'Keine Abweichungen festgestellt'
+        }
+
+        It 'does not claim no deviations when only an untracked Current finding exists' {
+            $results = @(
+                New-DriftPresentationMember -Counts @{ Current = 1 } -Assessments @(
+                    New-DriftPresentationAssessment -TemplateName 'LAB-DirectoryReaders' -TemplateId 'tpl-lab' -RelationshipState 'Current' -TemplateManagementState 'UntrackedTemplate' -DesiredVersion 2 -MaintenanceEligible $true -MaintenanceState 'Current'
+                )
+            )
+
+            $captured = @(Write-GovernanceMaintenanceAssessmentSummary -Result $results *>&1)
+            $joined = @(Get-CapturedConsoleLines -Output $captured | ForEach-Object { $_.Trim() }) -join [Environment]::NewLine
+
+            $joined | Should -Match 'Keine Abweichungen festgestellt'
+            $joined | Should -Not -Match 'Nicht nachverfolgte Templates'
+        }
+
+        It 'shows the independent template classification in the option 4 details' {
+            $results = @(
+                New-DriftPresentationMember -Counts @{ Current = 1; Stale = 1 } -Assessments @(
+                    New-DriftPresentationAssessment -TemplateName 'Bnk-Tier0-01' -TemplateId 'tpl-managed' -RelationshipState 'Current' -TemplateManagementState 'ManagedTemplate' -DesiredVersion 3
+                    New-DriftPresentationAssessment -TemplateName 'LAB-DirectoryReaders' -TemplateId 'tpl-lab' -RelationshipState 'Stale' -TemplateManagementState 'UntrackedTemplate' -CurrentVersion 1 -DesiredVersion 2 -MaintenanceEligible $true -MaintenanceState 'Stale' -RelationshipIds @('rel-lab')
+                )
+            )
+
+            $captured = @(Write-GovernanceComparisonDetails -Result $results *>&1)
+            $lines = @(Get-CapturedConsoleLines -Output $captured | ForEach-Object { $_.Trim() })
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'Template-Klassifikation: UntrackedTemplate'
+            $lines | Should -Contain 'Wartungszulässig: Ja'
+            $lines | Should -Contain 'Ausführung über [5]: Gleicher Wartungslebenszyklus'
+            $joined | Should -Match 'LAB-DirectoryReaders \| v1 (?:->|.) v2 \| Stale'
+            $lines | Should -Contain 'Beziehung-ID: rel-lab'
+        }
+
+        It 'keeps the complete counter model available in the option 4 details' {
+            $results = @(
+                New-DriftPresentationMember -Counts @{ Current = 1; Stale = 1; Orphan = 1; OtherGroup = 1 } -Assessments @(
+                    New-DriftPresentationAssessment -TemplateName 'Bnk-Tier0-01' -TemplateId 'tpl-managed' -RelationshipState 'Current' -TemplateManagementState 'ManagedTemplate' -DesiredVersion 3
+                    New-DriftPresentationAssessment -TemplateName 'LAB-DirectoryReaders' -TemplateId 'tpl-lab' -RelationshipState 'Stale' -TemplateManagementState 'UntrackedTemplate' -CurrentVersion 1 -DesiredVersion 2 -MaintenanceEligible $true -MaintenanceState 'Stale'
+                )
+            )
+
+            $captured = @(Write-GovernanceComparisonDetails -Result $results *>&1)
+            $counters = @(Get-CounterItem @(Get-CapturedConsoleLines -Output $captured | ForEach-Object { $_.Trim() }))
+
+            $counters | Should -Contain 'Current: 1'
+            $counters | Should -Contain 'Stale: 1'
+            $counters | Should -Contain 'Orphan: 1'
+            $counters | Should -Contain 'OtherGroup: 1'
+        }
+    }
+
+    Context 'structured results stay additive only' {
+        It 'adds only the approved fields to the assessment item' {
+            $managed = New-DriftTemplate -Version 3
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -Relationship @(New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3)
+
+            $item = Get-DriftAssessmentItem -Result $result -TemplateId $managed.Id
+            $names = @($item.PSObject.Properties.Name)
+
+            foreach ($approved in @(
+                    'TemplateManagementState'
+                    'MaintenanceEligible'
+                    'MaintenanceState'
+                    'MaintenanceBlockingReasons'
+                    'MaintenanceBlockingReasonCodes'
+                )) {
+                $names | Should -Contain $approved
+            }
+
+            foreach ($existing in @(
+                    'MemberName'
+                    'MemberTenantFqdn'
+                    'MemberTenantId'
+                    'TemplateId'
+                    'TemplateDisplayName'
+                    'DesiredTemplateVersion'
+                    'RelationshipState'
+                    'RequestState'
+                    'RelationshipIds'
+                    'ActiveRelationshipCount'
+                    'SelectedRelationshipId'
+                    'CurrentRelationshipVersion'
+                    'RequestIds'
+                    'PendingRequestIds'
+                    'PendingRequestCount'
+                    'DuplicateActiveRelationships'
+                    'DuplicatePendingRequests'
+                    'AssignmentDataAvailable'
+                    'TemplateDataAvailable'
+                    'TemplateEmpty'
+                    'ActionRequired'
+                    'ClassificationReason'
+                    'Diagnostics'
+                    'Template'
+                    'Relationships'
+                    'Requests'
+                )) {
+                $names | Should -Contain $existing
+            }
+        }
+
+        It 'keeps the existing comparison counters unchanged' {
+            $managed = New-DriftTemplate -Version 3
+            $untracked = New-DriftTemplate -Id $script:DriftUntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $result = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-DriftRelationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+                )
+
+            $countNames = @($result[0].Counts.PSObject.Properties.Name)
+
+            $countNames | Should -Be @(
+                'Current'
+                'Missing'
+                'Stale'
+                'PendingRequest'
+                'Orphan'
+                'Empty'
+                'OtherGroup'
+                'DuplicateRelationships'
+                'DuplicateRequests'
+                'UnknownRequest'
+                'DataUnavailable'
+            )
+        }
+
+        It 'keeps the original relationship object reachable through the assessment' {
+            $managed = New-DriftTemplate -Version 3
+            $relationship = New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+            $result = Invoke-DriftAssessment -ManagedTemplate $managed -Relationship @($relationship)
+
+            $item = Get-DriftAssessmentItem -Result $result -TemplateId $managed.Id
+
+            [object]::ReferenceEquals(@($item.Relationships)[0], $relationship) | Should -BeTrue
+        }
+    }
+
+    Context 'read-only and single-read guarantees' {
+        It 'reads relationships and templates exactly once for one Member' {
+            $managed = New-DriftTemplate -Version 3
+            $untracked = New-DriftTemplate -Id $script:DriftUntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            $null = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-DriftRelationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+                )
+
+            Should -Invoke Get-ManagedTemplate -Times 1 -Exactly
+            Should -Invoke Get-AllGovernanceRelationship -Times 0 -Exactly
+        }
+
+        It 'never calls a Graph write, request creation or acceptance from the assessment' {
+            $managed = New-DriftTemplate -Version 3
+            $untracked = New-DriftTemplate -Id $script:DriftUntrackedTemplateId -DisplayName 'LAB-DirectoryReaders' -Version 2
+            Mock Invoke-MgGraphRequest { throw 'Das Assessment darf keinen Graph-Aufruf auslösen.' }
+            Mock New-GovernanceRequest { throw 'Das Assessment darf keinen Request anlegen.' }
+            Mock Invoke-GovernanceMaintenanceRequestCreation { throw 'Das Assessment darf keine Request-Erstellung starten.' }
+
+            $null = Invoke-DriftAssessment `
+                -ManagedTemplate $managed `
+                -UntrackedTemplate $untracked `
+                -Relationship @(
+                    New-DriftRelationship -Id 'rel-managed' -PolicyId $managed.Id -Version 3
+                    New-DriftRelationship -Id 'rel-untracked' -PolicyId $untracked.Id -Version 1
+                )
+
+            Should -Invoke Invoke-MgGraphRequest -Times 0 -Exactly
+            Should -Invoke New-GovernanceRequest -Times 0 -Exactly
+            Should -Invoke Invoke-GovernanceMaintenanceRequestCreation -Times 0 -Exactly
+        }
     }
 }

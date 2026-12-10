@@ -503,6 +503,11 @@ function Assert-TokenIdentity {
             'sie nicht.'
         )
     }
+
+    # Technische Bestätigung der erfolgreichen Tokenprüfung; die Zeilen erscheinen nur mit -Diagnostic.
+    Write-GovernanceTrace -Category TOKEN -Message "Tenant-ID geprüft: $ExpectedTenantId"
+    Write-GovernanceTrace -Category TOKEN -Message "Delegierte Benutzeranmeldung bestätigt"
+    Write-GovernanceTrace -Category TOKEN -Message "Erforderliche Scopes vorhanden: $(@($RequiredScopes).Count)/$(@($RequiredScopes).Count)"
 }
 
 function Connect-GovernanceTenant {
@@ -540,7 +545,7 @@ function Connect-GovernanceTenant {
     $script:SignInTotals[[string] $Session.Kind]++
 
     # Operator vor dem Öffnen des Systembrowsers deutlich auf Ziel-Tenant und erwartete Kontoart hinweisen.
-    Write-Log -Detail -Message (
+    Write-GovernanceTrace -Category AUTH -Message (
         "Anmeldung am $($Session.Kind) $($Session.TenantFqdn): Bitte im Browser das Konto wählen und die " +
         'Anmeldung vollständig abschließen.'
     )
@@ -588,7 +593,7 @@ function Connect-GovernanceTenant {
             }
             else {
                 $Session.ForceAccountSelection = $false
-                Write-Log -Detail -Message (
+                Write-GovernanceTrace -Category AUTH -Message (
                     'Die geladene AzureApiEngine unterstützt den Parameter -ForceAccountSelection nicht; ' +
                     'es wird ohne diesen Parameter die bestehende interaktive Kontenauswahl verwendet.'
                 )
@@ -655,7 +660,8 @@ function Connect-GovernanceTenant {
     # Identität und Pflichtberechtigungen prüfen, bevor die Sitzung als angemeldet markiert wird.
     $accountText = if ([string]::IsNullOrWhiteSpace($claims.Account)) { '(account unavailable)' } else { $claims.Account }
     $tenantText = if ([string]::IsNullOrWhiteSpace($claims.TenantId)) { '(tenant unavailable)' } else { $claims.TenantId }
-    Write-Log -Detail -Message "Signed in as $accountText in $tenantText"
+    Write-GovernanceTrace -Category AUTH -Message "Tenant: $($Session.TenantFqdn) ($tenantText)"
+    Write-GovernanceTrace -Category AUTH -Message "Konto bestätigt: $accountText"
 
     $identityParameters = @{
         Claims              = $claims
@@ -1674,7 +1680,7 @@ function Update-GovernanceSessionToken {
         else {
             "Tokenanmeldung ${attempt}/$maximumAttempts"
         }
-        Write-Log -Detail -Message (
+        Write-GovernanceTrace -Category AUTH -Message (
             "${reasonText} ${attemptText}: Bitte im Browser mit demselben Konto '$($Session.Account)' anmelden und " +
             'die Anmeldung vollständig abschließen.'
         )
@@ -1725,7 +1731,8 @@ function Update-GovernanceSessionToken {
         $claims = $result.Claims
         $accountText = if ([string]::IsNullOrWhiteSpace($claims.Account)) { '(account unavailable)' } else { $claims.Account }
         $tenantText = if ([string]::IsNullOrWhiteSpace($claims.TenantId)) { '(tenant unavailable)' } else { $claims.TenantId }
-        Write-Log -Detail -Message "Signed in as $accountText in $tenantText"
+        Write-GovernanceTrace -Category AUTH -Message "Tenant: $fqdn ($tenantText)"
+        Write-GovernanceTrace -Category AUTH -Message "Konto bestätigt: $accountText"
         $identityParameters = @{
             Claims              = $claims
             ExpectedTenantId    = $Session.TenantId
@@ -1815,14 +1822,14 @@ function Update-GovernanceSessionToken {
     $Session.ExpectedClientAppId = [string] $claims.ClientAppId
     Save-GovernanceAuthenticationContext -Session $Session
 
-    Write-Log -Detail -Message "Das neue Token für '$fqdn' enthält die Rolle '$roleText' (Claim wids)."
+    Write-GovernanceTrace -Category TOKEN -Message "Das neue Token für '$fqdn' enthält die Rolle '$roleText' (Claim wids)."
     Write-Log -Symbol Done -Message "Angemeldet $accountText $($script:ConsoleDot) Tenant geprüft $($script:ConsoleDot) Rolle '$roleText' im Token"
 
     $missingAdditional = [System.Collections.Generic.List[object]]::new()
 
     foreach ($extra in $additional) {
         if ($claims.Wids -contains [string] $extra.RoleDefinitionId) {
-            Write-Log -Detail -Message "Das neue Token für '$fqdn' enthält auch die Rolle zum Beenden '$($extra.RoleName)' (Claim wids)."
+            Write-GovernanceTrace -Category TOKEN -Message "Das neue Token für '$fqdn' enthält auch die Rolle zum Beenden '$($extra.RoleName)' (Claim wids)."
         }
         else {
             $missingAdditional.Add($extra)

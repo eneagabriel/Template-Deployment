@@ -1374,7 +1374,7 @@ function Resolve-ActivationDuration {
     $minutes = [int] $script:GovernanceRoleActivationDurationMinutes
     $hours = [int] ($minutes / 60)
     $displayText = "$hours Stunden"
-    Write-Log -Detail -Message (
+    Write-GovernanceTrace -Category PIM -Message (
         "Atruvia-Standard für die PIM-Rolle '$($RoleEntry.RoleName)' in '$TenantFqdn': " +
         "$displayText ($minutes Minuten)."
     )
@@ -1554,14 +1554,14 @@ function Initialize-DelegatedRole {
     if ($Detected -eq 'Token') {
         $homeTenantId = [string] (Get-SafeProperty -InputObject $Session.Claims -Name 'HomeTenantId')
 
-        Write-Log -Detail -Message (
+        Write-GovernanceTrace -Category PIM -Message (
             "Das Konto '$account' stammt aus dem Master-Tenant $homeTenantId (Claim idp) und meldet sich in '$fqdn' " +
             "per Delegation an. Das Token enthält die Rolle '$roleText' (Claim wids): PIM wird nicht abgefragt, nichts " +
             'aktiviert, und es folgt keine zweite Anmeldung.'
         )
     }
     else {
-        Write-Log -Detail -Message (
+        Write-GovernanceTrace -Category PIM -Message (
             "Graph lehnt die PIM-Abfrage in '$fqdn' mit HTTP 400 ab: Das Konto '$account' hat dort kein " +
             "Benutzerobjekt (delegierter Administrator). Das Token enthält die Rolle '$roleText' (Claim wids); sie " +
             'gilt über Delegation, ohne Aktivierung und ohne zweite Anmeldung.'
@@ -1607,9 +1607,9 @@ function Initialize-DelegatedRole {
         throw $friendly
     }
 
-    Write-Log -Detail -Message "Governance-Lesezugriff in '$fqdn': HTTP 200."
+    Write-GovernanceTrace -Category PIM -Message "Governance-Lesezugriff in '$fqdn': HTTP 200."
     $Session.RoleReady = $true
-    Write-Log -Detail -Message (
+    Write-GovernanceTrace -Category PIM -Message (
         "Rolle über Delegation im Token, Restlaufzeit $($lifetime.RemainingMinutes) Minuten " +
         "(begrenzt durch: $($lifetime.LimitedBy))"
     )
@@ -1676,7 +1676,7 @@ function Initialize-DelegatedTerminationRole {
 
     if (-not $ScopePresent) {
         if (-not $primaryIdKnown) {
-            Write-Log -Detail -Message "${fqdn}: $unknownIdText. Zum Beenden käme ersatzweise '$($role.RoleName)' aus dem Token in Frage."
+            Write-GovernanceTrace -Category PIM -Message "${fqdn}: $unknownIdText. Zum Beenden käme ersatzweise '$($role.RoleName)' aus dem Token in Frage."
         }
 
         return [pscustomobject]@{ Ready = $false; MissingRole = '' }
@@ -1695,7 +1695,7 @@ function Initialize-DelegatedTerminationRole {
         Write-Log -Level WARN -Message "${fqdn}: $unknownIdText. Zum Beenden wird ersatzweise '$($role.RoleName)' aus dem Token verwendet."
     }
 
-    Write-Log -Detail -Message (
+    Write-GovernanceTrace -Category PIM -Message (
         "Rolle zum Beenden über Delegation im Token: '$($role.RoleName)' (Claim wids) für das Konto '$account' in " +
         "'$fqdn'. Es folgen keine PIM-Abfrage, keine Aktivierung und keine zweite Anmeldung."
     )
@@ -1798,13 +1798,13 @@ function Initialize-RelationshipManagementSession {
         $Session.RoleActivated = $false
         $Session.RoleAssignmentType = 'Delegation'
         $Session.ForbiddenRetryRemaining = 0
-        Write-Log -Detail -Message (
+        Write-GovernanceTrace -Category PIM -Message (
             "Das Konto '$($Session.Account)' meldet sich in '$fqdn' per Delegation an ($detected). Die Rolle zum " +
             'Beenden wird ausschließlich im Claim wids geprüft; PIM wird dafür nicht abgefragt und nichts aktiviert.'
         )
     }
     else {
-        Write-Log -Detail -Message (
+        Write-GovernanceTrace -Category PIM -Message (
             "Das Konto '$($Session.Account)' besitzt in '$fqdn' ein eigenes Benutzerobjekt. Die Rolle zum Beenden wird " +
             'vor der ersten Rückfrage nur lesend in PIM geprüft und frühestens nach der ersten gültigen Bestätigung aktiviert.'
         )
@@ -2100,10 +2100,10 @@ function Initialize-GovernanceRole {
         $beforeLabel = if ($role.Decision -eq 'Activate') { ' vor der Aktivierung' } else { '' }
 
         if ($before.Success) {
-            Write-Log -Detail -Message "Governance-Lesezugriff in '$fqdn'${beforeLabel}: HTTP 200."
+            Write-GovernanceTrace -Category PIM -Message "Governance-Lesezugriff in '$fqdn'${beforeLabel}: HTTP 200."
         }
         elseif ($before.StatusCode -eq 403 -and ($role.Decision -eq 'Activate' -or -not $heldTokenHasRole)) {
-            Write-Log -Detail -Message (
+            Write-GovernanceTrace -Category PIM -Message (
                 "Governance-Lesezugriff in '$fqdn'${beforeLabel}: HTTP 403 (erwartet; die Rolle ist im gehaltenen " +
                 'Token noch nicht wirksam).'
             )
@@ -2233,7 +2233,7 @@ function Initialize-GovernanceRole {
     }
     else {
         $untilText = if ($null -ne $lifetime.EndUtc) { " (gültig bis $(Format-UtcAndLocalTime -Utc $lifetime.EndUtc))" } else { '' }
-        Write-Log -Detail -Message "Rolle '$($role.RoleName)' ist in $fqdn bereits aktiv, Restlaufzeit $remainingText$untilText."
+        Write-GovernanceTrace -Category PIM -Message "Rolle '$($role.RoleName)' ist in $fqdn bereits aktiv, Restlaufzeit $remainingText$untilText."
     }
 
     # Sichere Aktivierungsmetadaten vor der ersten Neuanmeldung persistieren. Dadurch kann ein erneuter Aufruf nach
@@ -2264,7 +2264,7 @@ function Initialize-GovernanceRole {
         $refreshed = $true
     }
     elseif ($heldWids -contains [string] $role.Entry.RoleDefinitionId) {
-        Write-Log -Detail -Message "Das Zugriffstoken enthält die Rolle '$($role.RoleName)' (Claim wids)."
+        Write-GovernanceTrace -Category TOKEN -Message "Das Zugriffstoken enthält die Rolle '$($role.RoleName)' (Claim wids)."
     }
     else {
         $null = Update-GovernanceSessionToken -Session $Session -RoleEntry $role.Entry
@@ -2289,7 +2289,7 @@ function Initialize-GovernanceRole {
             throw $friendly
         }
 
-        Write-Log -Detail -Message "Governance-Lesezugriff in '$fqdn' mit der Rolle im Token: HTTP 200."
+        Write-GovernanceTrace -Category PIM -Message "Governance-Lesezugriff in '$fqdn' mit der Rolle im Token: HTTP 200."
     }
 
     # Für TemplateManagement, RelationshipRead und ComparisonRead liefert der direkt folgende Inventarabruf die fachliche
@@ -2319,7 +2319,7 @@ function Initialize-GovernanceRole {
     Save-GovernanceAuthenticationContext -Session $Session
 
     $stateText = if ($renewed) { 'erneuert' } elseif ($activated) { 'neu aktiviert' } else { 'bereits aktiv' }
-    Write-Log -Detail -Message (
+    Write-GovernanceTrace -Category PIM -Message (
         "Rolle '$($role.RoleName)' in ${fqdn}: $stateText; Restlaufzeit $($sessionLifetime.RemainingMinutes) Minuten " +
         "(begrenzt durch: $($sessionLifetime.LimitedBy)); Anmeldungen: $($Session.SignInCount)."
     )

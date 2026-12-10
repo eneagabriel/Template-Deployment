@@ -1111,7 +1111,7 @@ function Resolve-TerminationPrerequisite {
     $heldWids = @(Get-SafeArray -InputObject $Session.Claims -Name 'Wids')
 
     if ($plan.Same) {
-        Write-Log -Detail -Message "Die Rolle '$($plan.RoleName)' dient in '$fqdn' auch zum Beenden von Beziehungen."
+        Write-GovernanceTrace -Category PIM -Message "Die Rolle '$($plan.RoleName)' dient in '$fqdn' auch zum Beenden von Beziehungen."
 
         if ($plan.IsFallback) {
             Write-TerminationFallbackWarning -Session $Session -Plan $plan
@@ -1160,7 +1160,7 @@ function Resolve-TerminationPrerequisite {
             $action = 'Renew'
         }
         elseif ($heldWids -contains [string] $plan.RoleDefinitionId) {
-            Write-Log -Detail -Message (
+            Write-GovernanceTrace -Category PIM -Message (
                 "Rolle zum Beenden '$($plan.RoleName)' ist in '$fqdn' bereits aktiv, Restlaufzeit $terminationRemaining; " +
                 'das Token enthält sie (Claim wids).'
             )
@@ -2628,7 +2628,7 @@ function Invoke-TerminationPhase {
         Write-Log -ConsoleLine $box.Segment -Message "${memberFqdn}: $($detailLines[0])"
 
         for ($detailIndex = 1; $detailIndex -lt $detailLines.Count; $detailIndex++) {
-            Write-Log -Detail -Message "${memberFqdn}: $($detailLines[$detailIndex])"
+            Write-Log -OperationalDetail -Message "${memberFqdn}: $($detailLines[$detailIndex])"
         }
 
         Write-Log -Symbol Wait -Indent 2 -Message "${memberFqdn}: $($promptContext.Prompt)"

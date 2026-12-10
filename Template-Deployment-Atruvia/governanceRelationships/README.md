@@ -85,6 +85,34 @@ Beim Start:
 5. wird die konfigurierte Member-Liste geladen;
 6. wird das Hauptmenü angezeigt.
 
+Das Hauptmenü ist kompakt: je Kategorie eine Überschrift und je Operation eine Zeile.
+
+```text
+TOOLKIT FÜR GOVERNANCE-BEZIEHUNGEN
+----------------------------------
+Master: <master>.onmicrosoft.com | Member: 7
+Konto: <konto> | Rolle: Tenant Governance Administrator (aktiviert 08:00–10:00 Uhr)
+
+ONBOARDING
+[1] Member onboarden
+
+ERMITTLUNG
+[2] Templates anzeigen
+[3] Beziehungen anzeigen
+
+BEZIEHUNGSPFLEGE
+[4] Beziehungen vergleichen
+[5] Beziehungen aktualisieren
+
+BEREINIGUNG
+[6] Verwaiste/leere Beziehungen beenden
+[7] Beziehungen gezielt beenden (In Vorbereitung)
+
+[Q] Beenden | [?] Hilfe
+```
+
+Mit `?` zeigt das Toolkit die Hilfe mit den vollständigen Funktionsnamen und Beschreibungen aller Operationen und fragt danach erneut.
+
 Member werden beim Start nicht angemeldet. Eine Member-Anmeldung erfolgt nur, wenn die ausgewählte Operation sie tatsächlich benötigt. Jeder Member besitzt einen isolierten Authentifizierungskontext.
 
 Atruvia konfiguriert alle vom Toolkit verwendeten PIM-Rollen für genau zwei Stunden. Das Toolkit fragt deshalb keine
@@ -197,7 +225,8 @@ Beispiel:
 - `governanceTenantPrimaryDomain` muss zum gewählten Master passen.
 - Ein Member muss genau einer Tenant-Gruppe angehören.
 - Mehrfache Gruppenzuordnung ist ungültig und wird nie geraten.
-- `tenantId` und `governanceTenantId` dürfen leer sein; die IDs werden zur Laufzeit aufgelöst.
+- `tenantId` und `governanceTenantId` dürfen leer sein; die IDs werden zur Laufzeit aufgelöst und je Toolkit-Sitzung zwischengespeichert.
+- Für Produktion wird das Hinterlegen von `tenantId` empfohlen. Die OpenID-Auflösung von FQDNs ist bei großen Member-Beständen der Engpass.
 - `memberName` ist der optionale freundliche Anzeigename.
 - Die Konfiguration speichert keine Tokens, Anmeldeinformationen oder Secrets.
 
@@ -294,23 +323,129 @@ $result = .\governanceRelationships\Invoke-GovernanceTenantOnboarding.ps1 @onboa
 
 ### Zweck von Option [2]
 
-Liest die Governance Policy Templates im Master und zeigt die verwalteten Templates mit Rollen- und Anwendungszuweisungen an.
+Liest die Governance Policy Templates im Master und zeigt sie mit Rollen- und Anwendungszuweisungen an. Der Menüpunkt zeigt das vollständige Template-Inventar. Der direkte Skriptaufruf zeigt wie bisher standardmäßig nur die verwalteten Templates.
+
+### Template-Zustände
+
+Jedes gelesene Template erhält genau einen globalen Zustand. Die Rangfolge lautet:
+
+| Zustand | Bedeutung |
+|---|---|
+| `UnknownTemplateData` | das Template liefert keine nutzbare Template-ID |
+| `DefaultTemplate` | Systemtemplate `default` |
+| `MalformedManagedTemplate` | Name nach der Konvention, aber ungültige Template-ID |
+| `ManagedTemplate` | Name `<Bnk\|Atr\|Rss>-Tier<n>-<nn>` mit gültiger Template-ID |
+| `UntrackedTemplate` | alles andere, zum Beispiel von Hand angelegte Templates |
+
+Ein Orphan ist niemals ein Template-Zustand.
+
+### Template-Klassifikation und Wartungszulässigkeit
+
+Die Namenskonvention bestimmt ausschließlich die **Template-Klassifikation**. Sie bestimmt nicht, ob eine bereits
+bestehende Governance-Beziehung gewartet werden darf. Beide Fragen sind getrennt:
+
+| Frage | Grundlage |
+|---|---|
+| Wie ist ein Template klassifiziert? | Anzeigename gegen `<Bnk\|Atr\|Rss>-Tier<n>-<nn>` und Gültigkeit der Template-ID |
+| Darf eine bestehende Beziehung gewartet werden? | stabile IDs, konfigurierte Member-Identität, vollständiges Inventar, Versionen und Sicherheitsbedingungen |
+
+Die gemeinsame, rein lesende Prüffunktion `Test-GovernanceRelationshipMaintenanceEligibility` bewertet eine bereits
+bestehende Beziehung ausschließlich über `GoverningTenantId`, `GovernedTenantId`, `RelationshipId` und
+`PolicyTemplateId`. Template-Anzeigename, Präfix, Tier-Nummer, Namensmuster und `TemplateManagementState` entscheiden
+nie über die Zulässigkeit; der `TemplateManagementState` wird nur als informative Metadaten zurückgegeben.
+
+Das Ergebnis trägt `RelationshipId`, `GovernedTenantId`, `GoverningTenantId`, `PolicyTemplateId`,
+`TemplateManagementState`, `RelationshipVersion`, `CurrentTemplateVersion`, `MaintenanceEligible`, `MaintenanceState`,
+`BlockingReasons`, `BlockingReasonCodes` und `RelationshipStateHint`. `MaintenanceState` ist `Current`, `Stale` oder
+`Blocked`.
+
+Zulässig ist eine Beziehung nur, wenn der Member konfiguriert und eindeutig aufgelöst ist, die Beziehung zu diesem
+Member und zum erwarteten Master gehört, aktiv und nicht automatisch erzeugt ist, `RelationshipId` und
+`PolicyTemplateId` gültig sind, das referenzierte Template im vollständigen Master-Inventar exakt übereinstimmend
+vorhanden ist, beide Versionen lesbar sind und keine doppelte aktive Beziehung zur selben Template-ID besteht.
+`Current` bedeutet gleiche Version, `Stale` eine ältere Snapshot-Version. Eine höhere Beziehungsversion als die aktuelle
+Template-Version ist eine Inkonsistenz und wird nie als `Stale` gewertet.
+
+Eine bestehende Beziehung zu einem `UntrackedTemplate` kann damit `Current` oder `Stale` und wartungszulässig sein. Eine
+fehlende Vorlage bleibt ein Orphan-Kandidat des bestehenden Vergleichsmodells und wird nie automatisch als
+wartungszulässig eingestuft. Ein unvollständiges Inventar blockiert die Bewertung.
+
+Die Funktion entdeckt keine fehlenden Beziehungen, erzeugt keine Bereitstellungskandidaten, legt keine Requests an und
+verändert keine Beziehung. Sie ist in diesem Stand ausschließlich in die **lesende** Bewertung von Option `[4]`
+eingebunden: Dort wird jede bestehende Beziehung eines konfigurierten Members bewertet, unabhängig davon, ob ihr
+Template nachverfolgt ist. Option `[5]` plant und führt unverändert aus, und Option `[6]` ermittelt, bestätigt und
+beendet unverändert. Nicht verwaltete Templates werden nicht automatisch bereitgestellt.
+
+#### Drift-Erkennung für nicht nachverfolgte Templates
+
+Option `[4]` bewertet eine bestehende Beziehung zu einem `UntrackedTemplate` über dieselbe Zulässigkeitsprüfung wie eine
+verwaltete Beziehung. Das Ergebnis ist `Current` oder `Stale` und wird in den Zählern `Current` beziehungsweise `Stale`
+geführt. Eine solche Beziehung erscheint **nie** als `OtherGroup` und **nie** als `Orphan`; `OtherGroup` bleibt einem
+vorhandenen verwalteten Template einer anderen konfigurierten Tenant-Gruppe vorbehalten, `Orphan` einer im vollständigen
+Master-Inventar tatsächlich fehlenden Vorlage. Für ein nicht nachverfolgtes Template ohne Beziehung wird **kein**
+`Missing` erfunden.
+
+Die Bewertung ist rein lesend und verwendet ausschließlich den bereits gelesenen Bestand:
+
+- vollständiger Template-Bestand aus dem gemeinsamen Inventarabruf, inklusive `Version` und `TemplateManagementState`;
+- vollständige Beziehungsliste des Masters für die Duplikaterkennung;
+- konfigurierte und aufgelöste Member-Identität.
+
+Ist eines dieser Elemente unvollständig, blockiert die Prüfung die Bewertung, statt eine Zulässigkeit abzuleiten. Eine
+doppelte aktive Beziehung, eine höhere Beziehungsversion als die Template-Version, eine mehrdeutige Member-Konfiguration
+oder eine nicht aufgelöste Member-Identität führen zu `DataUnavailable` mit strukturierten Blockgründen.
+
+Option `[5]` führt eine Aktualisierung eines nicht nachverfolgten Templates über **denselben** kontrollierten
+Wartungslebenszyklus aus wie eine verwaltete Beziehung. Maßgeblich sind ausschließlich die exakten Identitäten und
+Versionen: Member-Tenant-ID, Master-Tenant-ID, `RelationshipId`, `PolicyTemplateId`, Beziehungs-Snapshot-Version und
+Zielversion. Der Template-Anzeigename, ein Bnk/Atr/Rss-Präfix, die Tier-Nummer und der `TemplateManagementState`
+entscheiden nie über die Ausführbarkeit.
+
+Ein nicht nachverfolgtes Template **ohne** bestehende aktive Beziehung wird nie automatisch bereitgestellt: Es entsteht
+kein `Missing`, kein Plan-Item, kein Governance Request und keine Member-Anmeldung. Das Anlegen neuer Beziehungen aus
+nicht verwalteten Templates bleibt dem späteren Bereitstellungsablauf der Option `[2]` vorbehalten.
+
+In `[D] Ausgabedetails` erscheinen je Bewertung `Template-Klassifikation`, bei nicht nachverfolgten Templates zusätzlich
+`Wartungszulässig` und `Ausführung über [5]: Gleicher Wartungslebenszyklus` sowie die strukturierten
+Zulässigkeitsgründe.
 
 ### Eigenschaften von Option [2]
 
 - reine Master-Operation;
-- vollständige Pagination;
-- `default` wird ausgeschlossen;
-- lokale Klassifikation von `Bnk`, `Atr` und `Rss`;
+- vollständige Pagination mit Wiederholungsschutz für den nextLink;
+- ein gemeinsamer Live-Inventarabruf; die Konfiguration ist Verwaltungsumfang, kein Sichtbarkeitsfilter und entfernt kein Template;
+- der Menüpunkt zeigt die Abschnitte `VERWALTET (Bnk/Atr/Rss)`, `NICHT NACHVERFOLGT`, `SYSTEM (default)` und `FEHLERHAFTE DATEN` sowie Zähler je Zustand;
+- der direkte Aufruf liefert standardmäßig nur verwaltete Templates (`-TemplateScope Managed`); `-TemplateScope All` liefert das vollständige Inventar;
+- bei `-Prefix` oder `-GovernedTenantFqdn` und im Umfang `Managed` wird ausgewiesen, wie viele Templates nicht angezeigt wurden, aufgeteilt nach Zustand;
+- die Statistik von `Get-ManagedTemplate` zählt Templates anderer Gruppen (`OtherGroup`) und nicht nachverfolgte Templates (`UntrackedTemplate`) getrennt;
+- zusätzliche Ergebnisfelder `TemplateManagementState`, `ManagedPrefix` und `ManagedGroup`; `OriginalObject` bleibt erhalten;
 - keine Member-Anmeldung;
 - keine Graph-Schreiboperation;
 - fehlende oder ungültige Assignment-Daten werden als nicht verfügbar behandelt, nicht als leere Liste.
+
+### Konsolendarstellung von Option [2]
+
+Die Normalansicht ist eine kompakte, nicht interaktive Liste. Je Template erscheint genau eine Zeile mit Name, Version, Rollen- und Anwendungsanzahl. Templates sind keine auswählbaren Menüeinträge; die einzige Navigation bleibt `[H] Hauptmenü`. Fehlerhafte oder nicht nachverfolgte Templates erhalten einen kurzen Warnhinweis mit Template-ID und Grund. Nicht verfügbare Zuweisungsdaten werden als `Rollen: Nicht verfügbar` beziehungsweise `Apps: Nicht verfügbar` ausgewiesen, niemals als Null.
+
+Die Inventarzeile nennt immer die Gesamtzahl sowie die Zähler `Verwaltet`, `Nicht nachverfolgt` und `System`. Die Fehlerzähler `Fehlerhafte Daten, verwaltet` und `Fehlerhafte Daten, unbekannt` erscheinen ausschließlich dann, wenn ihr Wert größer als null ist; die vollständige Statistik bleibt in den Ergebnisobjekten unverändert erhalten. Der Abschnitt `FEHLERHAFTE DATEN` mit Identität und Grund erscheint unabhängig davon, sobald fehlerhafte Templates vorliegen.
+
+Mit `-Diagnostic` erscheint zusätzlich die technische Ausführungsspur (Authentifizierung, Tokenprüfung, PIM, Graph-Aufrufe, Phasen). Die vollständigen Template-Details mit Template-ID, Beschreibung, Version, Tier, Part, Rollen- und Gruppenzuweisungen, Anwendungs- und Service-Principal-IDs, Berechtigungsnamen, -IDs und -Typen, Verfügbarkeitsflags und Klassifizierungsdiagnostik bleiben in den strukturierten Ergebnisobjekten und in der Logdatei erhalten und erscheinen im interaktiven Betrieb über `[D] Ausgabedetails` im Abschlussblock. Die strukturierten Ergebnisobjekte bleiben in beiden Ansichten unverändert.
+
+Der direkte Aufruf `Get-GovernanceTemplate.ps1` ohne `-TemplateScope` liefert wie bisher nur die verwalteten Templates; `-TemplateScope All` liefert das vollständige Inventar. `-Prefix`, `-GovernedTenantFqdn` und `-Diagnostic` bleiben unverändert.
 
 Direkter Aufruf:
 
 ```text
 $templates = .\governanceRelationships\Get-GovernanceTemplate.ps1 `
     -GoverningTenantFqdn '<master>.onmicrosoft.com'
+```
+
+Vollständiges Inventar einschließlich manuell angelegter Templates:
+
+```text
+$inventory = .\governanceRelationships\Get-GovernanceTemplate.ps1 `
+    -GoverningTenantFqdn '<master>.onmicrosoft.com' `
+    -TemplateScope All
 ```
 
 Mit Member-spezifischem Präfix:
@@ -328,7 +463,16 @@ $templates = .\governanceRelationships\Get-GovernanceTemplate.ps1 `
 
 ### Zweck von Option [3]
 
-Zeigt Governance-Beziehungen für alle konfigurierten Member oder einen ausgewählten Member.
+Zeigt Governance-Beziehungen für alle Tenants im Master, für konfigurierte Member oder für einen ausgewählten Member.
+
+Die Datei `governanceRelationships.json` ist der Verwaltungsumfang und kein Sichtbarkeitsfilter. Sie klassifiziert Tenants als konfiguriert, nicht konfiguriert oder mehrdeutig, entfernt aber keine Beziehung aus der Ansicht.
+
+### Beziehungsumfang
+
+- `Alle Beziehungen im Master` (Standard);
+- `Nur Beziehungen konfigurierter Member`;
+- `Einen konfigurierten Member auswählen`;
+- `[H] Zurück`.
 
 ### Filter
 
@@ -341,9 +485,44 @@ Zeigt Governance-Beziehungen für alle konfigurierten Member oder einen ausgewä
 - reine Master-Operation;
 - keine Member-Anmeldung;
 - keine Mutation;
-- Beziehungen unkonfigurierter Tenants werden aus der sichtbaren Standardansicht ausgeschlossen;
+- genau ein vollständig paginierter Abruf der Beziehungen und genau ein Abruf der Templates, unabhängig von der Anzahl konfigurierter Member;
+- Beziehungen nicht konfigurierter Tenants erscheinen unter `NICHT KONFIGURIERTE TENANTS` mit Tenant-Name und Tenant-ID; Member-Name und FQDN erscheinen nur bei konfigurierten oder mehrdeutigen Membern;
+- die Identität eines Members (Name, FQDN, Tenant-ID, Konfigurationsstatus) erscheint genau einmal je Member; die Beziehungen darunter zeigen nur Template, Version, Status, Template-Einstufung und die vollständige Beziehungs-ID;
+- bei auffälligen Zuständen (Template nicht im Inventar, nicht nachverfolgt, fehlerhaft oder unbekannt, mehrdeutige Konfiguration) steht der Grund mit den stabilen IDs auch ohne `-Diagnostic` in der Anzeige; alle weiteren Metadaten (Template-ID, Governed- und Governing-Tenant-ID, `createdType`, Erstellzeit, Systembeziehung, Graph-Rohdaten) stehen in der Logdatei und in den strukturierten Ergebnisobjekten, erscheinen aber nicht auf der Konsole; `-Diagnostic` ergänzt ausschließlich die technische Ausführungsspur;
+- die Konfigurationszustände lauten `Konfiguriert`, `Nicht konfiguriert` und `Mehrdeutig`; ein Member in mehreren Gruppen, mit widersprüchlichen Tenant-IDs oder mit einer Tenant-ID unter zwei FQDNs ist mehrdeutig und wird nie einer Gruppe zugeordnet;
+- nicht auflösbare Member-FQDNs erscheinen als Diagnose und brechen die Auflistung nicht ab;
+- die Domänen nicht konfigurierter Tenants werden nicht aufgelöst; es werden keine `CrossTenantInformation`-Scopes angefordert;
+- angezeigte Zeilen und Zähler stimmen immer überein;
 - unbekannte zukünftige Statuswerte bleiben in der Ansicht `Alle` erhalten;
-- stabile Identität über Relationship-, Tenant- und Template-IDs.
+- stabile Identität über Relationship-, Tenant- und Template-IDs;
+- konfigurierte Member zuerst in Konfigurationsreihenfolge, danach mehrdeutige Member und zuletzt nicht konfigurierte Tenants nach `governedTenantName` und Tenant-ID;
+- zusätzliche Ergebnisfelder `MemberConfigurationState`, `GovernedTenantName`, `TemplateManagementState`, `TemplateExists`, `IsSystemRelationship` und `CreatedType`; `OriginalObject` bleibt erhalten;
+- der konfigurierte `memberName` hat Vorrang vor dem von Graph gelieferten `governedTenantName`;
+- fehlende Tenant-IDs werden je FQDN höchstens einmal je Toolkit-Sitzung aufgelöst; ein fehlgeschlagener Versuch wird im nächsten Menüschritt erneut unternommen. Für Produktion wird empfohlen, `tenantId` in der Konfiguration zu hinterlegen.
+
+Beispiel der Anzeige (Standardumfang, nur aktive Beziehungen):
+
+```text
+GOVERNANCE-BEZIEHUNGEN
+----------------------
+Umfang: Alle Beziehungen im Master | Filter: Aktiv
+Beziehungen: 6 | Konfiguriert: 3 | Nicht konfiguriert: 3
+
+[1] Member002 | m365x61557987.onmicrosoft.com
+    Tenant-ID: 0abf2c12-afae-4eec-928f-c24449740bc5
+    Status: Konfiguriert | Aktive Beziehungen: 3
+
+    [1.1] Bnk-Tier0-01 | v4 | active | Managed
+          ID: 1d7a603c-bdc0-42d2-95f3-a2961c930030
+
+NICHT KONFIGURIERTE TENANTS
+---------------------------
+Tenants: 1 | Beziehungen: 3
+
+[1] Member001 | 71eb790d-02b5-42d7-9f96-56bce0ba5f49
+    [1.1] Bnk-Tier0-01 | v4 | active | Managed
+          ID: c6235dc2-535f-42cf-8556-0f228039b721
+```
 
 Direkter Aufruf:
 
@@ -353,6 +532,17 @@ $relationships = .\governanceRelationships\Get-GovernanceRelationship.ps1 `
     -RelationshipStatus All
 ```
 
+Mit Beziehungsumfang und Inventarvertrag:
+
+```text
+$inventory = .\governanceRelationships\Get-GovernanceRelationship.ps1 `
+    -GoverningTenantFqdn '<master>.onmicrosoft.com' `
+    -ConfigurationPath '.\governanceRelationships\<master>.onmicrosoft.com' `
+    -RelationshipScope AllInMaster `
+    -InventoryContract
+```
+
+Weitere Umfänge: `-RelationshipScope ConfiguredMembers` (nur konfigurierte Member) und `-RelationshipScope OneMember -GovernedTenantFqdn '<member>.onmicrosoft.com'` (ein konfigurierter Member).
 ## [4] Soll- und Istzustand vergleichen
 
 **Operation:** `Compare-GovernanceRelationship`
@@ -388,6 +578,60 @@ Requestzustände werden getrennt bewertet:
 - fehlende Assignment-Eigenschaften sind `DataUnavailable`, niemals `Empty`;
 - Duplikate bleiben mit ihren IDs sichtbar;
 - Identitäten werden über Tenant- und Objekt-IDs abgeglichen, nicht über Namen oder Arraypositionen.
+
+### Konsolendarstellung von Option [4]
+
+Der normale Vergleichsbericht ist bewusst knapp. Er beantwortet nur, welcher Member geprüft wurde, wie viele Beziehungen `Current`, `Missing` oder `Stale` sind, ob Handlungsbedarf besteht und welche Ausnahmebefunde vorliegen:
+
+```text
+BEZIEHUNGSPFLEGE - VERGLEICHSERGEBNIS
+-------------------------------------
+Member002 | m365x61557987.onmicrosoft.com
+Current: 3 | Missing: 0 | Stale: 0
+
+Keine Abweichungen festgestellt.
+```
+
+Bei mehreren geprüften Membern steht die Gesamtaussage vor den Memberblöcken, und jeder Member erhält genau einen Block mit seiner Identität und den drei Pflichtzählern:
+
+```text
+BEZIEHUNGSPFLEGE - VERGLEICHSERGEBNIS
+-------------------------------------
+Member geprüft: 3 | Mit Handlungsbedarf: 1
+
+Member001 | member001.onmicrosoft.com
+Current: 3 | Missing: 0 | Stale: 0
+
+Member002 | member002.onmicrosoft.com
+Current: 2 | Missing: 1 | Stale: 1
+
+Member003 | member003.onmicrosoft.com
+Current: 4 | Missing: 0 | Stale: 0
+
+HANDLUNGSBEDARF
+---------------
+Aktualisieren:
+  Bnk-Tier1-01 | v2 → v3
+
+Optional bereitstellen:
+  1. Bnk-Tier2-01 | v1
+```
+
+Regeln der Darstellung:
+
+- `Current`, `Missing` und `Stale` erscheinen immer; alle übrigen Zähler nur, wenn sie ungleich `0` sind.
+- `Stale` erscheint als Versionsübergang `v<aktuell> → v<Ziel>`; die frühere Wiederholung von Zustand, Aktion und Version entfällt.
+- `Missing` erscheint unter `Optional bereitstellen` als rein informative, nummerierte Fundstelle. `Missing` ist ein Bewertungsbefund und autorisiert keine Ausführung; Option `[4]` bleibt unverändert schreibfrei und bietet keine Template-Auswahl an.
+- Ein nachweislich leeres Template erzeugt kein Bereitstellungsangebot; der Zähler `Missing` bleibt davon unberührt.
+- Ausnahmebefunde erscheinen unter `WEITERE BEFUNDE` mit Zähler, stabilen IDs und dem strukturierten Klassifikationsgrund: `Orphan`, `Empty`, `OtherGroup`, `PendingRequest`, `Doppelte Beziehungen`, `Doppelte Requests`, `Unklarer Requeststatus` und `Daten nicht verfügbar`.
+- `ONBOARDING ERFORDERLICH`, `AUSSTEHENDES ONBOARDING` und `FEHLGESCHLAGENE MEMBER` bleiben unverändert sichtbar; eine fehlgeschlagene Bewertung wird nie als „alles aktuell“ dargestellt.
+- `Keine Abweichungen festgestellt.` erscheint nur, wenn alle geprüften Member `Current` sind und weder Ausnahmebefunde noch Onboarding- oder Fehlerfälle vorliegen.
+- Die früheren Abschnitte `MEMBER-ÜBERSICHT` und `NÄCHSTE SCHRITTE` entfallen; Empfehlungen nennen nur noch die tatsächlich betroffene Folgeoption `[1]`, `[5]` oder `[6]`.
+- Eine bestehende Beziehung zu einem nicht nachverfolgten Template erscheint als `Current` oder `Stale` und wird in denselben Zählern geführt. Ein solcher Befund wird in Option `[5]` über denselben Wartungslebenszyklus aktualisiert wie eine verwaltete Beziehung.
+
+Die vollständigen Zähler, Bewertungszustände, Template- und Beziehungs-IDs, Request-IDs, Versionsangaben, Klassifikationsgründe, Duplikate, nicht verfügbaren Daten sowie Onboarding- und Bereinigungsbefunde bleiben über `[D] Ausgabedetails` und in den strukturierten Ergebnissen erhalten. Der Abschlussblock der Option `[4]` wiederholt diese Vergleichszähler nicht; er nennt nur den Vorgang, das Ergebnis und die Zahl der geprüften Member.
+
+In `[D] Ausgabedetails` trägt jede Bewertung zusätzlich ihre `Template-Klassifikation`. Bei einem nicht nachverfolgten Template erscheinen außerdem `Wartungszulässig` und `Ausführung über [5]: Gleicher Wartungslebenszyklus` sowie die strukturierten Zulässigkeitsgründe. Die Bewertung selbst bleibt rein lesend; Option `[4]` authentifiziert keinen Member und ruft keinen Graph-Schreibendpunkt auf.
 
 Direkter Assessment-Aufruf:
 
@@ -443,6 +687,15 @@ Historische Requests mit `accepted`, `rejected` oder `expired` sind Audit-Histor
 | `Orphan`, `Empty` | keine Änderung; an Option `[6]` verweisen |
 | `OtherGroup` | ausgeschlossen, kein Fehler |
 | Onboarding erforderlich | keine Änderung; an Option `[1]` verweisen |
+
+`Missing` und `Stale` gelten unabhängig von der Template-Klassifikation. Eine bestehende `Stale`-Beziehung zu einem
+`UntrackedTemplate` durchläuft denselben Lebenszyklus wie eine verwaltete Beziehung: Request-Wiederverwendung oder
+-neuanlage, Member-Anmeldung, explizite Annahme und Master-Verifikation. Maßgeblich sind ausschließlich die exakten
+Identitäten und Versionen, nie der Template-Name oder das Präfix.
+
+Ein `UntrackedTemplate` **ohne** bestehende aktive Beziehung erzeugt kein `Missing` und damit kein Plan-Item, keinen
+Request und keine Member-Anmeldung. Das Anlegen neuer Beziehungen aus nicht verwalteten Templates bleibt dem späteren
+Bereitstellungsablauf der Option `[2]` vorbehalten.
 
 ### Plan und Bestätigung
 
@@ -501,6 +754,22 @@ Mehrere finale aktive Beziehungen für dasselbe Template sind kein Erfolg.
 - Ein angenommener Request der Zielversion, der höchstens 60 Minuten alt ist und noch keine sichtbare Beziehung hat, wird zuerst im Master verifiziert, bevor ein neuer Request erstellt wird.
 - Plan und Ergebnis unterscheiden `Blockierte Member` (keine ausführbare Arbeit wegen blockierter Elemente) von `Blockierte Elemente` (einzelne blockierte Templates).
 - Das Ergebnis weist je ausgeführtem Element den Beziehungsübergang aus, zum Beispiel `Im vorhandenen Beziehungsobjekt aktualisiert` (`InPlaceUpdated`), `Neue Beziehung erstellt` (`CreatedNewRelationship`) oder `Beziehung ersetzt` (`ReplacedRelationship`).
+
+### Konsolendarstellung von Option [5]
+
+Liegt ein echter Null-Aktions-Ausgang vor, zeigt das Aktualisierungsergebnis nur die geprüften Member und die erforderlichen Aktualisierungen. Die vollständige Zählerliste mit rund 20 Nullwerten und eine reine Null-Member-Zeile entfallen. Der Hinweis `Keine Änderungen erforderlich.` erscheint dabei nicht doppelt: Im interaktiven Toolkit zeigt ihn der gemeinsame Abschlussblock als Ergebniszeile, bei direktem Aufruf von `Update-GovernanceRelationship.ps1` bleibt er im Aktualisierungsergebnis selbst stehen.
+
+Ein Null-Aktions-Ausgang liegt nur vor, wenn gleichzeitig gilt:
+
+- mindestens ein Member wurde geprüft;
+- keine erforderlichen Updates, keine gefundenen, erstellten, angenommenen, übersprungenen oder weiterhin ausstehenden Requests;
+- keine fehlgeschlagene Erstellung, Annahme oder Verifikation;
+- keine blockierten Member und keine blockierten Elemente;
+- keine ausgeschlossenen `OtherGroup`-Elemente;
+- keine ausschließlich über Option `[1]` oder `[6]` bearbeitbaren Elemente;
+- kein Member mit Fehler und kein ausgeführter Beziehungsübergang.
+
+Sobald blockierte Elemente, ausstehende Requests, Fehler, `OtherGroup`-Ausschlüsse, Onboarding- oder Bereinigungshinweise vorliegen, bleibt die vollständige Darstellung mit `MEMBER-ÜBERSICHT`, `BLOCKIERTE ELEMENTE`, `BEZIEHUNGSÜBERGANG` und `NÄCHSTE SCHRITTE` unverändert. Gemischte Member-Ergebnisse werden nie verkürzt, nur weil ein einzelner Member bereits aktuell ist. Die strukturierten Ergebnisobjekte und ihre Zähler bleiben in beiden Fällen unverändert.
 
 ## [6] Verwaiste und leere Beziehungen bereinigen
 
@@ -846,7 +1115,36 @@ Sie enthält nicht:
 
 ### Diagnostic
 
-`-Diagnostic` zeigt zusätzliche Detailzeilen auf der Konsole. Die Business-Logik und Ergebnisobjekte ändern sich dadurch nicht.
+`-Diagnostic` ist eine dedizierte technische Ausführungsspur. Sie erklärt während des Laufs, was intern geschieht, und erweitert keine fachlichen Inventare. Die Business-Logik und Ergebnisobjekte ändern sich dadurch nicht.
+
+Die Spur verwendet feste Präfixe:
+
+| Präfix | Inhalt |
+|---|---|
+| `AUTH` | Ziel-Tenant, Anmeldekontext, Kontobestätigung, erneute Anmeldung |
+| `TOKEN` | Tenant-ID-Prüfung, delegierte Anmeldung, Pflicht-Scopes, Rollen im Claim `wids` |
+| `PIM` | Rollenprüfung, Eignung, Aktivierungs- oder Erneuerungsentscheidung, feste Dauer `PT2H`, Aktivierungsergebnis, Restlaufzeit, Lesezugriff |
+| `GRAPH` | HTTP-Methode, API-Version, Endpunktpfad, Tenant-Kontext, Status, Wiederholungsversuch und -grund, `request-id` und `client-request-id` |
+| `PHASE` | Operation und Phase, betroffener Member-Tenant, Abschluss des Template-Inventars |
+| `VERIFY` | Verifikationsversuche und -ergebnisse |
+| `ERROR` | strukturierte technische Fehlermetadaten |
+
+Beispiel:
+
+```text
+[AUTH] Tenant: master.example.com (00000000-0000-0000-0000-0000000000a1)
+[AUTH] Konto bestätigt: admin@master.example.com
+[TOKEN] Tenant-ID geprüft: 00000000-0000-0000-0000-0000000000a1
+[TOKEN] Erforderliche Scopes vorhanden: 8/8
+[PIM] Rolle 'Tenant Governance Administrator' ist in master.example.com bereits aktiv, Restlaufzeit 59 Minuten
+[GRAPH] GET v1.0 /v1.0/directory/tenantGovernance/governancePolicyTemplates (Tenant: master.example.com)
+[GRAPH] HTTP 200 (request-id: 1f2e3d4c-...)
+[PHASE] Template-Inventar abgeschlossen: 7 Einträge
+```
+
+Ohne `-Diagnostic` erscheinen keine technischen Ausführungszeilen. Die Normalansicht bleibt eine kompakte operative Zusammenfassung mit allen Warnungen, Bestätigungen und Abschlussblöcken. Die Logdatei enthält die technischen Zeilen immer.
+
+Fachliche Detailzeilen (vollständige Template-Zuweisungen, Beziehungsmetadaten, Request-Historie, Cleanup-Auswirkungen) sind keine technische Ausführungsspur. Sie stehen stets in der Logdatei und erscheinen im interaktiven Betrieb ausschließlich in der Ausgabedetails-Ansicht `[D]` des Abschlussblocks; `-Diagnostic` zeigt sie nicht.
 
 ### Fehlernavigation im Toolkit
 
@@ -856,11 +1154,146 @@ Nach einem Laufzeitfehler bietet das Toolkit:
 - `[R]` Vorgang erneut versuchen;
 - `[H]` zurück zum Hauptmenü.
 
-Diagnosedetails werden vor der Ausgabe bereinigt.
+`[D] Diagnosedetails` zeigt Vorgang, Tenant, Zeitpunkt, Ausnahmetyp, Fehlermeldung, HTTP-Status, Graph-Fehlercode, Graph-Request-IDs, sicheren Stacktrace und die originale `ErrorRecord`-Information. Diagnosedetails werden vor der Ausgabe bereinigt.
+
+Davon getrennt bietet der Abschlussblock einer erfolgreich abgeschlossenen Operation `[D] Ausgabedetails` für die operativen Ergebnisse an; Einzelheiten stehen im Abschnitt [Interaktive Ausgabedetails `[D]`](#interaktive-ausgabedetails-d).
 
 ## Konsolendarstellung
 
 Das Toolkit verwendet strukturierte Phasenüberschriften, Symbole und Farben. Bei nicht geeigneten Hosts oder gesetztem `NO_COLOR` wird automatisch auf ASCII ohne Farben zurückgefallen.
+
+Die Konsolenausgabe ist platzsparend aufgebaut:
+
+- höchstens eine Leerzeile zwischen Abschnitten und keine Leerzeile direkt unter einer Überschrift (die Logdatei behält jede Zeile);
+- zusammengehörige Zähler stehen gepackt in einer Zeile, zum Beispiel `Current: 3 | Missing: 0 | Stale: 0`, bei weniger als 100 Spalten höchstens drei, ab 100 Spalten höchstens vier je Zeile;
+- die Member-Identität erscheint einmal je Member und nicht je Beziehung;
+- der Vergleichsbericht der Option `[4]` zeigt nur die Pflichtzähler `Current`, `Missing` und `Stale` sowie tatsächlich vorhandene Ausnahmebefunde; Nullzähler entfallen;
+- lange Zeilen werden an Wortgrenzen umgebrochen; IDs, GUIDs, FQDNs, Request-IDs und Fehlermeldungen werden nie gekürzt oder getrennt;
+- Pläne, Blockierungsgründe, Request-IDs, Bestätigungsaufforderungen, Auswirkungs-Snapshots und Warnungen von Option `[5]` und `[6]` bleiben vollständig sichtbar.
+
+### Abschlussblock der sichtbaren Operationen
+
+Nach jeder erfolgreich abgeschlossenen Menüoperation `[1]` bis `[6]` hält ein gemeinsamer Abschlussblock die Ausgabe sichtbar, bis der Operator mit `[H]` zum Hauptmenü zurückkehrt. Der Block beantwortet in wenigen Zeilen, was ausgeführt wurde, ob es erfolgreich war, wie viele Member betroffen waren, was sich geändert hat und ob Arbeit offen blieb:
+
+```text
+AUSGABE ABGESCHLOSSEN
+---------------------
+Vorgang: Governance-Beziehungen aktualisieren
+Ergebnis: Teilweise erfolgreich
+Member geprüft: 5 | Member aktualisiert: 1 | Bereits aktuell: 1 | Offene Requests: 1
+Blockierte Elemente: 1 | Ausgeschlossene Elemente: 1
+
+[D] Ausgabedetails
+[H] Hauptmenü
+? Auswahl:
+```
+
+Die Ergebniszeile stammt ausschließlich aus den bereits ermittelten Ergebnisfeldern. Die Rangfolge lautet `Fehlgeschlagen`, `Blockiert`, `Teilweise erfolgreich`, `Genehmigung ausstehend`, `Übersprungen`, `Keine Änderungen erforderlich` und `Erfolgreich`. Ein gemischter Lauf mit mindestens einem fehlgeschlagenen und mindestens einem erfolgreichen Member erscheint als `Teilweise erfolgreich` und niemals als vollständiger Fehlschlag. Nullzähler allein begründen keinen Erfolg.
+
+| Operation | Ergebnisbezeichnungen |
+|---|---|
+| `[1]` Onboarding | `Erfolgreich`, `Teilweise erfolgreich`, `Genehmigung ausstehend`, `Übersprungen`, `Fehlgeschlagen` |
+| `[2]` Templates | `Erfolgreich`, `Keine Ergebnisse`, `Fehlgeschlagen` |
+| `[3]` Beziehungen | `Erfolgreich`, `Keine Ergebnisse`, `Fehlgeschlagen` |
+| `[4]` Vergleich | `Keine Abweichungen`, `Handlungsbedarf`, `Teilweise erfolgreich`, `Fehlgeschlagen` |
+
+Der Abschlussblock der Option `[4]` nennt nur `Member geprüft`; die Vergleichsbefunde selbst stehen im kompakten Vergleichsbericht und vollständig unter `[D] Ausgabedetails`. Dadurch erscheinen die Klassifikationszähler nicht doppelt.
+| `[5]` Aktualisierung | `Erfolgreich`, `Teilweise erfolgreich`, `Genehmigung ausstehend`, `Blockiert`, `Übersprungen`, `Keine Änderungen erforderlich`, `Fehlgeschlagen` |
+| `[6]` Bereinigung | `Erfolgreich`, `Teilweise erfolgreich`, `Blockiert`, `Übersprungen`, `Keine Bereinigung erforderlich`, `Fehlgeschlagen` |
+
+Zähler mit dem Wert `0` erscheinen nur dann, wenn sie zur Pflichtaussage der Operation gehören; reine Zusatzangaben werden bei `0` ausgeblendet. Sicherheitsrelevante Angaben bleiben unabhängig von ihrem Wert sichtbar, sobald sie auftreten: blockierte Elemente, ausstehende Requests, unverifizierte Beendigungen, fehlgeschlagene Member, ausgeschlossene `OtherGroup`-Elemente sowie Onboarding- und Bereinigungshinweise. Eine unverifizierte Beendigung (`TerminationAcceptedUnverified`, `TerminationOutcomeUnknown`) zählt nie als verifizierte Beendigung.
+
+Die vollständigen Zähler, Itemzustände, Request-IDs, Beziehungs-IDs, Übergangsevidenzen und Diagnosen bleiben unverändert in den strukturierten Ergebnissen und in der Logdatei erhalten. Der Abschlussblock ist reine Darstellung und verändert weder Ergebnisverträge noch Fachlogik.
+
+`-Diagnostic` steuert weiterhin ausschließlich die technische Ausführungsspur (`[AUTH]`, `[TOKEN]`, `[PIM]`, `[GRAPH]`, `[PHASE]`, `[VERIFY]`, `[ERROR]`) und erweitert den Abschlussblock nicht.
+
+### Interaktive Ausgabedetails `[D]`
+
+Für die sichtbaren Operationen `[1]` bis `[6]` bietet der Abschlussblock zusätzlich `[D] Ausgabedetails` an. Die Aktion zeigt die bereits ermittelten operativen Details des abgeschlossenen Vorgangs und wechselt danach zwischen Detailansicht und Zusammenfassung:
+
+```text
+AUSGABEDETAILS
+--------------
+Vorgang: Governance Policy Templates anzeigen
+Ergebnis: Erfolgreich
+...
+
+[Z] Zurück zur Zusammenfassung
+[H] Hauptmenü
+? Auswahl:
+```
+
+| Taste | Wirkung |
+|---|---|
+| `D` | öffnet die Ausgabedetails aus dem Abschlussblock |
+| `Z` | kehrt aus den Details zur Zusammenfassung zurück |
+| `H` | kehrt aus der Zusammenfassung oder aus den Details direkt zum Hauptmenü zurück |
+
+Die Detailansicht ist eine reine Leseansicht des bereits ermittelten Ergebnisses. Sie wiederholt keinen Vorgang, authentifiziert keinen Member, aktiviert keine PIM-Rolle, sendet keine Graph-Anfrage, erzeugt keine Requests und beendet keine Beziehung. Zusammenfassung und Details lassen sich beliebig oft abwechseln, ohne dass die Fachoperation erneut läuft. Ungültige Eingaben werden mit einem Hinweis auf die zulässigen Tasten wiederholt.
+
+Je Operation erscheinen in den Details:
+
+| Operation | Inhalt der Ausgabedetails |
+|---|---|
+| `[1]` Onboarding | Member-Identität, Tenant-ID, Onboarding-Zustand, Einladung, erwartete und verifizierte Beziehungen, gefundene/erstellte/angenommene/übersprungene/fehlgeschlagene Requests, Member-Konto, Grund, Fehler und Diagnosen |
+| `[2]` Templates | vollständige technische Template-Details über den bestehenden Detailrenderer: Template-ID, Beschreibung, Version, Tier, Teil, Rollen- und Anwendungszuweisungen mit Rollen-IDs, Gruppennamen, Gruppen-IDs, App-IDs, Service-Principal-Objekt-IDs, Ressourcen-App-IDs, Berechtigungsnamen, Berechtigungs-IDs und Berechtigungstypen |
+| `[3]` Beziehungen | vollständiges Beziehungsinventar mit Umfang und Statusfilter, konfigurierten Membern, nicht konfigurierten Tenants, mehrdeutigen Konfigurationen, Beziehungs-IDs, Template-IDs, Tenant-IDs, `createdType`, Erstellzeit, Systembeziehungs-Kennzeichen und Graph-Rohfeldern |
+| `[4]` Vergleich | Zustandsbewusste Gruppen je Member: `AKTUELLE BEZIEHUNGEN` mit bestehendem Zustand und Beziehungs-ID, `VERALTETE BEZIEHUNGEN` mit Versionsübergang, Beziehungs-ID und Template-ID, `FEHLENDE BEZIEHUNGEN` mit Template-ID, `AUSSTEHENDE REQUESTS` mit Request-ID und Status, `VERWAISTE`, `LEERE` und `ANDERE TENANT-GRUPPE` mit Grund und stabilen IDs, `DOPPELTE BEZIEHUNGEN`, `UNKLARER REQUESTSTATUS`, `DATEN NICHT VERFÜGBAR` sowie `REQUEST-HISTORIE` als statusbewusste Zähler je Template |
+| `[5]` Aktualisierung | Zustandsbewusste Gruppen je Member: `AKTUELLE BEZIEHUNGEN` mit bestehendem Zustand und Beziehungs-ID, `AKTUALISIERTE BEZIEHUNGEN` und `NEU ERSTELLTE BEZIEHUNGEN` mit Request-ID, Beziehungs-ID und `TransitionType`, `AUSSTEHENDE REQUESTS` mit Request-ID und Genehmigungsstatus, `BLOCKIERTE`, `ÜBERSPRUNGENE`, `FEHLGESCHLAGENE` und `NICHT VERIFIZIERTE` Elemente mit Grund, Diagnose und nächstem Schritt, `AUSGESCHLOSSENE ELEMENTE` sowie `REQUEST-HISTORIE` als Zähler je Template |
+| `[6]` Bereinigung | Status und Zähler je Member sowie je Kandidat Kandidatentyp, Beziehungs-ID, Template-ID und -Version, Ausgangsstatus, Bestätigungsentscheidung, Revalidierung, Beendigungsanforderung, Endverifikation, Endstatus, Ergebnisgrund, `client-request-id`, `request-id` und Diagnosen |
+
+Die Detailansicht verwendet ausschließlich bereits vorhandene Ergebnisfelder. Fehlt ein strukturiertes Ergebnis, erscheint ein klarer Hinweis statt einer erfundenen Angabe. Eine unverifizierte Beendigung wird auch in den Details nie als verifizierte Beendigung dargestellt. Fehlertexte werden mit derselben Maskierung wie alle Konsolen- und Logausgaben ausgegeben; Zugriffstokens erscheinen nie.
+
+#### Ausgabedetails der Option `[5]`
+
+Die Detailansicht der Option `[5]` ist zustandsbewusst aufgebaut. Je Member erscheint zuerst die konfigurierte Identität mit `Status` und der Zahl der Beziehungen; danach folgen ausschließlich die tatsächlich belegten Gruppen. Die Zuordnung folgt allein den strukturierten Feldern `State`, `TransitionType`, `AcceptanceStatus` und `VerificationStatus`; Template-Namen und Anzeigepositionen entscheiden nie über die Gruppe.
+
+| Gruppe | Inhalt |
+|---|---|
+| `AKTUELLE BEZIEHUNGEN` | bestehender Zustand je Template: Version, `Current` und die aktive Beziehungs-ID |
+| `AKTUALISIERTE BEZIEHUNGEN` | verifizierte Aktualisierung mit Versionsübergang, Request-ID, Beziehungs-ID und `TransitionType`; bei `ReplacedRelationship` stattdessen alte und neue Beziehung |
+| `NEU ERSTELLTE BEZIEHUNGEN` | verifizierte Neuanlage mit Zielversion, Request-ID, Beziehungs-ID und `TransitionType` |
+| `AUSSTEHENDE REQUESTS` | ausschließlich tatsächlich ausstehende Requests mit Request-ID und Genehmigungsstatus |
+| `BLOCKIERTE ELEMENTE` | Zustand, Grund, Diagnose und nächster Schritt |
+| `ÜBERSPRUNGENE ELEMENTE` | übersprungene Annahme mit Grund und nächstem Schritt |
+| `FEHLGESCHLAGENE ELEMENTE` | fehlgeschlagene Request-Erstellung, Annahme oder Verifikation mit Fehler, Diagnose und nächstem Schritt |
+| `NICHT VERIFIZIERTE ÄNDERUNGEN` | angenommene, aber nicht bestätigte Änderung mit Grund und nächstem Schritt |
+| `AUSGESCHLOSSENE ELEMENTE` | OtherGroup-Elemente mit dem Hinweis, dass sie kein Fehler sind |
+| `WEITERE HINWEISE` | reine Bereinigungs- und Onboardingelemente mit ihrem nächsten Schritt |
+| `REQUEST-HISTORIE` | historisch angenommene Requests als Zähler je Template |
+
+Aktuelle Beziehungen benötigen keine Aktualisierung. Deshalb erscheinen für sie weder `Annahme`, `Verifikation`, `Endbeziehung` noch `Übergang`; diese Felder bleiben unverändert in den strukturierten Ergebnissen erhalten. Ausgeführte Änderungen zeigen dagegen Request-ID, Beziehungs-ID und `TransitionType`, und eine Änderung gilt nur dann als `Verifiziert`, wenn die bestehende Verifikation sie bestätigt.
+
+Historische Request-IDs werden nicht mehr aufgelistet; die Request-Historie erscheint als Zähler je Template. Eine mehrdeutige historische Zuordnung erzeugt genau einen informativen Hinweis und gilt nie als aktueller Fehler. Leere Gruppen und Nullzähler erscheinen nicht. Sind ausschließlich aktuelle Beziehungen ohne ausstehende, blockierte, fehlgeschlagene, unverifizierte, übersprungene, ausgeschlossene oder beratende Arbeit vorhanden, endet die Ansicht mit `Keine Änderungen ausgeführt.` Die vollständigen Zähler, historischen Request-IDs, Beziehungs-IDs und Diagnosen bleiben in den strukturierten Ergebnissen und in der Logdatei erhalten.
+
+#### Ausgabedetails der Option `[4]`
+
+Die Detailansicht der Option `[4]` ist zustandsbewusst aufgebaut. Je Member erscheint zuerst die konfigurierte Identität, danach die immer sichtbaren Zähler `Current`, `Missing` und `Stale` und anschließend ausschließlich die tatsächlich belegten Gruppen. Die Zuordnung folgt allein den strukturierten Feldern `RelationshipState`, `RequestState`, `DuplicateActiveRelationships` und `TemplateEmpty`; Template-Namen und Anzeigepositionen entscheiden nie über die Gruppe.
+
+| Gruppe | Inhalt |
+|---|---|
+| `AKTUELLE BEZIEHUNGEN` | bestehender Zustand je Template: Version, `Current` und die aktive Beziehungs-ID |
+| `VERALTETE BEZIEHUNGEN` | Versionsübergang, Beziehungs-ID und Template-ID |
+| `FEHLENDE BEZIEHUNGEN` | Zielversion, `Missing` und Template-ID |
+| `AUSSTEHENDE REQUESTS` | ausschließlich tatsächlich ausstehende Requests mit Request-ID und Status `Pending` oder `DuplicatePending` |
+| `VERWAISTE BEZIEHUNGEN` | `Orphan` mit Template-ID, Beziehungs-IDs und strukturiertem Grund |
+| `LEERE BEZIEHUNGEN` | `Empty` mit Template-ID, Beziehungs-IDs und strukturiertem Grund |
+| `ANDERE TENANT-GRUPPE` | `OtherGroup` mit Template-ID, Beziehungs-IDs und strukturiertem Grund |
+| `DOPPELTE BEZIEHUNGEN` | mehrere aktive Beziehungen je Template mit allen Beziehungs-IDs |
+| `UNKLARER REQUESTSTATUS` | `Unknown` mit Template-ID, Grund und Diagnose |
+| `DATEN NICHT VERFÜGBAR` | `DataUnavailable` mit Template-ID, Beziehungs-IDs und strukturiertem Grund |
+| `WEITERE HINWEISE` | sonstige Bewertungen, etwa ein leeres Template ohne Beziehung |
+| `REQUEST-HISTORIE` | statusbewusste Zähler je Template |
+
+Aktuelle Beziehungen zeigen ihren bestehenden Zustand. Für sie erscheinen weder `Request: None` noch der wiederholte Klassifikationsgrund `Mindestens eine aktive Beziehung verwendet Version …`; Version und Zustand tragen die Aussage bereits vollständig. Veraltete Beziehungen zeigen den Versionsübergang `v<aktuell> → v<ziel>`; der Klassifikationsgrund entfällt, weil der Übergang ihn bereits ausdrückt.
+
+Historische Requests werden nicht mehr als vollständige ID-Listen ausgegeben. Die `REQUEST-HISTORIE` nennt je Template ausschließlich die Anzahl der Requests, deren strukturierter Status `accepted` ist. Der Zähler wird nie aus der Gesamtzahl der `RequestIds` abgeleitet: Liegen keine Request-Objekte vor, erscheint stattdessen `Request-Historie nicht eindeutig klassifizierbar`. Eine mehrdeutige historische Zuordnung erzeugt genau einen informativen Hinweis und gilt nie als aktueller Fehler.
+
+Ausnahmebefunde behalten ihren Klassifikationszustand, ihre stabilen Template- und Beziehungs-IDs, ihren strukturierten Grund und ihre Diagnosen. Ausstehende Requests bleiben getrennt von der Historie sichtbar. Nullzähler und leere Gruppen erscheinen nicht; die vollständigen Zähler, alle Request-IDs und die Rohobjekte bleiben in den strukturierten Ergebnissen und in der Logdatei erhalten. Option `[4]` bleibt rein lesend und bietet weiterhin keine Auswahl oder Bereitstellung an.
+
+Die Aktion `[D] Ausgabedetails` gehört ausschließlich zum interaktiven Abschlussblock von `Start-GovernanceToolkit.ps1`. Die fokussierten Einzelskripte bleiben unverändert nicht interaktiv und warten nie auf eine Eingabe. Der Fehlerdialog behält unabhängig davon seine eigene Aktion `[D] Diagnosedetails anzeigen` für technische Fehlerdiagnosen; beide Aktionen sind bewusst getrennt.
+
+Die Zeilenbreite stammt aus dem Host. Bei umgeleiteter Ausgabe oder unbekannter Breite gelten 120 Spalten; mit der Umgebungsvariable `GOVERNANCE_CONSOLE_WIDTH` (60 bis 1000) lässt sich eine feste Breite vorgeben. Die Darstellung bleibt bei 80, 100 und 120 Spalten lesbar.
 
 Typische Symbole:
 

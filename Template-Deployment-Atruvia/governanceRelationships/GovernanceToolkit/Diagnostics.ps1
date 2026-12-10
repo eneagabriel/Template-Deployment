@@ -92,6 +92,19 @@ $script:TenantGroupPrefixes = [ordered]@{
 }
 $script:DefaultTemplateId = 'default'
 
+# Zentrales Namensmuster verwalteter Templates. Die einzige fachliche Quelle für Get-ManagedTemplate,
+# Get-GovernanceTemplatePrefixForName und die globale Template-Klassifikation; der freie Textsuffix folgt separat.
+$script:ManagedTemplateNamePattern = '^{0}-Tier(?<Tier>[0-9]+)-(?<Part>[0-9]+)$'
+
+# Fachliche Zustände des globalen Template-Inventars. Die Reihenfolge bildet die Priorität bei der Klassifikation ab.
+$script:TemplateManagementStates = @(
+    'UnknownTemplateData'
+    'DefaultTemplate'
+    'MalformedManagedTemplate'
+    'ManagedTemplate'
+    'UntrackedTemplate'
+)
+
 # Feste Prioritätsreihenfolge der Verzeichnisrollen für reguläre Governance-Schritte und für das Beenden im Member.
 $script:PrimaryGovernanceRoleName = 'Tenant Governance Administrator'
 $script:FallbackGovernanceRoleName = 'Global Administrator'
@@ -899,7 +912,8 @@ function Reset-GovernanceRunState {
     aufgerufen, arbeitet rein lokal im Arbeitsspeicher ohne Microsoft-Graph-Aufruf und verändert keinen Tenant-Zustand.
     Dadurch stammen alle gemerkten Rollen-IDs für GDAP-Delegationen garantiert aus der aktuellen Master001-Sitzung.
     Der persistente Member-Accountkontext eines aktiven Toolkits liegt dagegen separat im globalen Startup-Kontext und
-    bleibt je Tenant-ID isoliert über Menüschritte erhalten.
+    bleibt je Tenant-ID isoliert über Menüschritte erhalten. Dasselbe gilt für den Tenant-ID-Zwischenspeicher der
+    Toolkit-Sitzung; geleert werden nur der Direktlauf-Zwischenspeicher und die gemerkten Auflösungsfehler.
 
     .OUTPUTS
     Kein Rückgabewert. Initialisiert die laufbezogenen Skriptvariablen neu.
@@ -913,11 +927,21 @@ function Reset-GovernanceRunState {
     $script:GovernanceRoleIds = @{}
     $script:GovernanceAuthenticationContexts = @{}
     $script:ConsoleIndent = 0
+    $script:ConsoleLastLineKind = 'Text'
     $script:BetaNoticeShown = $false
     $script:SignInTotals = @{ Master = 0; Member = 0 }
     $script:GovernanceAuthenticationContexts = @{}
     $script:DeclinedTerminations = @{}
     $script:PhasesRun = [System.Collections.Generic.List[string]]::new()
+
+    # Tenant-ID-Zwischenspeicher des Direktlaufs und gemerkte Fehlschläge gelten nur für den einzelnen Fachlauf.
+    # Der Zwischenspeicher einer gestarteten Toolkit-Sitzung hängt am Sitzungskontext und bleibt hier unberührt.
+    $script:GovernanceTenantIdResolutionCache = [System.Collections.Generic.Dictionary[string, object]]::new(
+        [System.StringComparer]::OrdinalIgnoreCase
+    )
+    $script:GovernanceTenantIdFailureCache = [System.Collections.Generic.Dictionary[string, bool]]::new(
+        [System.StringComparer]::OrdinalIgnoreCase
+    )
 }
 
 # ---------------------------------------------------------------------------
