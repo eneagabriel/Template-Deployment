@@ -14264,3 +14264,517 @@ Describe 'Untracked template drift detection in option 4 (task 2)' {
         }
     }
 }
+
+Describe 'Template deployment selection in option 2 (task 4)' {
+    BeforeAll {
+        function New-DeploymentInventoryEntry {
+            param(
+                [string] $Id,
+                [string] $DisplayName,
+                [string] $State = 'UntrackedTemplate',
+                [object] $Version = 1,
+                [int] $RoleCount = 1,
+                [int] $ApplicationCount = 0,
+                [bool] $RoleAssignmentsAvailable = $true,
+                [bool] $ApplicationAssignmentsAvailable = $true
+            )
+
+            return [pscustomobject]@{
+                Id                              = $Id
+                DisplayName                     = $DisplayName
+                Description                     = 'Test'
+                Version                         = $Version
+                Tier                            = $null
+                Part                            = $null
+                RoleCount                       = $RoleCount
+                ApplicationCount                = $ApplicationCount
+                RoleAssignmentsAvailable        = $RoleAssignmentsAvailable
+                RoleAssignmentsState            = 'Available'
+                RoleAssignmentsIssue            = ''
+                ApplicationAssignmentsAvailable = $ApplicationAssignmentsAvailable
+                ApplicationAssignmentsState     = 'Available'
+                ApplicationAssignmentsIssue     = ''
+                delegatedAdministrationRoleAssignments = @()
+                multiTenantApplicationsToProvision     = @()
+                OriginalObject                  = $null
+                TemplateManagementState         = $State
+                ManagedPrefix                   = ''
+                ManagedGroup                    = ''
+            }
+        }
+
+        # Das bestätigte Live-Inventar: drei verwaltete, drei nicht nachverfolgte und die Systemvorlage.
+        function New-ConfirmedInventory {
+            return @(
+                (New-DeploymentInventoryEntry -Id 'bnk-tier0-id' -DisplayName 'Bnk-Tier0-01' -State 'ManagedTemplate' -Version 2)
+                (New-DeploymentInventoryEntry -Id 'bnk-tier1-id' -DisplayName 'Bnk-Tier1-01' -State 'ManagedTemplate' -Version 3)
+                (New-DeploymentInventoryEntry -Id 'bnk-tier3-id' -DisplayName 'Bnk-Tier3-01' -State 'ManagedTemplate' -Version 1)
+                (New-DeploymentInventoryEntry -Id 'e403fe2e-18cb-4e2e-b8d5-c9888e0f8d57' -DisplayName 'App-Tier1-Demo-AppTemplate-01' -Version 2)
+                (New-DeploymentInventoryEntry -Id 'add3c948-da6c-44d0-ba18-92d1c896c95c' -DisplayName 'LAB-DirectoryReaders' -Version 1)
+                (New-DeploymentInventoryEntry -Id 'nikita-app-id' -DisplayName "Nikita's App" -Version 1)
+                (New-DeploymentInventoryEntry -Id 'default' -DisplayName 'Default' -State 'DefaultTemplate' -Version 1)
+            )
+        }
+
+        function New-DeploymentHostUi {
+            param([string[]] $Answer = @())
+
+            $queue = [System.Collections.Generic.Queue[string]]::new()
+
+            foreach ($entry in @($Answer)) {
+                $queue.Enqueue([string] $entry)
+            }
+
+            $ui = [pscustomobject]@{ Remaining = $queue }
+            $ui | Add-Member -MemberType ScriptMethod -Name ReadLine -Value {
+                if ($script:DeploymentUiQueue.Count -gt 0) {
+                    return $script:DeploymentUiQueue.Dequeue()
+                }
+
+                return $null
+            }
+
+            $script:DeploymentUiQueue = $queue
+            return $ui
+        }
+
+        function Get-DeploymentLine {
+            param([object[]] $Output)
+
+            return @(Get-CapturedConsoleLines -Output $Output | ForEach-Object { $_.Trim() })
+        }
+    }
+
+    BeforeEach {
+        $script:ConsoleWidthOverride = 120
+    }
+
+    Context 'candidate resolution' {
+        It 'offers exactly the three confirmed UntrackedTemplate entries' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+
+            $candidate.Selectable.Count | Should -Be 3
+            @($candidate.Selectable | ForEach-Object { $_.DisplayName }) | Should -Be @(
+                'App-Tier1-Demo-AppTemplate-01'
+                'LAB-DirectoryReaders'
+                "Nikita's App"
+            )
+            @($candidate.Selectable | ForEach-Object { $_.TemplateManagementState }) |
+                Should -Be @('UntrackedTemplate', 'UntrackedTemplate', 'UntrackedTemplate')
+        }
+
+        It 'excludes the DefaultTemplate from selection' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+
+            @($candidate.Selectable | Where-Object { [string] $_.TemplateId -eq 'default' }).Count | Should -Be 0
+            @($candidate.Unavailable | Where-Object { [string] $_.TemplateId -eq 'default' }).Count | Should -Be 1
+        }
+
+        It 'excludes managed templates from selection without hiding them' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+
+            @($candidate.Selectable | Where-Object { [string] $_.TemplateManagementState -eq 'ManagedTemplate' }).Count |
+                Should -Be 0
+            @($candidate.Unavailable | Where-Object { [string] $_.TemplateManagementState -eq 'ManagedTemplate' }).Count |
+                Should -Be 3
+        }
+
+        It 'never silently omits an unsafe UntrackedTemplate entry' {
+            $inventory = @(
+                (New-DeploymentInventoryEntry -Id 'ok-id' -DisplayName 'OK-Template')
+                (New-DeploymentInventoryEntry -Id 'no-version-id' -DisplayName 'No-Version' -Version $null)
+                (New-DeploymentInventoryEntry -Id '' -DisplayName 'No-Id')
+                (New-DeploymentInventoryEntry -Id 'no-assign-id' -DisplayName 'No-Assignments' -RoleAssignmentsAvailable $false)
+                (New-DeploymentInventoryEntry -Id 'no-app-id' -DisplayName 'No-Apps' -ApplicationAssignmentsAvailable $false)
+            )
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template $inventory
+
+            $candidate.Selectable.Count | Should -Be 1
+            $candidate.Unavailable.Count | Should -Be 4
+            @($candidate.Unavailable | ForEach-Object { $_.Reason }) | Should -Not -Contain ''
+        }
+
+        It 'blocks a malformed managed template' {
+            $inventory = @(
+                (New-DeploymentInventoryEntry -Id 'malformed-id' -DisplayName 'Bnk-Tier9-99' -State 'MalformedManagedTemplate')
+            )
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template $inventory
+
+            $candidate.Selectable.Count | Should -Be 0
+            $candidate.Unavailable[0].Reason | Should -Match 'Fehlerhafte Template-Daten'
+        }
+
+        It 'blocks unknown template data' {
+            $inventory = @(
+                (New-DeploymentInventoryEntry -Id 'unknown-id' -DisplayName 'Weird' -State 'UnknownTemplateData')
+            )
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template $inventory
+
+            $candidate.Selectable.Count | Should -Be 0
+            $candidate.Unavailable[0].Reason | Should -Match 'Unbekannte Template-Daten'
+        }
+
+        It 'blocks an invalid template ID' {
+            $inventory = @(
+                (New-DeploymentInventoryEntry -Id 'invalid id with spaces!' -DisplayName 'Broken' -State 'UntrackedTemplate')
+            )
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template $inventory
+
+            $candidate.Selectable.Count | Should -Be 0
+            $candidate.Unavailable[0].Reason | Should -Match 'Keine gültige Template-ID'
+        }
+
+        It 'blocks an unreadable version' {
+            $inventory = @(
+                (New-DeploymentInventoryEntry -Id 'no-version-id' -DisplayName 'No-Version' -Version $null)
+            )
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template $inventory
+
+            $candidate.Selectable.Count | Should -Be 0
+            $candidate.Unavailable[0].Reason | Should -Match 'Version ist nicht lesbar'
+        }
+
+        It 'blocks unavailable assignment data' {
+            $inventory = @(
+                (New-DeploymentInventoryEntry -Id 'no-assign-id' -DisplayName 'No-Assignments' -RoleAssignmentsAvailable $false)
+            )
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template $inventory
+
+            $candidate.Selectable.Count | Should -Be 0
+            $candidate.Unavailable[0].Reason | Should -Match 'Zuweisungen sind nicht verfügbar'
+        }
+
+        It 'blocks a duplicate template ID instead of guessing' {
+            $inventory = @(
+                (New-DeploymentInventoryEntry -Id 'dup-id' -DisplayName 'First')
+                (New-DeploymentInventoryEntry -Id 'dup-id' -DisplayName 'Second')
+            )
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template $inventory
+
+            $candidate.Selectable.Count | Should -Be 1
+            $candidate.Unavailable.Count | Should -Be 1
+            $candidate.Unavailable[0].Reason | Should -Match 'Doppelte Template-ID'
+        }
+
+        It 'keeps the exact template ID, version and assignment counts on every candidate' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+            $lab = @($candidate.Selectable | Where-Object { $_.DisplayName -eq 'LAB-DirectoryReaders' })[0]
+
+            $lab.TemplateId | Should -BeExactly 'add3c948-da6c-44d0-ba18-92d1c896c95c'
+            $lab.Version | Should -Be 1
+            $lab.TemplateManagementState | Should -BeExactly 'UntrackedTemplate'
+            $lab.RoleCount | Should -Be 1
+            $lab.ApplicationCount | Should -Be 0
+            [object]::ReferenceEquals(
+                $lab.Template,
+                @((New-ConfirmedInventory) | Where-Object { $_.DisplayName -eq 'LAB-DirectoryReaders' })[0]
+            ) | Should -BeFalse
+        }
+
+        It 'does not confuse two templates that share a display name' {
+            $inventory = @(
+                (New-DeploymentInventoryEntry -Id 'first-id' -DisplayName 'Same Name' -Version 1)
+                (New-DeploymentInventoryEntry -Id 'second-id' -DisplayName 'Same Name' -Version 2)
+            )
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template $inventory
+
+            $candidate.Selectable.Count | Should -Be 2
+            @($candidate.Selectable | ForEach-Object { $_.TemplateId }) | Should -Be @('first-id', 'second-id')
+        }
+    }
+
+    Context 'selection screen' {
+        It 'renders numbered UntrackedTemplate entries and the unavailable section' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+            $captured = @(Write-GovernanceTemplateDeploymentSelection -Candidate $candidate *>&1)
+            $lines = @(Get-DeploymentLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'TEMPLATE BEREITSTELLEN'
+            $lines | Should -Contain 'NICHT NACHVERFOLGTE TEMPLATES'
+            $joined | Should -Match '\[1\] App-Tier1-Demo-AppTemplate-01\s+\| v2'
+            $joined | Should -Match '\[2\] LAB-DirectoryReaders\s+\| v1'
+            $joined | Should -Match '\[3\] Nikita''s App\s+\| v1'
+            $lines | Should -Contain 'NICHT AUSWÄHLBAR'
+            $lines | Should -Contain '[H] Zurück'
+        }
+
+        It 'never assigns a number to an unavailable entry' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+            $captured = @(Write-GovernanceTemplateDeploymentSelection -Candidate $candidate *>&1)
+            $lines = @(Get-DeploymentLine -Output $captured)
+
+            @($lines | Where-Object { $_ -match '^\[\d+\] .*Bnk-Tier' }).Count | Should -Be 0
+            @($lines | Where-Object { $_ -match '^\[\d+\] .*Default' }).Count | Should -Be 0
+        }
+
+        It 'reports an empty selection list without inventing entries' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template @(
+                (New-DeploymentInventoryEntry -Id 'default' -DisplayName 'Default' -State 'DefaultTemplate')
+            )
+            $captured = @(Write-GovernanceTemplateDeploymentSelection -Candidate $candidate *>&1)
+            $joined = @(Get-DeploymentLine -Output $captured) -join [Environment]::NewLine
+
+            $joined | Should -Match 'Keine bereitstellbaren nicht nachverfolgten Templates'
+            $joined | Should -Not -Match '\[1\]'
+        }
+    }
+
+    Context 'selection result' {
+        It 'shows the exact identity of the selected template' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+            $lab = @($candidate.Selectable | Where-Object { $_.DisplayName -eq 'LAB-DirectoryReaders' })[0]
+            $captured = @(Write-GovernanceTemplateDeploymentSelectionResult -Selection $lab *>&1)
+            $lines = @(Get-DeploymentLine -Output $captured)
+            $joined = $lines -join [Environment]::NewLine
+
+            $lines | Should -Contain 'TEMPLATE AUSGEWÄHLT'
+            $lines | Should -Contain 'Template: LAB-DirectoryReaders'
+            $lines | Should -Contain 'Version: 1'
+            $lines | Should -Contain 'Template-ID: add3c948-da6c-44d0-ba18-92d1c896c95c'
+            $lines | Should -Contain 'Klassifikation: UntrackedTemplate'
+            $joined | Should -Match 'Zielauswahl und Bereitstellung werden in einer späteren Aufgabe implementiert'
+            $lines | Should -Contain '[Z] Zurück zur Template-Auswahl'
+            $lines | Should -Contain '[H] Hauptmenü'
+        }
+
+        It 'never claims that a relationship was created' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+            $captured = @(Write-GovernanceTemplateDeploymentSelectionResult -Selection $candidate.Selectable[0] *>&1)
+            $joined = @(Get-DeploymentLine -Output $captured) -join [Environment]::NewLine
+
+            $joined | Should -Not -Match 'Beziehung erstellt'
+            $joined | Should -Not -Match 'bereitgestellt'
+            $joined | Should -Not -Match 'Request angelegt'
+        }
+    }
+
+    Context 'selection input' {
+        It 'resolves a valid number to the exact template ID' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+            $ui = New-DeploymentHostUi -Answer @('2')
+            $result = Read-GovernanceTemplateDeploymentSelection -Candidate $candidate -HostUi $ui
+
+            $result.Decision | Should -BeExactly 'Selected'
+            $result.Selection.TemplateId | Should -BeExactly 'add3c948-da6c-44d0-ba18-92d1c896c95c'
+        }
+
+        It 'rejects an invalid number and repeats the prompt' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+            $ui = New-DeploymentHostUi -Answer @('99', '1')
+            $captured = @(Read-GovernanceTemplateDeploymentSelection -Candidate $candidate -HostUi $ui *>&1)
+            $result = @($captured | Where-Object { $null -ne $_.PSObject.Properties['Decision'] })[0]
+            $joined = @(Get-DeploymentLine -Output $captured) -join [Environment]::NewLine
+
+            $result.Decision | Should -BeExactly 'Selected'
+            $result.Selection.TemplateId | Should -BeExactly 'e403fe2e-18cb-4e2e-b8d5-c9888e0f8d57'
+            $joined | Should -Match 'Bitte eine Nummer zwischen 1 und 3'
+        }
+
+        It 'rejects a non-numeric answer' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+            $ui = New-DeploymentHostUi -Answer @('abc', '3')
+            $captured = @(Read-GovernanceTemplateDeploymentSelection -Candidate $candidate -HostUi $ui *>&1)
+            $result = @($captured | Where-Object { $null -ne $_.PSObject.Properties['Decision'] })[0]
+
+            $result.Decision | Should -BeExactly 'Selected'
+            $result.Selection.TemplateId | Should -BeExactly 'nikita-app-id'
+        }
+
+        It 'does not select a template on empty input' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+            $ui = New-DeploymentHostUi -Answer @('')
+            $result = Read-GovernanceTemplateDeploymentSelection -Candidate $candidate -HostUi $ui
+
+            $result.Decision | Should -BeExactly 'Back'
+            $result.Selection | Should -BeNullOrEmpty
+        }
+
+        It 'returns to the completion screen on H' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+            $ui = New-DeploymentHostUi -Answer @('H')
+            $result = Read-GovernanceTemplateDeploymentSelection -Candidate $candidate -HostUi $ui
+
+            $result.Decision | Should -BeExactly 'Back'
+            $result.Selection | Should -BeNullOrEmpty
+        }
+    }
+
+    Context 'completion screen integration' {
+        It 'offers [B] for visible option 2 when the inventory is supplied' {
+            $inventory = New-ConfirmedInventory
+            $ui = New-DeploymentHostUi -Answer @('H')
+            $captured = @(
+                Show-GovernanceOperationCompletion `
+                    -OperationName 'Governance Policy Templates anzeigen' `
+                    -Outcome 'Erfolgreich' `
+                    -Summary @([pscustomobject]@{ Label = 'Templates gefunden'; Count = 7; Optional = $false }) `
+                    -Selection '2' `
+                    -DeploymentTemplate $inventory `
+                    -HostUi $ui *>&1
+            )
+            $lines = @(Get-DeploymentLine -Output $captured)
+
+            $lines | Should -Contain '[B] Template bereitstellen'
+            $lines | Should -Contain '[D] Ausgabedetails'
+            $lines | Should -Contain '[H] Hauptmenü'
+        }
+
+        It 'does not offer [B] for option 2 without a supplied inventory' {
+            $ui = New-DeploymentHostUi -Answer @('H')
+            $captured = @(
+                Show-GovernanceOperationCompletion `
+                    -OperationName 'Governance Policy Templates anzeigen' `
+                    -Outcome 'Erfolgreich' `
+                    -Selection '2' `
+                    -HostUi $ui *>&1
+            )
+            $lines = @(Get-DeploymentLine -Output $captured)
+
+            $lines | Should -Not -Contain '[B] Template bereitstellen'
+            $lines | Should -Contain '[D] Ausgabedetails'
+        }
+
+        It 'does not offer [B] for any other visible option' {
+            foreach ($selection in @('1', '3', '4', '5', '6')) {
+                $ui = New-DeploymentHostUi -Answer @('H')
+                $captured = @(
+                    Show-GovernanceOperationCompletion `
+                        -OperationName 'Test' `
+                        -Outcome 'Erfolgreich' `
+                        -Selection $selection `
+                        -DeploymentTemplate (New-ConfirmedInventory) `
+                        -HostUi $ui *>&1
+                )
+                $lines = @(Get-DeploymentLine -Output $captured)
+
+                $lines | Should -Not -Contain '[B] Template bereitstellen' -Because "Option $selection must not offer [B]"
+            }
+        }
+
+        It 'opens the selection screen on B and returns to the completion screen' {
+            $inventory = New-ConfirmedInventory
+            $ui = New-DeploymentHostUi -Answer @('B', 'H', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion `
+                    -OperationName 'Governance Policy Templates anzeigen' `
+                    -Outcome 'Erfolgreich' `
+                    -Selection '2' `
+                    -DeploymentTemplate $inventory `
+                    -HostUi $ui *>&1
+            )
+            $lines = @(Get-DeploymentLine -Output $captured)
+
+            $lines | Should -Contain 'TEMPLATE BEREITSTELLEN'
+            # Der Abschlussblock erscheint nach der Rückkehr erneut mit denselben Angaben.
+            @($lines | Where-Object { $_ -eq 'AUSGABE ABGESCHLOSSEN' }).Count | Should -Be 2
+        }
+
+        It 'keeps [D] Ausgabedetails available next to [B]' {
+            $inventory = New-ConfirmedInventory
+            $ui = New-DeploymentHostUi -Answer @('D', 'Z', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion `
+                    -OperationName 'Governance Policy Templates anzeigen' `
+                    -Outcome 'Erfolgreich' `
+                    -Selection '2' `
+                    -Result ([pscustomobject]@{ Output = $inventory }) `
+                    -Context ([pscustomobject]@{ GoverningTenantFqdn = 'master.example.com'; Template = $inventory }) `
+                    -DeploymentTemplate $inventory `
+                    -HostUi $ui *>&1
+            )
+            $lines = @(Get-DeploymentLine -Output $captured)
+
+            $lines | Should -Contain '[D] Ausgabedetails'
+            $lines | Should -Contain '[Z] Zurück zur Zusammenfassung'
+        }
+
+        It 'warns about the available actions when the answer is invalid' {
+            $inventory = New-ConfirmedInventory
+            $ui = New-DeploymentHostUi -Answer @('X', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion `
+                    -OperationName 'Governance Policy Templates anzeigen' `
+                    -Outcome 'Erfolgreich' `
+                    -Selection '2' `
+                    -DeploymentTemplate $inventory `
+                    -HostUi $ui *>&1
+            )
+            $joined = @(Get-DeploymentLine -Output $captured) -join [Environment]::NewLine
+
+            $joined | Should -Match 'Bitte \[B\] für die Template-Auswahl, \[D\] für die Ausgabedetails oder \[H\]'
+        }
+    }
+
+    Context 'read-only guarantees' {
+        It 'never calls Graph, authentication or PIM during candidate resolution and selection' {
+            Mock Invoke-MgGraphRequest { throw 'Die Template-Auswahl darf keinen Graph-Aufruf auslösen.' }
+            Mock Connect-AzureApiEngine { throw 'Die Template-Auswahl darf keine Anmeldung auslösen.' }
+            Mock New-AzureApiEngine { throw 'Die Template-Auswahl darf keine Engine erzeugen.' }
+            Mock Invoke-GovernanceToolkitScript { throw 'Die Template-Auswahl darf kein Skript erneut ausführen.' }
+
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
+            $ui = New-DeploymentHostUi -Answer @('1', 'Z', 'H')
+            $null = Show-GovernanceTemplateDeploymentSelection -Template (New-ConfirmedInventory) -HostUi $ui
+
+            $candidate.Selectable.Count | Should -Be 3
+            Should -Invoke Invoke-MgGraphRequest -Times 0 -Exactly
+            Should -Invoke Connect-AzureApiEngine -Times 0 -Exactly
+            Should -Invoke New-AzureApiEngine -Times 0 -Exactly
+            Should -Invoke Invoke-GovernanceToolkitScript -Times 0 -Exactly
+        }
+
+        It 'never creates a request or mutates a relationship' {
+            Mock New-GovernanceRequest { throw 'Die Template-Auswahl darf keinen Request anlegen.' }
+            Mock Invoke-GovernanceMaintenanceRequestCreation { throw 'Die Template-Auswahl darf keine Request-Erstellung starten.' }
+            Mock Invoke-GovernanceMaintenanceUpdate { throw 'Die Template-Auswahl darf Option [5] nicht aufrufen.' }
+            Mock Invoke-GovernanceRelationshipComparison { throw 'Die Template-Auswahl darf keinen Vergleich starten.' }
+
+            $ui = New-DeploymentHostUi -Answer @('2', 'H')
+            $null = Show-GovernanceTemplateDeploymentSelection -Template (New-ConfirmedInventory) -HostUi $ui
+
+            Should -Invoke New-GovernanceRequest -Times 0 -Exactly
+            Should -Invoke Invoke-GovernanceMaintenanceRequestCreation -Times 0 -Exactly
+            Should -Invoke Invoke-GovernanceMaintenanceUpdate -Times 0 -Exactly
+            Should -Invoke Invoke-GovernanceRelationshipComparison -Times 0 -Exactly
+        }
+
+        It 'keeps the structured inventory unchanged' {
+            $inventory = New-ConfirmedInventory
+            $before = @($inventory | ForEach-Object { "$($_.Id)|$($_.DisplayName)|$($_.Version)|$($_.TemplateManagementState)" })
+            $ui = New-DeploymentHostUi -Answer @('1', 'Z', 'H')
+            $null = Show-GovernanceTemplateDeploymentSelection -Template $inventory -HostUi $ui
+            $after = @($inventory | ForEach-Object { "$($_.Id)|$($_.DisplayName)|$($_.Version)|$($_.TemplateManagementState)" })
+
+            $after | Should -Be $before
+        }
+
+        It 'reuses the supplied inventory without reloading it' {
+            Mock Get-GovernanceTemplateInventory { throw 'Das Inventar darf nicht erneut gelesen werden.' }
+            Mock Get-ManagedTemplate { throw 'Das Inventar darf nicht erneut gelesen werden.' }
+
+            $ui = New-DeploymentHostUi -Answer @('1', 'Z', '2', 'H')
+            $null = Show-GovernanceTemplateDeploymentSelection -Template (New-ConfirmedInventory) -HostUi $ui
+
+            Should -Invoke Get-GovernanceTemplateInventory -Times 0 -Exactly
+            Should -Invoke Get-ManagedTemplate -Times 0 -Exactly
+        }
+    }
+
+    Context 'normal inventory presentation is unchanged' {
+        It 'keeps the option 2 inventory unnumbered' {
+            $inventory = New-ConfirmedInventory
+            $captured = @(
+                Write-GovernanceTemplateList `
+                    -GoverningTenantFqdn 'master.example.com' `
+                    -Template $inventory `
+                    -Scope All *>&1
+            )
+            $lines = @(Get-DeploymentLine -Output $captured)
+
+            @($lines | Where-Object { $_ -match '^\[\d+\]' }).Count | Should -Be 0
+            $lines | Should -Contain 'TEMPLATE-INVENTAR'
+            $lines | Should -Contain 'NICHT NACHVERFOLGT'
+        }
+    }
+}
