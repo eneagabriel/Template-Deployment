@@ -1958,7 +1958,8 @@ Describe 'Script structure' {
         $help | Should -Match 'NO_COLOR'
         $help | Should -Match 'Anmeldungen:\s+N\s+\(Master\s+a,\s+Member\s+b\)'
         $help | Should -Match 'Klartext\s+\(UTF-8\)\s+ohne\s+Farb-,\s+Rahmen-\s+und\s+Symbolzeichen'
-        $help | Should -Match 'Request\s+über\s+beta\s+angelegt'
+        $help | Should -Match 'governancePolicyTemplate@odata\.bind'
+        $help | Should -Match 'Invalid\s+bind\s+property\s+name\s+tenantGovernancePolicyTemplate'
         $help | Should -Match 'Ändert\s+weder\s+den\s+Ablauf\s+noch\s+die\s+Logdatei\s+noch\s+die\s+Ergebnisse'
     }
 
@@ -11095,29 +11096,52 @@ Describe 'Phase 2 Graph functions' {
             $script:PostOutcome = @()
         }
 
-        It 'posts the governed tenant and the full v1.0 template URL and returns the request' {
+        It 'posts the governed tenant and the full beta template URL directly and returns the request' {
             $result = Use-GovernanceSession -Session $script:MasterSession -ScriptBlock {
                 New-GovernanceRequest -GovernedTenantId $script:MemberId -TemplateId 't0'
             }
 
             $result.Refused | Should -BeFalse
-            $result.Api | Should -Be 'v1.0'
+            $result.Api | Should -Be 'beta'
             $result.Request.Id | Should -Be 'req-1'
             $result.Request.PolicyId | Should -Be 't0'
             $script:Posts.Count | Should -Be 1
             $script:Posts[0].Method | Should -Be 'POST'
+            $script:Posts[0].Uri | Should -Be $script:BetaRequestsEndpoint
+            @($script:Posts[0].Body.Keys) | Should -Be @('governedTenantId', 'governancePolicyTemplate@odata.bind')
+            $script:Posts[0].Body['governedTenantId'] | Should -Be $script:MemberId
+            $script:Posts[0].Body['governancePolicyTemplate@odata.bind'] |
+                Should -Be 'https://graph.microsoft.com/beta/directory/tenantGovernance/governancePolicyTemplates/t0'
+        }
+
+        It 'never sends the known-invalid v1.0 POST for the default request shape' {
+            $null = Use-GovernanceSession -Session $script:MasterSession -ScriptBlock {
+                New-GovernanceRequest -GovernedTenantId $script:MemberId -TemplateId 't0'
+            }
+
+            @($script:Posts | Where-Object { $_.Uri -eq $script:RequestsEndpoint }).Count | Should -Be 0
+            @($script:Posts | Where-Object { $_.Body.Contains('tenantGovernancePolicyTemplate@odata.bind') }).Count |
+                Should -Be 0
+        }
+
+        It 'keeps the historical v1.0 shape available on explicit request' {
+            $result = Use-GovernanceSession -Session $script:MasterSession -ScriptBlock {
+                New-GovernanceRequest -GovernedTenantId $script:MemberId -TemplateId 't0' -RequestShape 'V1PolicyTemplateBinding'
+            }
+
+            $result.Api | Should -Be 'v1.0'
+            $script:Posts.Count | Should -Be 1
             $script:Posts[0].Uri | Should -Be $script:RequestsEndpoint
             @($script:Posts[0].Body.Keys) | Should -Be @('governedTenantId', 'tenantGovernancePolicyTemplate@odata.bind')
-            $script:Posts[0].Body['governedTenantId'] | Should -Be $script:MemberId
             $script:Posts[0].Body['tenantGovernancePolicyTemplate@odata.bind'] |
                 Should -Be 'https://graph.microsoft.com/v1.0/directory/tenantGovernance/governancePolicyTemplates/t0'
         }
 
-        It 'falls back once to beta with the beta key and the beta URL when v1.0 fails, and logs the fallback' {
+        It 'falls back once to beta with the beta key and the beta URL when the explicit v1.0 shape fails, and logs the fallback' {
             $script:PostOutcome = @((New-TestGraphError -StatusCode 400 -Code 'BadRequest' -Message 'The governancePolicyTemplateOdata field is required.'))
 
             $result = Use-GovernanceSession -Session $script:MasterSession -ScriptBlock {
-                New-GovernanceRequest -GovernedTenantId $script:MemberId -TemplateId 't0'
+                New-GovernanceRequest -GovernedTenantId $script:MemberId -TemplateId 't0' -RequestShape 'V1PolicyTemplateBinding'
             }
 
             $result.Api | Should -Be 'beta'
@@ -11142,42 +11166,34 @@ Describe 'Phase 2 Graph functions' {
             )
 
             $null = Use-GovernanceSession -Session $script:MasterSession -ScriptBlock {
-                New-GovernanceRequest -GovernedTenantId $script:MemberId -TemplateId 't0'
-                New-GovernanceRequest -GovernedTenantId $script:MemberId -TemplateId 't0'
+                New-GovernanceRequest -GovernedTenantId $script:MemberId -TemplateId 't0' -RequestShape 'V1PolicyTemplateBinding'
+                New-GovernanceRequest -GovernedTenantId $script:MemberId -TemplateId 't0' -RequestShape 'V1PolicyTemplateBinding'
             }
 
             $script:Posts.Count | Should -Be 4
             $visible = @($script:Logged | Where-Object { -not $_.Detail })
-            @($visible | Where-Object { $_.Message -like 'Request über beta angelegt*' }).Count | Should -Be 1
-            @($visible | Where-Object { $_.Message -like 'Request über beta angelegt*' })[0].Symbol | Should -Be 'Info'
+            @($visible | Where-Object { $_.Message -like 'Request über beta angelegt*' }).Count | Should -Be 0
             @($visible | Where-Object { $_.Level -eq 'WARN' }).Count | Should -Be 0
             @($script:Logged | Where-Object { $_.Detail -and $_.Level -eq 'WARN' -and $_.Message -match '^\[GRAPH\] .*mit v1\.0 fehlgeschlagen.*Invalid bind property name.*Rückfall auf beta' }).Count | Should -Be 2
             @($script:Logged | Where-Object { $_.Detail -and $_.Message -eq '[GRAPH] Der Request für das Template t0 wurde über beta angelegt.' }).Count | Should -Be 2
-            $script:BetaNoticeShown | Should -BeTrue
         }
 
-        It 'shows the line about beta again in the next run' {
+        It 'shows no beta notice on the regular beta path and keeps the endpoint trace for the log file' {
             Mock Write-Log { $script:Logged.Add([pscustomobject]@{ Level = if ($Level) { $Level } else { 'INFO' }; Message = $Message; Symbol = $Symbol; Detail = [bool] $Detail }) }
-            $script:BetaNoticeShown = $true
-            $script:PostOutcome = @((New-TestGraphError -StatusCode 400 -Code 'Error' -Message 'v1.0 does not know this request'))
+            $script:BetaNoticeShown = $false
 
             $null = Use-GovernanceSession -Session $script:MasterSession -ScriptBlock {
                 New-GovernanceRequest -GovernedTenantId $script:MemberId -TemplateId 't0'
             }
 
             @($script:Logged | Where-Object { -not $_.Detail -and $_.Message -like 'Request über beta angelegt*' }).Count | Should -Be 0
-
-            $script:BetaNoticeShown = $false
-            $script:PostOutcome = @((New-TestGraphError -StatusCode 400 -Code 'Error' -Message 'v1.0 does not know this request'))
-
-            $null = Use-GovernanceSession -Session $script:MasterSession -ScriptBlock {
-                New-GovernanceRequest -GovernedTenantId $script:MemberId -TemplateId 't0'
-            }
-
-            @($script:Logged | Where-Object { -not $_.Detail -and $_.Message -like 'Request über beta angelegt*' }).Count | Should -Be 1
+            @($script:Logged | Where-Object { -not $_.Detail -and $_.Level -eq 'WARN' }).Count | Should -Be 0
+            $script:BetaNoticeShown | Should -BeFalse
+            $script:Posts.Count | Should -Be 1
+            $script:Posts[0].Uri | Should -Be $script:BetaRequestsEndpoint
         }
 
-        It 'falls back on HTTP <Status> as well' -ForEach @(
+        It 'falls back on HTTP <Status> as well for the explicit v1.0 shape' -ForEach @(
             @{ Status = 400 }
             @{ Status = 404 }
             @{ Status = 415 }
@@ -11185,7 +11201,7 @@ Describe 'Phase 2 Graph functions' {
             $script:PostOutcome = @((New-TestGraphError -StatusCode $Status -Code 'Error' -Message 'v1.0 does not know this request'))
 
             $result = Use-GovernanceSession -Session $script:MasterSession -ScriptBlock {
-                New-GovernanceRequest -GovernedTenantId $script:MemberId -TemplateId 't0'
+                New-GovernanceRequest -GovernedTenantId $script:MemberId -TemplateId 't0' -RequestShape 'V1PolicyTemplateBinding'
             }
 
             $result.Api | Should -Be 'beta'
@@ -11236,7 +11252,6 @@ Describe 'Phase 2 Graph functions' {
 
         It 'reports a refusal by beta as Refused too' {
             $script:PostOutcome = @(
-                (New-TestGraphError -StatusCode 400 -Code 'BadRequest' -Message 'The governancePolicyTemplateOdata field is required.')
                 (New-TestGraphError -StatusCode 409 -Code 'Conflict' -Message 'already exists')
             )
 
@@ -11246,10 +11261,10 @@ Describe 'Phase 2 Graph functions' {
 
             $result.Refused | Should -BeTrue
             $result.Api | Should -Be 'beta'
-            $script:Posts.Count | Should -Be 2
+            $script:Posts.Count | Should -Be 1
         }
 
-        It 'fails with both messages when v1.0 and beta fail' {
+        It 'fails with both messages when the explicit v1.0 shape and beta fail' {
             $script:PostOutcome = @(
                 (New-TestGraphError -StatusCode 400 -Code 'BadRequest' -Message 'v1.0 rejects the request')
                 (New-TestGraphError -StatusCode 400 -Code 'BadRequest' -Message 'beta rejects the request too')
@@ -11257,14 +11272,28 @@ Describe 'Phase 2 Graph functions' {
 
             {
                 Use-GovernanceSession -Session $script:MasterSession -ScriptBlock {
-                    New-GovernanceRequest -GovernedTenantId $script:MemberId -TemplateId 't0'
+                    New-GovernanceRequest -GovernedTenantId $script:MemberId -TemplateId 't0' -RequestShape 'V1PolicyTemplateBinding'
                 }
             } | Should -Throw -ExpectedMessage '*weder mit v1.0 noch mit beta*v1.0 rejects the request*beta rejects the request too*'
 
             $script:Posts.Count | Should -Be 2
         }
 
-        It 'sends no second request after a server error of v1.0 when that request exists' {
+        It 'fails with the beta message when the regular beta path fails' {
+            $script:PostOutcome = @(
+                (New-TestGraphError -StatusCode 400 -Code 'BadRequest' -Message 'beta rejects the request')
+            )
+
+            {
+                Use-GovernanceSession -Session $script:MasterSession -ScriptBlock {
+                    New-GovernanceRequest -GovernedTenantId $script:MemberId -TemplateId 't0'
+                }
+            } | Should -Throw -ExpectedMessage '*beta rejects the request*'
+
+            $script:Posts.Count | Should -Be 1
+        }
+
+        It 'sends no second request after a server error of beta when that request exists' {
             $script:PostOutcome = @((New-TestGraphError -StatusCode 502 -Code 'BadGateway' -Message 'Bad gateway'))
             Mock Get-GovernanceRequest { ConvertTo-GovernanceRequestObject -Item (New-RawRequest -Id 'req-9' -PolicyId 't0' -Version 3) }
 
@@ -11273,7 +11302,7 @@ Describe 'Phase 2 Graph functions' {
             }
 
             $result.Request.Id | Should -Be 'req-9'
-            $result.Api | Should -Be 'v1.0'
+            $result.Api | Should -Be 'beta'
             $script:Posts.Count | Should -Be 1
             Should -Invoke Get-GovernanceRequest -Times 1 -Exactly -ParameterFilter {
                 $Kind -eq 'Master' -and $GoverningTenantId -eq $script:MasterId -and $GovernedTenantId -eq $script:MemberId -and $PendingOnly
@@ -11304,25 +11333,33 @@ Describe 'Phase 2 Graph functions' {
             $script:Posts.Count | Should -Be 1
         }
 
-        It 'falls back to beta after a server error of v1.0 when no such request exists' {
-            $script:PostOutcome = @((New-TestGraphError -StatusCode 500 -Code 'InternalServerError' -Message 'Internal server error'))
+        It 'falls back to beta after a server error of the explicit v1.0 shape when no such request exists' {
+            $script:PostOutcome = @(
+                (New-TestGraphError -StatusCode 500 -Code 'InternalServerError' -Message 'Internal server error')
+                (New-RawRequest -Id 'req-1' -PolicyId 't0' -Version 3)
+            )
             Mock Get-GovernanceRequest { ConvertTo-GovernanceRequestObject -Item (New-RawRequest -Id 'req-9' -PolicyId 'another-template') }
 
             $result = Use-GovernanceSession -Session $script:MasterSession -ScriptBlock {
-                New-GovernanceRequest -GovernedTenantId $script:MemberId -TemplateId 't0'
+                New-GovernanceRequest -GovernedTenantId $script:MemberId -TemplateId 't0' -RequestShape 'V1PolicyTemplateBinding'
             }
 
             $result.Api | Should -Be 'beta'
             $script:Posts.Count | Should -Be 2
         }
 
-        It 'does not look for an existing request after a client error of v1.0' {
+        It 'does not look for an existing request after a client error of beta' {
             $script:PostOutcome = @((New-TestGraphError -StatusCode 400 -Code 'BadRequest' -Message 'Bad request'))
             Mock Get-GovernanceRequest {}
 
-            Use-GovernanceSession -Session $script:MasterSession -ScriptBlock {
-                New-GovernanceRequest -GovernedTenantId $script:MemberId -TemplateId 't0'
-            } | Out-Null
+            try {
+                Use-GovernanceSession -Session $script:MasterSession -ScriptBlock {
+                    New-GovernanceRequest -GovernedTenantId $script:MemberId -TemplateId 't0'
+                } | Out-Null
+            }
+            catch {
+                $null = $_
+            }
 
             Should -Invoke Get-GovernanceRequest -Times 0 -Exactly
         }
@@ -11355,7 +11392,6 @@ Describe 'Phase 2 Graph functions' {
             $token = New-SignInToken
             $script:PostOutcome = @(
                 (New-TestGraphError -StatusCode 400 -Code 'BadRequest' -Message "Anfrage mit Bearer $token abgelehnt")
-                (New-TestGraphError -StatusCode 400 -Code 'BadRequest' -Message "beta mit Bearer $token abgelehnt")
             )
             $failure = $null
 
@@ -12278,7 +12314,7 @@ Describe 'Invoke-MemberPhase2' {
         Should -Invoke New-GovernanceRequest -Times 0 -Exactly
         Should -Invoke Approve-GovernanceRequest -Times 0 -Exactly
         Should -Invoke Assert-SessionLifetime -Times 0 -Exactly
-        $post = "WhatIf:   POST $($script:RequestsEndpoint) mit governedTenantId $($script:MemberId) und tenantGovernancePolicyTemplate@odata.bind $($script:PolicyTemplatesEndpoint)/t0 (Template 'Bnk-Tier0-01', Version 3, Missing)."
+        $post = "WhatIf:   POST $($script:BetaRequestsEndpoint) mit governedTenantId $($script:MemberId) und governancePolicyTemplate@odata.bind $($script:BetaPolicyTemplatesEndpoint)/t0 (Template 'Bnk-Tier0-01', Version 3, Missing)."
         @($script:Logged | Where-Object { $_.Message -eq $post }).Count | Should -Be 1
         @($script:Logged | Where-Object { $_.Message -like "WhatIf:   POST * (Template 'Bnk-Tier1-01', Version 5, Missing)." }).Count | Should -Be 1
         @($script:Logged | Where-Object { $_.Message -like 'WhatIf:   Danach würde jeder Request im Member angenommen*' }).Count | Should -Be 1
@@ -14767,11 +14803,11 @@ Describe 'Invoke-HandshakeBatch' {
             $posts.Count | Should -Be 2
             $posts.Kind | Should -Be @('Master', 'Master')
             $posts.TenantId | Should -Be @($script:MasterId, $script:MasterId)
-            $posts.Api | Should -Be @('v1.0', 'v1.0')
+            $posts.Api | Should -Be @('beta', 'beta')
             $bodies = @($posts | ForEach-Object { $_.Body | ConvertFrom-Json })
             $bodies.governedTenantId | Should -Be @($script:Member.Id, $script:Member.Id)
-            $bodies[0].'tenantGovernancePolicyTemplate@odata.bind' | Should -Be 'https://graph.microsoft.com/v1.0/directory/tenantGovernance/governancePolicyTemplates/tpl-b0'
-            $bodies[1].'tenantGovernancePolicyTemplate@odata.bind' | Should -Be 'https://graph.microsoft.com/v1.0/directory/tenantGovernance/governancePolicyTemplates/tpl-b1'
+            $bodies[0].'governancePolicyTemplate@odata.bind' | Should -Be 'https://graph.microsoft.com/beta/directory/tenantGovernance/governancePolicyTemplates/tpl-b0'
+            $bodies[1].'governancePolicyTemplate@odata.bind' | Should -Be 'https://graph.microsoft.com/beta/directory/tenantGovernance/governancePolicyTemplates/tpl-b1'
 
             $patches = Get-Patches
             $patches.Count | Should -Be 2
@@ -14839,7 +14875,7 @@ Describe 'Invoke-HandshakeBatch' {
             Get-Counts -Result $results[0] | Should -Be @(0, 1, 1, 0, 0, 0)
             $posts = Get-Posts
             $posts.Count | Should -Be 1
-            ($posts[0].Body | ConvertFrom-Json).'tenantGovernancePolicyTemplate@odata.bind' | Should -BeLike '*/tpl-b0'
+            ($posts[0].Body | ConvertFrom-Json).'governancePolicyTemplate@odata.bind' | Should -BeLike '*/tpl-b0'
             (Get-Patches).Count | Should -Be 1
             @($script:Master.NewRelationships | ForEach-Object { $_.Item.policySnapshot.version }) | Should -Be @(3)
         }
@@ -14902,7 +14938,7 @@ Describe 'Invoke-HandshakeBatch' {
             $results[0].Message | Should -BeLike 'Phase 2 abgeschlossen: Created 2, *'
             $posts = Get-Posts
             $posts.Count | Should -Be 1
-            ($posts[0].Body | ConvertFrom-Json).'tenantGovernancePolicyTemplate@odata.bind' | Should -BeLike '*/tpl-b1'
+            ($posts[0].Body | ConvertFrom-Json).'governancePolicyTemplate@odata.bind' | Should -BeLike '*/tpl-b1'
             $patches = Get-Patches
             $patches.Count | Should -Be 2
             @($patches | Where-Object { $_.Path -like "*$($pending.id)" }).Count | Should -Be 1
@@ -14974,18 +15010,16 @@ Describe 'Invoke-HandshakeBatch' {
             Get-Counts -Result $results[0] | Should -Be @(1, 0, 0, 0, 0, 0)
             $posts = Get-Posts
             $posts.Count | Should -Be 1
-            ($posts[0].Body | ConvertFrom-Json).'tenantGovernancePolicyTemplate@odata.bind' | Should -BeLike '*/tpl-a0'
+            ($posts[0].Body | ConvertFrom-Json).'governancePolicyTemplate@odata.bind' | Should -BeLike '*/tpl-a0'
         }
 
-        It 'falls back to beta for every request when v1.0 fails, logs the fallback and reaches Ready' {
-            $script:Master.RequestsRejectV1 = $true
-
+        It 'uses the beta endpoint for every request and never sends a v1.0 attempt' {
             $results = Invoke-TestBatch -Member @('member1.example.com') -Option $script:Option
 
             $results[0].Status | Should -Be 'Ready'
             Get-Counts -Result $results[0] | Should -Be @(2, 0, 0, 0, 0, 0)
             $posts = Get-Posts
-            $posts.Api | Should -Be @('v1.0', 'beta', 'v1.0', 'beta')
+            $posts.Api | Should -Be @('beta', 'beta')
             $betaBodies = @($posts | Where-Object { $_.Api -eq 'beta' } | ForEach-Object { $_.Body | ConvertFrom-Json })
             $betaBodies[0].'governancePolicyTemplate@odata.bind' | Should -Be 'https://graph.microsoft.com/beta/directory/tenantGovernance/governancePolicyTemplates/tpl-b0'
             $betaBodies[1].'governancePolicyTemplate@odata.bind' | Should -Be 'https://graph.microsoft.com/beta/directory/tenantGovernance/governancePolicyTemplates/tpl-b1'
@@ -14993,7 +15027,7 @@ Describe 'Invoke-HandshakeBatch' {
                 'https://graph.microsoft.com/beta/directory/tenantGovernance/governanceRequests'
                 'https://graph.microsoft.com/beta/directory/tenantGovernance/governanceRequests'
             )
-            @($script:Logged | Where-Object { $_.Level -eq 'WARN' -and $_.Message -like '*mit v1.0 fehlgeschlagen*Rückfall auf beta*' }).Count | Should -Be 2
+            @($script:Logged | Where-Object { $_.Level -eq 'WARN' -and $_.Message -like '*mit v1.0 fehlgeschlagen*Rückfall auf beta*' }).Count | Should -Be 0
             $script:World.Requests.Count | Should -Be 2
             (Get-Patches).Count | Should -Be 2
         }
@@ -15081,8 +15115,8 @@ Describe 'Invoke-HandshakeBatch' {
             (Get-WriteCalls).Count | Should -Be 0
             $script:World.Requests.Count | Should -Be 0
             $lines = @($script:Logged | ForEach-Object { $_.Message })
-            @($lines | Where-Object { $_ -eq "WhatIf:   POST $($script:RequestsEndpoint) mit governedTenantId $($script:Member.Id) und tenantGovernancePolicyTemplate@odata.bind $($script:PolicyTemplatesEndpoint)/tpl-b0 (Template 'Bnk-Tier0-01', Version 3, Missing)." }).Count | Should -Be 1
-            @($lines | Where-Object { $_ -eq "WhatIf:   POST $($script:RequestsEndpoint) mit governedTenantId $($script:Member.Id) und tenantGovernancePolicyTemplate@odata.bind $($script:PolicyTemplatesEndpoint)/tpl-b1 (Template 'Bnk-Tier1-01', Version 5, Missing)." }).Count | Should -Be 1
+            @($lines | Where-Object { $_ -eq "WhatIf:   POST $($script:BetaRequestsEndpoint) mit governedTenantId $($script:Member.Id) und governancePolicyTemplate@odata.bind $($script:BetaPolicyTemplatesEndpoint)/tpl-b0 (Template 'Bnk-Tier0-01', Version 3, Missing)." }).Count | Should -Be 1
+            @($lines | Where-Object { $_ -eq "WhatIf:   POST $($script:BetaRequestsEndpoint) mit governedTenantId $($script:Member.Id) und governancePolicyTemplate@odata.bind $($script:BetaPolicyTemplatesEndpoint)/tpl-b1 (Template 'Bnk-Tier1-01', Version 5, Missing)." }).Count | Should -Be 1
             @($lines | Where-Object { $_ -eq 'WhatIf: Es wurden nur Anmeldungen und lesende Aufrufe ausgeführt; keine Rolle aktiviert, keine Einladung gesendet, keine Requests angelegt oder angenommen.' }).Count | Should -Be 1
         }
 
@@ -15103,8 +15137,8 @@ Describe 'Invoke-HandshakeBatch' {
 
             $results[0].Status | Should -Be 'Failed'
             Get-Counts -Result $results[0] | Should -Be @(0, 0, 0, 0, 0, 0)
-            $results[0].Message | Should -BeLike "*'Bnk-Tier0-01' konnte nicht angelegt werden*weder mit v1.0 noch mit beta*Die übrigen 1 Template(s) wurden nicht bearbeitet.*"
-            (Get-Posts).Api | Should -Be @('v1.0', 'beta')
+            $results[0].Message | Should -BeLike "*'Bnk-Tier0-01' konnte nicht angelegt werden*Serverfehler*Die übrigen 1 Template(s) wurden nicht bearbeitet.*"
+            (Get-Posts).Api | Should -Be @('beta')
             (Get-Patches).Count | Should -Be 0
         }
 
@@ -17771,6 +17805,7 @@ Describe 'Maintenance comparison assessment contract' {
                 })
             return $script:AssessmentTemplate
         }
+        Mock Get-GovernanceCompleteGraphCollection { [pscustomobject]@{ Items = @($script:AssessmentRelationship); Complete = $true; Error = ""; NextLinkRepeated = $false; PageCount = 1 } }
         Mock Get-GovernanceRequest { @() }
         Mock Invoke-Graph { throw 'Configured identity lookup must remain local.' }
 
@@ -17784,7 +17819,7 @@ Describe 'Maintenance comparison assessment contract' {
         $result.MemberName | Should -BeExactly 'Member002'
         $result.Assessments[0].MemberName | Should -BeExactly 'Member002'
         Should -Invoke Get-GovernanceConfiguredMemberMetadata -Times 1 -Exactly
-        Should -Invoke Get-AllGovernanceRelationship -Times 1 -Exactly
+        Should -Invoke Get-GovernanceCompleteGraphCollection -Times 1 -Exactly
         Should -Invoke Get-ManagedTemplate -Times 1 -Exactly
         Should -Invoke Get-GovernanceRequest -Times 1 -Exactly
         Should -Invoke Invoke-Graph -Times 0 -Exactly
@@ -19188,7 +19223,7 @@ Describe 'Governance maintenance update planning and execution' {
                 $plan[0].Items[0].Reason | Should -Match 'Tenant.*Template.*Status.*Desired-Version'
             }
 
-            It 'preserves separate safe v1 and beta correlation metadata when strict creation fails' {
+            It 'preserves separate safe v1 and beta correlation metadata when the explicit v1.0 shape fails' {
                 $v1Error = New-TestGraphError -StatusCode 400 -Code 'V1Failed' -Message 'v1 failed'
                 $v1Error.Exception.Data['GraphRequestId'] = 'v1-request-id'
                 $v1Error.Exception.Data['GraphClientRequestId'] = 'v1-client-request-id'
@@ -19216,6 +19251,7 @@ Describe 'Governance maintenance update planning and execution' {
                             -GovernedTenantId $script:MemberId `
                             -TemplateId 'update-template' `
                             -ExpectedVersion 3 `
+                            -RequestShape 'V1PolicyTemplateBinding' `
                             -PreserveFailureContext
                     }
                 }
@@ -19235,6 +19271,41 @@ Describe 'Governance maintenance update planning and execution' {
                 $record.RequestId | Should -BeExactly 'beta-request-id'
                 $record.ClientRequestId | Should -BeExactly 'beta-client-request-id'
                 Should -Invoke Invoke-Graph -Times 2 -Exactly -ParameterFilter {
+                    $Method -eq 'POST'
+                }
+            }
+
+            It 'preserves the beta correlation metadata when the regular beta path fails' {
+                $betaError = New-TestGraphError -StatusCode 400 -Code 'BetaFailed' -Message 'beta failed'
+                $betaError.Exception.Data['GraphRequestId'] = 'beta-request-id'
+                $betaError.Exception.Data['GraphClientRequestId'] = 'beta-client-request-id'
+                Mock Invoke-Graph { throw $betaError }
+                $session = New-TestSession -Kind Master
+                $caught = $null
+
+                try {
+                    $null = Use-GovernanceSession -Session $session -ScriptBlock {
+                        New-GovernanceRequest `
+                            -GovernedTenantId $script:MemberId `
+                            -TemplateId 'update-template' `
+                            -ExpectedVersion 3 `
+                            -PreserveFailureContext
+                    }
+                }
+                catch {
+                    $caught = $_
+                }
+
+                $caught | Should -Not -BeNullOrEmpty
+                $record = New-GovernanceDiagnosticRecord `
+                    -ErrorRecord $caught `
+                    -Operation 'Governance-Request-Erstellung' `
+                    -BusinessStep 'Wartungsaktualisierung' `
+                    -Tenant 'member.example.com'
+                $record.V1HttpStatusCode | Should -Be 0
+                $record.RequestId | Should -BeExactly 'beta-request-id'
+                $record.ClientRequestId | Should -BeExactly 'beta-client-request-id'
+                Should -Invoke Invoke-Graph -Times 1 -Exactly -ParameterFilter {
                     $Method -eq 'POST'
                 }
             }
@@ -19478,7 +19549,7 @@ Describe 'Governance maintenance update planning and execution' {
                 $script:NoWorkPlan = @(New-UpdatePlan -Member $member -Item @($current))
                 Mock Get-GovernanceMaintenanceMemberMetadata { @($member) }
                 Mock Invoke-GovernanceMaintenanceAssessment { @() }
-                Mock Get-AllGovernanceRelationship { @() }
+        Mock Get-GovernanceCompleteGraphCollection { [pscustomobject]@{ Items = @(); Complete = $true; Error = ""; NextLinkRepeated = $false; PageCount = 1 } }
                 Mock New-GovernanceMaintenanceUpdatePlan { $script:NoWorkPlan }
                 Mock Write-GovernanceMaintenanceUpdatePlan {}
                 Mock Read-GovernanceUpdatePlanDecision { throw 'No-work must not request plan confirmation.' }
@@ -19500,7 +19571,7 @@ Describe 'Governance maintenance update planning and execution' {
 
                 $result.Count | Should -Be 1
                 $result[0].Status | Should -BeExactly 'Current'
-                Should -Invoke Get-AllGovernanceRelationship -Times 1 -Exactly
+                Should -Invoke Get-GovernanceCompleteGraphCollection -Times 1 -Exactly
                 Should -Invoke Read-GovernanceUpdatePlanDecision -Times 0 -Exactly
                 Should -Invoke Invoke-GovernanceMaintenanceRequestCreation -Times 0 -Exactly
                 Should -Invoke Invoke-MemberGovernanceOperation -Times 0 -Exactly
@@ -19520,7 +19591,7 @@ Describe 'Governance maintenance update planning and execution' {
                 $script:AbortPlan = @(New-UpdatePlan -Member $member -Item @($pending))
                 Mock Get-GovernanceMaintenanceMemberMetadata { @($member) }
                 Mock Invoke-GovernanceMaintenanceAssessment { @() }
-                Mock Get-AllGovernanceRelationship { @() }
+        Mock Get-GovernanceCompleteGraphCollection { [pscustomobject]@{ Items = @(); Complete = $true; Error = ""; NextLinkRepeated = $false; PageCount = 1 } }
                 Mock New-GovernanceMaintenanceUpdatePlan { $script:AbortPlan }
                 Mock Write-GovernanceMaintenanceUpdatePlan {}
                 Mock Read-GovernanceUpdatePlanDecision { 'Abort' }
@@ -19589,7 +19660,7 @@ Describe 'Governance maintenance update planning and execution' {
                 $script:StopMemberCalls = 0
                 Mock Get-GovernanceMaintenanceMemberMetadata { @($memberOne, $memberTwo) }
                 Mock Invoke-GovernanceMaintenanceAssessment { @() }
-                Mock Get-AllGovernanceRelationship { @() }
+        Mock Get-GovernanceCompleteGraphCollection { [pscustomobject]@{ Items = @(); Complete = $true; Error = ""; NextLinkRepeated = $false; PageCount = 1 } }
                 Mock New-GovernanceMaintenanceUpdatePlan { $script:StopPlans }
                 Mock Write-GovernanceMaintenanceUpdatePlan {}
                 Mock Read-GovernanceUpdatePlanDecision { 'Continue' }
@@ -19787,7 +19858,7 @@ Describe 'Governance maintenance update planning and execution' {
                 )
                 Mock Get-GovernanceMaintenanceMemberMetadata { $configured }
                 Mock Invoke-GovernanceMaintenanceAssessment { @() }
-                Mock Get-AllGovernanceRelationship { @() }
+        Mock Get-GovernanceCompleteGraphCollection { [pscustomobject]@{ Items = @(); Complete = $true; Error = ""; NextLinkRepeated = $false; PageCount = 1 } }
                 Mock New-GovernanceMaintenanceUpdatePlan { $script:InconsistentPlans }
                 Mock Read-GovernanceUpdatePlanDecision { throw 'An inconsistent plan must not offer [F].' }
                 Mock Invoke-GovernanceMaintenanceRequestCreation { throw 'No request may be created.' }
@@ -20076,7 +20147,7 @@ Describe 'Governance maintenance update planning and execution' {
                 $script:LiveAssessment = $fixture.Assessment
                 $script:AssessmentInventory = @()
                 Mock Get-GovernanceMaintenanceMemberMetadata { @($fixture.Member) }
-                Mock Get-AllGovernanceRelationship { $script:LiveInventory }
+        Mock Get-GovernanceCompleteGraphCollection { [pscustomobject]@{ Items = @($script:LiveInventory); Complete = $true; Error = ""; NextLinkRepeated = $false; PageCount = 1 } }
                 Mock Invoke-GovernanceMaintenanceAssessment {
                     $script:AssessmentInventory = @($PrefetchedRelationship)
                     @($script:LiveAssessment)
@@ -20114,7 +20185,7 @@ Describe 'Governance maintenance update planning and execution' {
                 $tier0.AcceptedRequestLifecycleStates |
                     Should -Be @('HistoricalAcceptedTerminated', 'HistoricalAcceptedTerminated')
                 @($script:AssessmentInventory).Count | Should -Be 6
-                Should -Invoke Get-AllGovernanceRelationship -Times 1 -Exactly
+                Should -Invoke Get-GovernanceCompleteGraphCollection -Times 1 -Exactly
                 Should -Invoke Invoke-GovernanceMaintenanceAssessment -Times 1 -Exactly
                 Should -Invoke Invoke-GovernanceMaintenanceRequestCreation -Times 0 -Exactly
                 Should -Invoke Invoke-MemberGovernanceOperation -Times 0 -Exactly

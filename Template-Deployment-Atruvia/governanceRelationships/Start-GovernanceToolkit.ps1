@@ -1771,6 +1771,8 @@ function Invoke-GovernanceComparisonMenuOperation {
     }
 
     $relationshipInventory = $null
+    $relationshipInventoryComplete = $false
+    $relationshipInventoryIssue = ''
 
     while ($true) {
         $scope = Read-GovernanceComparisonScope -HostUi $HostUi
@@ -1786,11 +1788,34 @@ function Invoke-GovernanceComparisonMenuOperation {
         }
 
         if ($null -eq $relationshipInventory) {
+            # Vollständiger Beziehungsbestand mit Paginierungsnachweis. Die Vollständigkeit wird aus Complete und Error
+            # abgeleitet und nie angenommen; sie wird an den Vergleich als Beleg weitergereicht.
+            $relationshipRead = Use-GovernanceSession -Session $sessionContext.MasterSession -ScriptBlock {
+                Get-GovernanceCompleteGraphCollection -Uri $script:RelationshipsEndpoint
+            }
+            # Nur Beziehungen mit ausdrücklich anderem Governing Tenant werden verworfen; ein fehlendes Feld bleibt
+            # erhalten, damit die bestehende Auswertung unverändert weiterarbeitet.
             $relationshipInventory = @(
-                Use-GovernanceSession -Session $sessionContext.MasterSession -ScriptBlock {
-                    Get-AllGovernanceRelationship -GoverningTenantId $sessionContext.MasterSession.TenantId
-                }
+                $relationshipRead.Items |
+                    Where-Object {
+                        if ($null -eq $_) {
+                            return $false
+                        }
+
+                        $entryGoverningId = [string] (Get-SafeProperty -InputObject $_ -Name 'governingTenantId')
+
+                        return (
+                            [string]::IsNullOrWhiteSpace($entryGoverningId) -or
+                            [string]::Equals(
+                                $entryGoverningId,
+                                [string] $sessionContext.MasterSession.TenantId,
+                                [System.StringComparison]::OrdinalIgnoreCase
+                            )
+                        )
+                    }
             )
+            $relationshipInventoryComplete = [bool] $relationshipRead.Complete
+            $relationshipInventoryIssue = [string] $relationshipRead.Error
         }
 
         $activeRelationshipTenantIds = [System.Collections.Generic.HashSet[string]]::new(
@@ -1877,6 +1902,10 @@ function Invoke-GovernanceComparisonMenuOperation {
         $callParams.AssessmentContract = $true
         $callParams.PrefetchedRelationship = $relationshipInventory
         $callParams.PrefetchedMember = $selectedMembers
+        # Der Paginierungsnachweis wird ausdrücklich mitgegeben; ohne ihn unterdrückt der Vergleich die
+        # UntrackedTenant-Einstufung, statt Vollständigkeit anzunehmen.
+        $callParams.RelationshipInventoryComplete = [bool] $relationshipInventoryComplete
+        $callParams.RelationshipInventoryIssue = [string] $relationshipInventoryIssue
 
         if ($null -ne $selectedMember) {
             $callParams.GovernedTenantFqdn = [string] $selectedMember.MemberTenantFqdn
@@ -2082,6 +2111,8 @@ function Invoke-GovernanceUpdateMenuOperation {
     }
 
     $relationshipInventory = $null
+    $relationshipInventoryComplete = $false
+    $relationshipInventoryIssue = ''
 
     while ($true) {
         $scope = Read-GovernanceUpdateScope -HostUi $HostUi
@@ -2097,11 +2128,34 @@ function Invoke-GovernanceUpdateMenuOperation {
         }
 
         if ($null -eq $relationshipInventory) {
+            # Vollständiger Beziehungsbestand mit Paginierungsnachweis. Die Vollständigkeit wird aus Complete und Error
+            # abgeleitet und nie angenommen; sie wird an den Vergleich als Beleg weitergereicht.
+            $relationshipRead = Use-GovernanceSession -Session $sessionContext.MasterSession -ScriptBlock {
+                Get-GovernanceCompleteGraphCollection -Uri $script:RelationshipsEndpoint
+            }
+            # Nur Beziehungen mit ausdrücklich anderem Governing Tenant werden verworfen; ein fehlendes Feld bleibt
+            # erhalten, damit die bestehende Auswertung unverändert weiterarbeitet.
             $relationshipInventory = @(
-                Use-GovernanceSession -Session $sessionContext.MasterSession -ScriptBlock {
-                    Get-AllGovernanceRelationship -GoverningTenantId $sessionContext.MasterSession.TenantId
-                }
+                $relationshipRead.Items |
+                    Where-Object {
+                        if ($null -eq $_) {
+                            return $false
+                        }
+
+                        $entryGoverningId = [string] (Get-SafeProperty -InputObject $_ -Name 'governingTenantId')
+
+                        return (
+                            [string]::IsNullOrWhiteSpace($entryGoverningId) -or
+                            [string]::Equals(
+                                $entryGoverningId,
+                                [string] $sessionContext.MasterSession.TenantId,
+                                [System.StringComparison]::OrdinalIgnoreCase
+                            )
+                        )
+                    }
             )
+            $relationshipInventoryComplete = [bool] $relationshipRead.Complete
+            $relationshipInventoryIssue = [string] $relationshipRead.Error
         }
 
         $activeTenantIds = [System.Collections.Generic.HashSet[string]]::new(
@@ -2174,6 +2228,10 @@ function Invoke-GovernanceUpdateMenuOperation {
         $callParams.GoverningTenantFqdn = $MasterFqdn
         $callParams.ConfigurationPath = $ConfigPath
         $callParams.PrefetchedRelationship = $relationshipInventory
+        # Der Paginierungsnachweis wird ausdrücklich mitgegeben; ohne ihn unterdrückt der Vergleich die
+        # UntrackedTenant-Einstufung, statt Vollständigkeit anzunehmen.
+        $callParams.RelationshipInventoryComplete = [bool] $relationshipInventoryComplete
+        $callParams.RelationshipInventoryIssue = [string] $relationshipInventoryIssue
 
         if ($null -ne $selectedMember) {
             $callParams.GovernedTenantFqdn = [string] $selectedMember.MemberTenantFqdn
@@ -2949,11 +3007,13 @@ function Start-GovernanceToolkitSession {
                         $completionParameters.Context = Get-SafeProperty -InputObject $outcome -Name 'DetailContext'
                     }
 
-                    # [B] Template bereitstellen gehört ausschließlich zur sichtbaren Option [2]. Das bereits vollständig
-                    # gelesene Inventar wird unverändert weitergereicht; die Auswahl löst keinen Graph-Aufruf, keine
+                    # [B] Nicht nachverfolgte Templates bereitstellen gehört ausschließlich zur sichtbaren Option [2]. Das
+                    # bereits vollständig gelesene Inventar wird unverändert weitergereicht; die Auswahl löst keine
                     # Anmeldung und keine PIM-Aktivierung aus. Konfigurierte Member und Tenant-Gruppen stammen aus dem
-                    # bereits geladenen Sitzungskontext; der Onboarding-Zustand wird nur verwendet, wenn er in diesem
-                    # Lauf bereits autoritativ ermittelt wurde.
+                    # bereits geladenen Sitzungskontext. Der autoritative Onboarding-Zustand wird aus dem vollständigen
+                    # Master001-Beziehungsbestand abgeleitet; dieser wird erst bei der ersten Zielauswahl gelesen und
+                    # danach aus dem Sitzungszwischenspeicher bedient. Dadurch entsteht kein Graph-Aufruf, solange der
+                    # Operator den Bereitstellungsumfang nicht öffnet, und kein vorheriger Lauf von Option [1] ist nötig.
                     if ($choice -eq '2') {
                         $completionParameters.DeploymentTemplate = [object[]] @($outcome.Output)
                         $completionParameters.DeploymentConfiguredMember = [object[]] @(
@@ -2962,9 +3022,18 @@ function Start-GovernanceToolkitSession {
                         $completionParameters.DeploymentTenantGroup = [object[]] @(
                             Get-GovernanceTemplateDeploymentTenantGroup -SessionContext $sessionContext
                         )
-                        $completionParameters.DeploymentOnboardingCandidate = [object[]] @(
-                            Get-SafeArray -InputObject $sessionContext -Name 'OnboardingCandidates'
-                        )
+                        $completionParameters.DeploymentSessionContext = $sessionContext
+                    }
+
+                    # Die erfolgreichen, rein lesenden Operationen [2], [3] und [4] zeigen ihre vollständige Ausgabe
+                    # bereits unmittelbar davor. Der redundante Abschlussblock entfällt deshalb; die gemeinsame
+                    # Navigationsschleife bleibt unverändert und bietet weiterhin [B], [D] und [H] an. Option [4] ist
+                    # hier ausdrücklich enthalten, weil der Vergleichsbericht bereits Memberzähler, Handlungsbedarf,
+                    # Ausnahmebefunde und den UntrackedTenant-Befund vollständig zeigt; ein zweiter Abschlussblock
+                    # würde dieselben Angaben wiederholen. Fehlerhafte oder unvollständige Läufe erreichen diesen Zweig
+                    # nicht, weil sie über den bestehenden Fehlerdialog mit Diagnosedetails laufen.
+                    if ($choice -in @('2', '3', '4')) {
+                        $completionParameters.Compact = $true
                     }
 
                     Show-GovernanceOperationCompletion @completionParameters

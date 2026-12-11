@@ -637,12 +637,23 @@ function Get-GovernanceConfiguredMemberMetadata {
             }
 
             $strictMember = $strictByFqdn[$fqdn]
+            # Die kanonische Tenant-ID stammt aus dem strikten Loader, der sie bereits fallunabhängig vereinheitlicht und
+            # widersprüchliche Werte als mehrdeutig kennzeichnet. Der Rohwert der Gruppe bleibt nur Rückfall für den Fall,
+            # dass der strikte Eintrag fehlt; so geht eine bereits aufgelöste Identität nie verloren.
+            $strictTenantId = ([string] (Get-SafeProperty -InputObject $strictMember -Name 'TenantId')).Trim()
+            $configuredTenantId = if (-not [string]::IsNullOrWhiteSpace($strictTenantId)) {
+                $strictTenantId
+            }
+            else {
+                ([string] $entry.TenantId).Trim()
+            }
             $members.Add([pscustomobject]@{
                     Order                 = $members.Count + 1
                     MemberName            = $memberName
                     MemberTenantFqdn      = $fqdn
                     TenantPrimaryDomain   = $fqdn
-                    TenantId              = ([string] $entry.TenantId).Trim()
+                    TenantId              = $configuredTenantId
+                    MemberTenantId        = $configuredTenantId
                     Group                 = [string] $group.Name
                     Prefix                = [string] $group.Prefix
                     Groups                = [string[]] $strictMember.Groups

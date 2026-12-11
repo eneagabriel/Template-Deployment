@@ -711,7 +711,7 @@ function Invoke-MgGraphRequest {
     Die HTTP-Methode des Graph-Aufrufs: GET (lesend), POST (anlegen/aktivieren) oder PATCH (annehmen/beenden).
 
     .PARAMETER Uri
-    Die vollständige Microsoft-Graph-URL (v1.0; bei einmaligem Request-Rückfall in New-GovernanceRequest beta).
+    Die vollständige Microsoft-Graph-URL (v1.0; beim Anlegen eines Governance Requests in New-GovernanceRequest beta).
 
     .PARAMETER Body
     Optionaler Anfragekörper für POST oder PATCH; Objekte werden bis Tiefe 30 nach JSON serialisiert.

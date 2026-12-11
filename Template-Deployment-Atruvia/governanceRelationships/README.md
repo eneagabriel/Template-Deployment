@@ -433,146 +433,282 @@ Mit `-Diagnostic` erscheint zusätzlich die technische Ausführungsspur (Authent
 
 Der direkte Aufruf `Get-GovernanceTemplate.ps1` ohne `-TemplateScope` liefert wie bisher nur die verwalteten Templates; `-TemplateScope All` liefert das vollständige Inventar. `-Prefix`, `-GovernedTenantFqdn` und `-Diagnostic` bleiben unverändert.
 
-#### `[B] Template bereitstellen`
+#### Kompaktnavigation ohne Abschlussblock
 
-Nach dem Inventar bietet der Abschlussblock der sichtbaren Option `[2]` zusätzlich `[B] Template bereitstellen` an:
+Die erfolgreiche, rein lesende Inventaroperation `[2]` zeigt ihre vollständige Ausgabe und danach unmittelbar die Navigation. Ein zusätzlicher Block `AUSGABE ABGESCHLOSSEN` mit `Vorgang`, `Ergebnis` und denselben Zählern entfällt, weil das Inventar diese Angaben bereits enthält:
 
 ```text
-AUSGABE ABGESCHLOSSEN
----------------------
-Vorgang: Governance Policy Templates anzeigen
-Ergebnis: Erfolgreich
-Templates gefunden: 7 | Verwaltet: 3 | Nicht nachverfolgt: 3 | System: 1
+TEMPLATE-INVENTAR
+-----------------
+Templates: 7 | Verwaltet: 3 | Nicht nachverfolgt: 3 | System: 1
 
-[B] Template bereitstellen
+VERWALTET (Bnk/Atr/Rss)
+=======================
+Bnk-Tier0-01 | v4 | Rollen: 4 | Apps: 1
+Bnk-Tier1-01 | v2 | Rollen: 2 | Apps: 0
+Bnk-Tier3-01 | v1 | Rollen: 1 | Apps: 0
+
+NICHT NACHVERFOLGT
+==================
+App-Tier1-Demo-AppTemplate-01 | v2 | Rollen: 0 | Apps: 1
+LAB-DirectoryReaders | v1 | Rollen: 1 | Apps: 0
+Nikita´s App | v1 | Rollen: 0 | Apps: 1
+
+SYSTEM (default)
+================
+Default | v5 | Rollen: 1 | Apps: 0
+
+[B] Nicht nachverfolgte Templates bereitstellen
 [D] Ausgabedetails
 [H] Hauptmenü
 ```
 
-`[B]` erscheint ausschließlich bei Option `[2]`; die Optionen `[1]`, `[3]`, `[4]`, `[5]` und `[6]` bleiben unverändert. Die Aktion öffnet eine rein lesende Auswahl nicht nachverfolgter Templates:
+Genau eine Leerzeile trennt die Inventarausgabe von der Navigation; zwischen den Navigationsoptionen steht keine Leerzeile. `[B]` erscheint ausschließlich dann, wenn mindestens ein auswählbares nicht nachverfolgtes Template vorhanden ist. Liegt keines vor, zeigt die Navigation nur `[D] Ausgabedetails` und `[H] Hauptmenü`, und `B` wird als ungültige Eingabe abgewiesen:
+
+```text
+SYSTEM (default)
+================
+Default | v5 | Rollen: 1 | Apps: 0
+
+[D] Ausgabedetails
+[H] Hauptmenü
+```
+
+Dieselbe Kompaktnavigation gilt für die erfolgreiche Beziehungsinventur `[3]`; dort entfallen `AUSGABE ABGESCHLOSSEN`, `Vorgang: Governance-Beziehungen anzeigen`, `Ergebnis: Erfolgreich` und `Beziehungen gefunden: …`. Die Beziehungszähler, der Umfang, der Statusfilter, die konfigurierten und nicht konfigurierten Tenants, die Beziehungs-IDs sowie Template-Namen und -Versionen bleiben unverändert im Inventar sichtbar. `[3]` bietet ausschließlich `[D] Ausgabedetails` und `[H] Hauptmenü` an.
+
+Die Optionen `[1]`, `[4]`, `[5]` und `[6]` behalten ihren Abschlussblock unverändert. Option `[7]` bleibt „In Vorbereitung".
+
+`[D]` öffnet weiterhin die vollständigen Ausgabedetails aus dem bereits ermittelten Ergebnis; es entsteht kein zusätzlicher Graph-Aufruf. `[Z]` kehrt aus den Details zur Kompaktübersicht zurück (`[Z] Zurück zur Übersicht`), `[H]` zum Hauptmenü.
+
+Fehler und unvollständige Inventare behalten ihre Meldungen und Diagnosen. Der Abschlussblock entfällt ausschließlich bei erfolgreich abgeschlossenen Inventaroperationen; ein fehlgeschlagener oder unvollständiger Lesevorgang zeigt weiterhin seinen tatsächlichen Status und behauptet nie ein vollständiges Inventar. Ein erfolgreich gelesenes, aber leeres Inventar ist kein Fehler und zeigt `Templates: 0` beziehungsweise `Beziehungen: 0` mit dem Hinweis, dass keine Einträge vorhanden sind.
+
+#### `[B] Nicht nachverfolgte Templates bereitstellen`
+
+`[B]` erscheint ausschließlich bei Option `[2]` und nur dann, wenn das Inventar mindestens ein auswählbares nicht nachverfolgtes Template enthält; die Optionen `[1]`, `[3]`, `[4]`, `[5]` und `[6]` bieten `[B]` nicht an. Die Auswahlbarkeit wird über die bestehende Funktion `Get-GovernanceTemplateDeploymentCandidate` bestimmt — dieselbe Prüfung, die auch der Auswahlbildschirm verwendet. Ein Template ist nur auswählbar, wenn `TemplateManagementState = UntrackedTemplate` gilt, die Template-ID gültig und eindeutig ist, die Version lesbar ist und die erforderlichen Zuweisungsdaten verfügbar sind. Bei einem unvollständigen Inventar wird `[B]` nicht angeboten; die vorhandene Warnung bleibt sichtbar. Die Aktion öffnet eine rein lesende Auswahl nicht nachverfolgter Templates:
 
 ```text
 TEMPLATE BEREITSTELLEN
 ----------------------
 NICHT NACHVERFOLGTE TEMPLATES
-
 [1] App-Tier1-Demo-AppTemplate-01 | v2
+    Rollen: Keine
+    Anwendung: Demo-AppTemplate-01
+    Berechtigungen:
+      User.Read
+      Directory.Read.All
+      Group.Read.All
 [2] LAB-DirectoryReaders          | v1
+    Rolle: Directory Readers
+    Gruppe: LAB-GOV-DirectoryReaders
+    Anwendungen: Keine
 [3] Nikita´s App                  | v1
-
+    Rollen: Keine
+    Anwendung: Nikita App Registration
+    Berechtigungen:
+      email
+      offline_access
+      openid
+      User.Read
+      AccessReview.Read.All
+      AccessReview.ReadWrite.Membership
+NICHT AUSWÄHLBAR
+Kaputtes Template | Rollen- oder Anwendungszuweisungen sind nicht verfügbar.
 [H] Zurück
 ```
 
-Auswählbar sind ausschließlich Einträge mit `TemplateManagementState = UntrackedTemplate`, gültiger Template-ID, lesbarer Version und verfügbaren Rollen- und Anwendungszuweisungen. `DefaultTemplate`, `MalformedManagedTemplate`, `UnknownTemplateData`, verwaltete Templates sowie Einträge mit ungültiger ID, unlesbarer Version, fehlenden Zuweisungen oder doppelter ID erscheinen im Abschnitt `NICHT AUSWÄHLBAR` mit einem knappen Grund und erhalten keine Nummer. Es wird kein Eintrag stillschweigend entfernt.
+Unter jedem auswählbaren Eintrag zeigt das Toolkit den lesbaren Inhalt des Templates, damit die Auswahl ohne Wechsel in die Ausgabedetails möglich ist. Die Darstellung wird von `Write-GovernanceTemplateDeploymentContent` erzeugt und verwendet ausschließlich die bereits gelesenen Zuweisungsdaten des Inventars:
 
-Eine gültige Nummer wird über die exakte Template-ID aufgelöst, nie über den Anzeigenamen, weil Template-Namen nicht eindeutig sein müssen. Anschließend zeigt das Toolkit die Identität des gewählten Templates:
+- **Rollen** — `Rolle: <Name>` mit der zugehörigen Gruppe als `Gruppe: <Name>`. Bei mehreren Rollen erscheint `Rollen:` mit je einer eingerückten Zeile pro Rolle und einer weiter eingerückten Gruppenzeile. Ohne Rollenzuweisungen steht `Rollen: Keine`; sind die Rollendaten nicht lesbar, steht `Rollen: Nicht verfügbar`.
+- **Anwendungen** — `Anwendung: <Name>` bei genau einer Anwendung, sonst `Anwendungen:` mit je einer eingerückten Zeile pro Anwendung. Ohne Anwendungen steht `Anwendungen: Keine`; sind die Anwendungsdaten nicht lesbar, steht `Anwendungen: Nicht verfügbar`.
+- **Berechtigungen** — bei genau einer Anwendung `Berechtigungen:` mit den eingerückten Berechtigungsnamen, bei mehreren Anwendungen je ein Block `Berechtigungen (<Anwendung>):`. Doppelte Berechtigungsnamen werden je Anwendung ohne Beachtung der Groß-/Kleinschreibung zusammengefasst. Berechtigungen ohne lesbaren Namen werden nicht einzeln aufgelistet, sondern als `N <Anzahl> Berechtigung(en) ohne lesbaren Namen` zusammengefasst.
 
-```text
-TEMPLATE AUSGEWÄHLT
--------------------
-Template: LAB-DirectoryReaders
-Version: 1
-Template-ID: add3c948-da6c-44d0-ba18-92d1c896c95c
-Klassifikation: UntrackedTemplate
+Technische Kennungen wie Template-ID, Anwendungs-ID, Service-Principal-ID und Berechtigungs-ID erscheinen bewusst nicht in der Auswahl; sie bleiben über `[D] Ausgabedetails` verfügbar. Zwischen zwei Templates steht genau eine Leerzeile.
 
-Die Zielauswahl und Bereitstellung werden in einer späteren Aufgabe implementiert.
+Auswählbar sind ausschließlich Einträge mit `TemplateManagementState = UntrackedTemplate`, gültiger Template-ID, lesbarer Version und verfügbaren Rollen- und Anwendungszuweisungen. `DefaultTemplate`, `MalformedManagedTemplate`, `UnknownTemplateData`, verwaltete Templates sowie Einträge mit ungültiger ID, unlesbarer Version, fehlenden Zuweisungen oder doppelter ID erscheinen im Abschnitt `NICHT AUSWÄHLBAR` mit einem knappen Grund und erhalten keine Nummer. Es wird kein Eintrag stillschweigend entfernt. Für nicht auswählbare Einträge wird kein Inhalt gerendert, weil ihre Zuweisungsdaten per Definition nicht belastbar sind.
 
-[W] Zielauswahl
-[Z] Zurück zur Template-Auswahl
-[H] Hauptmenü
-```
+Eine gültige Nummer wird über die exakte Template-ID aufgelöst, nie über den Anzeigenamen, weil Template-Namen nicht eindeutig sein müssen. Nach einer gültigen Auswahl folgt **unmittelbar** der Bereitstellungsumfang; es entsteht kein Zwischenbildschirm `TEMPLATE AUSGEWÄHLT` und keine zusätzliche Bestätigung. Die gewählte Template-Identität bleibt dabei intern über die exakte `TemplateId` erhalten.
 
-Navigation: `B` öffnet die Auswahl, `D` die bestehenden Ausgabedetails, `H` das Hauptmenü. In der Auswahl wählt eine gültige Nummer das Template, `H` kehrt zum Abschlussblock zurück, eine ungültige Nummer wird mit einer knappen Warnung wiederholt und eine leere Eingabe wählt nichts aus. Im Ergebnisbildschirm führt `W` zur Zielauswahl, `Z` zurück zur Template-Auswahl und `H` zum Hauptmenü.
+#### Bereitstellungsumfang: Member-FQDN oder Tenant-Gruppe
 
-Die Auswahl ist in diesem Stand **rein lesend**. Sie verwendet ausschließlich das bereits vollständig gelesene Inventar der abgeschlossenen Option `[2]` und löst keinen weiteren Graph-Aufruf, keine erneute Anmeldung, keine PIM-Aktivierung und keine erneute Skriptausführung aus. Es entsteht kein Bereitstellungsplan, kein Governance Request und keine Beziehung; `governanceRelationships.json` bleibt unverändert.
-
-#### Zielauswahl: Member oder Tenant-Gruppe
-
-`[W]` öffnet den Bereitstellungsumfang. Es wird nie automatisch ein Umfang gewählt:
+Der Umfang wird direkt nach der Template-Auswahl angeboten. Es wird nie automatisch ein Umfang gewählt:
 
 ```text
 BEREITSTELLUNGSUMFANG
 ---------------------
-Template: LAB-DirectoryReaders | v1
+Template: App-Tier1-Demo-AppTemplate-01 | v2
 
-[1] Einen bestimmten Member auswählen
-[2] Eine Tenant-Gruppe auswählen
-[H] Zurück
+[1] Einen bestimmten Member eingeben
+[2] Bank Tenant-Gruppe
+[3] Inhouse Tenant-Gruppe
+[4] Resource Tenant-Gruppe
+[H] Zurück zur Template-Auswahl
 ```
 
-`[1]` zeigt ausschließlich bereitstellungsfähige Member mit Nummer; ausgeschlossene Member erscheinen ohne Nummer mit ihrem tatsächlichen Grund:
+Die drei Gruppenzeilen folgen ausschließlich dem vorhandenen Konfigurationsmodell `$script:TenantGroupPrefixes`: `[2]` entspricht `tenantGroupBank`, `[3]` `tenantGroupInhouse` und `[4]` `tenantGroupResource`. Es ist keine Gruppenzugehörigkeit fest verdrahtet. Fehlt eine Gruppe in der aktuellen Konfiguration, bleibt ihre Zeile sichtbar und wird ausdrücklich als `| nicht verfügbar` gekennzeichnet; es wird keine Gruppenzugehörigkeit erfunden. Die Auswahl einer Gruppe löst diese **direkt** auf — ein zweiter Gruppenbildschirm `TENANT-GRUPPE AUSWÄHLEN` existiert nicht mehr.
+
+##### Member-FQDN-Eingabe
+
+`[1]` öffnet die Eingabe eines konfigurierten Member-FQDN:
 
 ```text
 ZIEL-MEMBER
 -----------
-[1] Member002 | m365x61557987.onmicrosoft.com
-[2] Member003 | member003.onmicrosoft.com
-
-NICHT AUSWÄHLBAR
-Ambiguous | amb.example.com | Der Member steht in mehreren Tenant-Gruppen.
-Unresolved | unres.example.com | Die Member-Identität ist nicht eindeutig aufgelöst.
-NotOnboarded | notonb.example.com | Der Member ist noch nicht onboardet.
-
-[H] Zurück
+Konfigurierten Member-FQDN eingeben; [H] kehrt zum Bereitstellungsumfang zurück.
+? Member-FQDN eingeben:
 ```
 
-`[2]` zeigt die tatsächlich konfigurierten Tenant-Gruppen aus dem vorhandenen Konfigurationsmodell; keine Gruppenzugehörigkeit ist fest verdrahtet:
+Die Eingabe wird getrimmt und ausschließlich gegen die konfigurierten Member-FQDNs verglichen, ohne Beachtung der Groß-/Kleinschreibung. Zurückgewiesen werden leere Eingaben, syntaktisch ungültige Werte, freie Tenant-IDs, unbekannte FQDNs und mehrdeutige Treffer. Ein Anzeigename ist kein Ersatz für den FQDN. Jede Zurückweisung nennt einen knappen Grund und wiederholt die Eingabe; `H` und eine leere Eingabe wählen nichts aus.
 
-```text
-TENANT-GRUPPE AUSWÄHLEN
------------------------
-[1] Bank     | tenantGroupBank
-[2] Inhouse  | tenantGroupInhouse
-[3] Resource | tenantGroupResource
+Der eingegebene FQDN ist **ausschließlich ein Suchwert**. Die Zielidentität ist immer die kanonische `MemberTenantId` des genau einen aufgelösten konfigurierten Members; der FQDN wird nie als Zielidentität an den Planer übergeben.
 
-[H] Zurück
-```
+##### Kanonische Tenant-ID-Auflösung
 
-Bereitstellungsfähig ist ein Member nur, wenn **alle** Bedingungen erfüllt sind: eindeutige konfigurierte Identität (`ConfigurationState = Configured`, `ConfigurationResolved = $true`), gültige und eindeutige Tenant-ID, keine doppelte Tenant-ID unter zwei FQDNs und ein autoritativ ermittelter Onboarding-Zustand `AlreadyOnboarded`. Der Onboarding-Zustand wird ausschließlich über die kanonische Tenant-ID zugeordnet; Anzeigename, FQDN und Gruppenzugehörigkeit entscheiden nie darüber. Liegt kein autoritativer Onboarding-Zustand vor, wird der Member als `OnboardingStateUnverified` ausgeschlossen — es wird nie behauptet, er sei onboardet.
+Die Zielauswahl verwendet die vorhandene Identitätsauflösung des Toolkits; es entsteht kein zweiter FQDN-Resolver und kein zweiter Konfigurationsparser. `Resolve-GovernanceTemplateDeploymentMemberIdentity` übernimmt die Member-Metadaten des strikten Loaders `Get-GovernanceStrictConfiguredMember` und ergänzt ausschließlich **fehlende** Tenant-IDs über `Resolve-GovernanceTenantId`. Eine bereits konfigurierte Tenant-ID bleibt unverändert und wird nie überschrieben. Der Resolver arbeitet mit dem sitzungsweiten Zwischenspeicher `Get-GovernanceTenantIdResolutionCache`, sodass jeder FQDN höchstens einmal über den öffentlichen OpenID-Metadatenendpunkt aufgelöst wird. Mehrdeutige Member werden nicht aufgelöst; sie behalten ihre leere ID und werden mit ihrem Konfigurationsgrund ausgeschlossen. Nicht auflösbare FQDNs bleiben mit leerer Tenant-ID erhalten und brechen nichts ab.
+
+##### Autoritative Onboarding-Verifikation
+
+Der Onboarding-Zustand stammt aus derselben Regel, die Option [1] über `Get-GovernanceOnboardingMemberState` anwendet: **mindestens eine aktive Governance-Beziehung, zugeordnet über die kanonische `governedTenantId`, gilt als `AlreadyOnboarded`**; ohne aktive Beziehung ist der Member `NotOnboarded`. `Get-GovernanceTemplateDeploymentOnboardingState` wendet diese Regel auf den vollständigen Master001-Beziehungsbestand an. Der Bestand wird über `Get-GovernanceMasterRelationshipInventory` bei der ersten Zielauswahl genau einmal über die bestehende Master001-Sitzung und den bestehenden Graph-Wrapper gelesen und danach aus dem Sitzungszwischenspeicher bedient. Dadurch ist **kein vorheriger Lauf von Option [1] nötig**, es entsteht höchstens eine zusätzliche Graph-Leseoperation je Toolkit-Sitzung, und es werden weder Member angemeldet noch PIM-Rollen aktiviert noch neue Berechtigungsumfänge benötigt. Fehlt der Beziehungsbestand insgesamt, bleibt der Zustand `OnboardingStateUnverified`; es wird nie behauptet, ein Member sei onboardet. Eine ausdrücklich eingegebene FQDN-Eingabe umgeht diese Prüfung nicht.
+
+##### Prüfreihenfolge und Ausschlussgründe
+
+Bereitstellungsfähig ist ein Member nur, wenn **alle** Bedingungen in dieser Reihenfolge erfüllt sind:
+
+1. Der Member existiert in der Konfiguration.
+2. Die Konfiguration ist eindeutig (`ConfigurationState = Configured`, `ConfigurationResolved = $true`).
+3. Die Member-Tenant-ID ist aufgelöst und gültig (Format D).
+4. Die Tenant-ID ist nicht unter zwei FQDNs konfiguriert.
+5. Der Member gehört zur gewählten Tenant-Gruppe.
+6. Der autoritative Onboarding-Zustand ist `AlreadyOnboarded`.
+
+Die erste blockierende Bedingung bestimmt den primären Ausschlussgrund. Eine gültige Tenant-ID wird **nie** als fehlend gemeldet, nur weil der Onboarding-Zustand nicht verfügbar ist.
 
 Ausschlussgründe: `MemberConfigurationAmbiguous`, `MemberIdentityUnresolved`, `MemberNotOnboarded`, `OnboardingStateUnverified`. Kein Member wird stillschweigend entfernt.
 
-Das Ergebnis zeigt die exakte Zielidentität:
+Der Zielvertrag bleibt intern vollständig erhalten: `TemplateId`, `TemplateVersion`, `TemplateManagementState`, `DeploymentScope`, `SelectedTenantGroup`, `TargetMemberTenantIds`, `EligibleMembers`, `ExcludedMembers` und `ExclusionReasons`. Er wird nicht mehr als eigener Bildschirm angezeigt; die Zielinformation erscheint direkt im AKTUALISIERUNGSPLAN.
 
-```text
-ZIELAUSWAHL ABGESCHLOSSEN
--------------------------
-Template: LAB-DirectoryReaders | v1
-Umfang: Einzelner Member
-Ziel: Member002
-Member-Tenant-ID: 00000000-0000-0000-0000-0000000000b2
-
-Ausgewählte Member: 1 | Ausgeschlossen: 0
-
-Die Bereitstellungsplanung wird in Task 6 implementiert.
-
-[Z] Zurück zur Zielauswahl
-[H] Hauptmenü
-```
-
-Bei einer Tenant-Gruppe erscheinen Gesamtzahl, bereitstellungsfähige und ausgeschlossene Member sowie die Ausschlussgründe:
-
-```text
-ZIELAUSWAHL ABGESCHLOSSEN
--------------------------
-Template: LAB-DirectoryReaders | v1
-Umfang: Tenant-Gruppe
-Gruppe: Bank | tenantGroupBank
-
-Konfigurierte Member: 5 | Bereitstellungsfähig: 2 | Ausgeschlossen: 3
-
-AUSGESCHLOSSENE MEMBER
-----------------------
-Ambiguous | amb.example.com | Der Member steht in mehreren Tenant-Gruppen.
-```
-
-Eine leere Gruppe oder eine Gruppe, in der alle Member ausgeschlossen sind, liefert eine leere Zielliste und den Hinweis, dass kein bereitstellungsfähiges Ziel vorhanden ist. Es wird nie automatisch auf eine andere Gruppe gewechselt.
+Eine leere Gruppe oder eine Gruppe, in der alle Member ausgeschlossen sind, liefert eine leere Zielliste. Der Plan zeigt dann den tatsächlichen Zustand mit den Ausschlussgründen und bietet kein `[F]` an. Es wird nie automatisch auf eine andere Gruppe gewechselt.
 
 Die gewählte Tenant-Gruppe ist ausschließlich ein ausdrückliches Bereitstellungsziel des Operators. Sie benennt das Template nicht um, ändert `TemplateManagementState` nicht, weist das Template der Gruppe nicht dauerhaft zu und beeinflusst keine späteren Bereitstellungen.
 
 Der Zielauswahlvertrag ist flüchtig und wird nicht persistiert: `TemplateId`, `TemplateVersion`, `TemplateManagementState`, `DeploymentScope` (`SingleMember` oder `TenantGroup`), `SelectedTenantGroup`, `TargetMemberTenantIds`, `EligibleMembers`, `ExcludedMembers` und `ExclusionReasons`. Die Ziel-Tenant-IDs sind exakt, duplikatfrei und in Konfigurationsreihenfolge; sie enthalten keine ausgeschlossenen oder unverifizierten Member.
 
-Auch die Zielauswahl ist **rein lesend**: kein Graph-Aufruf, keine Member-Anmeldung, keine PIM-Aktivierung, kein Bereitstellungsplan, kein Governance Request, keine Beziehung und keine Änderung an `governanceRelationships.json`. Die kontrollierte Bereitstellung folgt in Task 6.
+Die Zielauswahl selbst ist **rein lesend**: keine Member-Anmeldung, keine PIM-Aktivierung, kein Governance Request, keine Beziehung und keine Änderung an `governanceRelationships.json`. Der einzige mögliche Graph-Aufruf ist die einmalige paginierte Leseoperation des vollständigen Master001-Beziehungsbestands über die bestehende Master001-Sitzung; sie entsteht erst beim Öffnen des Bereitstellungsumfangs und wird je Toolkit-Sitzung aus dem Zwischenspeicher bedient. Dieser Zwischenspeicher autorisiert keine Bereitstellung; der Plan liest den Bestand anschließend frisch.
+
+Nach einer gültigen Zielauswahl erzeugt das Toolkit den AKTUALISIERUNGSPLAN **automatisch** und zeigt ihn unmittelbar an. Es gibt keinen Zwischenbildschirm, keinen zweiten Plan und keine ausdrückliche Planaktion mehr.
+
+#### Kontrollierte Bereitstellung: Plan, Bestätigung und Ausführung
+
+Der Plan wird ohne zusätzliche Aktion erzeugt. Er liest den vollständigen Master001-Beziehungsbestand **frisch** über die bestehende Master001-Sitzung; der Sitzungszwischenspeicher der Zielauswahl autorisiert keine Bereitstellung. Anschließend prüft `Get-GovernanceDeploymentTemplateState` das ausgewählte Template erneut: exakte Template-ID, aktuelle Version, Zuweisungsverfügbarkeit, Leerheit und Klassifikation `UntrackedTemplate`. Ein Systemtemplate, ein fehlerhaftes oder unbekanntes Template, ein leeres Template, eine unlesbare Version, fehlende Zuweisungsdaten, ein unvollständiges Inventar und eine geänderte Version blockieren die Bereitstellung. Eine geänderte Version wird nie stillschweigend durch die alte ersetzt; der Operator muss neu auswählen.
+
+
+`New-GovernanceDeploymentPlan` bewertet je ausgewähltem Member genau das ausgewählte Template und verwendet dafür dieselben Bausteine wie Option [4] und [5] (Beziehungsprüfung, Request-Zustand, Versionsvergleich). Es entsteht **kein zweiter Request-Lebenszyklus**. Der Plan ist auf die ausdrücklich ausgewählten `TargetMemberTenantIds` begrenzt: neu konfigurierte Member werden nie ergänzt, Member anderer Tenant-Gruppen nie aufgenommen, und je Member bleibt ausschließlich das ausgewählte Template übrig. Ein Member, der nicht mehr konfiguriert ist, nicht mehr zur ausgewählten Gruppe gehört oder dessen Tenant-ID nicht mehr eindeutig ist, wird mit seinem tatsächlichen Grund ausgeschlossen.
+
+Der Plan wird **einmal** angezeigt: als vorhandener `AKTUALISIERUNGSPLAN` der gemeinsamen Ausführungsfunktion. Es gibt keinen zweiten Plan und keine zweite Bestätigung.
+
+```text
+AKTUALISIERUNGSPLAN
+-------------------
+Ausgewählte Member: 2 | Betroffene Member: 2 | Updates erforderlich: 2 | Bereits ausstehend: 0
+Neu anzulegende Requests: 2 | Blockierte Member: 0 | Blockierte Elemente: 0
+
+[1] Member002 | m365x61557987.onmicrosoft.com
+    Missing: 1 | Stale: 0 | Pending: 0 | Blockiert: 0
+    [1.1] App-Tier1-Demo-AppTemplate-01
+          Zustand:          Missing
+          Version:          Keine aktive Beziehung -> 2
+          Requestzustand:   None
+          Aktion:           Request neu erforderlich
+
+[2] Member001 | m365b494960.onmicrosoft.com
+    Missing: 1 | Stale: 0 | Pending: 0 | Blockiert: 0
+    [2.1] App-Tier1-Demo-AppTemplate-01
+          Zustand:          Missing
+          Version:          Keine aktive Beziehung -> 2
+          Requestzustand:   None
+          Aktion:           Request neu erforderlich
+
+PLAN BESTÄTIGEN
+---------------
+[F] Fortfahren
+[A] Abbrechen
+```
+
+Der Plan zeigt je Member die konfigurierte Identität, die Zähler und jedes Item mit Zustand, Versionsübergang, Requestzustand und Aktion. Blockierte und ausgeschlossene Elemente behalten ihren tatsächlichen Grund; eine leere Member-Identität wird nie ausgegeben. Nullzähler werden ausgeblendet.
+
+Genau eine Bestätigung autorisiert die Ausführung:
+
+```text
+[F] Fortfahren
+[A] Abbrechen
+```
+
+Nur ein ausdrückliches `F`/`f` autorisiert die Ausführung. Eine leere Eingabe, `Enter`, `H`, `Z` und jede ungültige Eingabe bestätigen **nie** und werden wiederholt. `[A]` bricht ab, ohne einen Graph-Schreibzugriff, ohne Member-Anmeldung und ohne PIM-Aktivierung; die rein lesenden Befunde des Plans bleiben erhalten. Ohne ausführbare Aktion wird keine Bestätigung angeboten; der Ablauf endet sicher. Bei einem blockierten Plan erscheint ebenfalls keine Bestätigung.
+
+Nach der Bestätigung zeigt das Toolkit `BEREITSTELLUNG` und führt die bestätigten Aktionen aus. Die Request-Erstellung läuft innerhalb der bereits authentifizierten Master001-Sitzung; die Member-Annahme läuft in der jeweiligen Member-Sitzung; die abschließende Verifikation läuft wieder im Master. Es entsteht keine neue Sitzung, keine erneute Anmeldung und keine erneute PIM-Aktivierung.
+Nach der Bestätigung revalidiert `Invoke-GovernanceTemplateDeployment` unmittelbar vor der Mutation Template-Version, Member-Identität, Gruppenzugehörigkeit und den frischen Beziehungsbestand. Weicht der Zustand vom bestätigten Plan ab, wird genau dieser Member blockiert und mit Grund gemeldet; der bestätigte Umfang wird nie erweitert und kein Member stillschweigend zu einer ausführbaren Aktion. Die eigentliche Ausführung übergibt den Plan an `Invoke-GovernanceMaintenanceUpdateExecution` — dieselbe Funktion, die Option [5] verwendet. Damit gelten unverändert: Request-Erstellung, Wiederverwendung genau eines gültigen Pending Requests, Member-Anmeldung nur für betroffene Member, ausdrückliche Request-Annahme mit ID-Allow-list, Tenant-Isolation, GDAP, PIM mit festen PT2H, Master-Verifikation mit Propagationsfenster, In-Place-Update- und Ersetzungs-Erkennung sowie Teilfortschritt und Rerun-Sicherheit.
+
+Während der Ausführung zeigt das Toolkit den tatsächlichen Fortschritt je Member. Es wird kein Fortschritt simuliert und keine Aktion behauptet, die nicht stattgefunden hat:
+
+```text
+BEREITSTELLUNG
+--------------
+Member002 | m365x61557987.onmicrosoft.com
+
+Governance Request erstellen...
+Request erstellt: 00000000-0000-0000-0000-0000000000e1
+
+Member-Anmeldung erforderlich.
+Request zur Annahme vorgelegt.
+Request angenommen.
+
+Governance-Beziehung wird verifiziert...
+Neue Beziehung erfolgreich verifiziert.
+```
+
+Die Meldungen unterscheiden ausdrücklich:
+
+- **Neuer Request** — `Governance Request erstellen...` und `Request erstellt: <RequestId>`.
+- **Wiederverwendeter Pending Request** — `Vorhandener Request wird verwendet: <RequestId>`. Eine Wiederverwendung wird nie als Erstellung gemeldet.
+- **Fehlgeschlagene Erstellung** — `Request-Erstellung fehlgeschlagen.` mit dem tatsächlichen Grund.
+- **Ausstehende Genehmigung** — `Genehmigung ausstehend.` mit der Request-ID.
+- **Fehlgeschlagene Annahme** — `Request-Annahme fehlgeschlagen.` mit dem tatsächlichen Grund.
+- **Verifizierte Neuanlage** — `Neue Beziehung erfolgreich verifiziert.`
+- **Verifizierte Aktualisierung** — `Beziehung erfolgreich aktualisiert und verifiziert.`
+- **Angenommen, aber nicht verifiziert** — `Beziehung noch nicht verifiziert.` und `Request angenommen, endgültiger Beziehungszustand unbestätigt.`
+- **Fehlgeschlagene Verifikation** — `Verifikation fehlgeschlagen.` mit dem tatsächlichen Grund.
+
+Nach der Ausführung erscheint eine knappe Zusammenfassung mit den vier Kernzählern:
+
+```text
+AUSGABE ABGESCHLOSSEN
+---------------------
+Member geprüft: 1 | Neue Beziehungen: 1 | Aktualisiert: 0 | Fehlgeschlagen: 0
+
+[D] Ausgabedetails
+[Z] Zurück zum Bereitstellungsumfang
+[H] Hauptmenü
+```
+
+Nur **verifizierte** Beziehungen zählen als erstellt oder aktualisiert. Eine angenommene, aber nicht verifizierte Änderung wird nie als Erfolg gezählt. Weitere Angaben erscheinen ausschließlich, wenn sie tatsächlich auftreten: `Genehmigung ausstehend`, `Blockiert`, `Ausgeschlossen` und `Nicht verifiziert`. Nullzähler werden ausgeblendet. Sind alle ausgewählten Beziehungen bereits aktuell, erscheint statt einer reinen Nullzeile `Keine Änderungen erforderlich.`
+
+`[D] Ausgabedetails` zeigt die vollständige operative Evidenz aus dem bereits ermittelten Ergebnis, ohne weiteren Graph-Aufruf und ohne erneute Ausführung: Template-Name, exakte Template-ID, ausgewählte Version, Umfang, Zielgruppe, Ziel-Tenant-IDs, je Member Identität, Zustand, Aktion, Request-ID, Beziehungs-IDs, Übergangstyp und Verifikationsstatus sowie die Item-Evidenz mit Ausgangs- und Endbeziehung. Zustandsabhängige Abschnitte erscheinen nur, wenn sie gefüllt sind: `AUSSTEHENDE REQUESTS`, `BLOCKIERTE ELEMENTE`, `FEHLGESCHLAGENE ELEMENTE`, `AUSGESCHLOSSENE MEMBER`, `NICHT VERIFIZIERTE ÄNDERUNGEN` und `DIAGNOSE`. `[Z]` kehrt zur Übersicht zurück, `[H]` zum Hauptmenü.
+
+Die Rückwege aus dem Bereitstellungspfad sind eindeutig und führen nie über einen zweiten Abschlussbildschirm:
+
+| Ausgangspunkt | Taste | Ziel |
+|---|---|---|
+| Bereitstellungsergebnis | `[H]` | Hauptmenü, genau einmal gezeigt |
+| Bereitstellungsergebnis | `[Z]` | Bereitstellungsumfang |
+| Ausgabedetails | `[H]` | Hauptmenü, genau einmal gezeigt |
+| Ausgabedetails | `[Z]` | Bereitstellungsergebnis |
+| Template-Auswahl | `[H]` | Hauptmenü (unverändert) |
+| Bereitstellungsumfang | `[H]` | Template-Auswahl (unverändert) |
+
+`[H]` aus dem Bereitstellungsergebnis oder aus den Ausgabedetails beendet den Bereitstellungspfad vollständig. Der Abschlussblock der Option `[2]` erscheint danach nicht erneut; es entsteht weder ein zweiter `HAUPTMENÜ`-Zwischenschritt noch eine erneute Inventarabfrage oder ein zusätzlicher Graph-Aufruf.
+
+Unter `-WhatIf` wird der Plan vollständig gezeigt, aber kein Request angelegt, kein Request angenommen, kein Member angemeldet und keine PIM-Rolle aktiviert. Es gibt keinen separaten Simulationsmotor; die vorhandene `-WhatIf`-Behandlung wird verwendet.
+
+Das strukturierte Ergebnis trägt `TemplateId`, `TemplateVersion`, `DeploymentScope`, `SelectedTenantGroup`, `TargetMemberTenantIds`, `PerMemberResults`, `CurrentCount`, `CreateRequiredCount`, `StaleCount`, `PendingCount`, `BlockedCount`, `ExcludedCount`, `RequestsCreated`, `RequestsReused`, `RequestsAccepted`, `RelationshipsVerified`, `RelationshipsCreatedVerified`, `RelationshipsUpdatedVerified`, `FailedCount`, `UnverifiedCount` und `Diagnostics`. Tokens, Autorisierungsheader und Rohobjekte werden nie ausgegeben.
 
 Direkter Aufruf:
 
@@ -665,6 +801,15 @@ Tenants: 1 | Beziehungen: 3
           ID: c6235dc2-535f-42cf-8556-0f228039b721
 ```
 
+Nach dem Inventar folgt unmittelbar die Navigation. Ein zusätzlicher Block `AUSGABE ABGESCHLOSSEN` mit `Vorgang`, `Ergebnis` und denselben Zählern entfällt, weil das Inventar diese Angaben bereits enthält:
+
+```text
+[D] Ausgabedetails
+[H] Hauptmenü
+```
+
+`[D]` zeigt die vollständigen Beziehungsdetails aus dem bereits ermittelten Ergebnis (Beziehungs-IDs, Template-IDs, Tenant-IDs, Metadaten, konfigurierte und nicht konfigurierte Tenants) ohne zusätzlichen Graph-Aufruf. `[Z] Zurück zur Übersicht` kehrt zur Kompaktübersicht zurück, `[H]` zum Hauptmenü. Fehler und unvollständige Inventare behalten ihre Meldungen und Diagnosen; ein erfolgreich gelesenes, aber leeres Inventar zeigt `Beziehungen: 0` mit dem Hinweis, dass keine Beziehungen dem Filter entsprechen.
+
 Direkter Aufruf:
 
 ```text
@@ -722,15 +867,32 @@ Requestzustände werden getrennt bewertet:
 
 ### Konsolendarstellung von Option [4]
 
-Der normale Vergleichsbericht ist bewusst knapp. Er beantwortet nur, welcher Member geprüft wurde, wie viele Beziehungen `Current`, `Missing` oder `Stale` sind, ob Handlungsbedarf besteht und welche Ausnahmebefunde vorliegen:
+Der normale Vergleichsbericht trennt konfigurierte Member und nicht konfigurierte Tenants in zwei Abschnitte. Er beantwortet, welcher Member geprüft wurde, wie viele Beziehungen `Current`, `Missing` oder `Stale` sind, ob Handlungsbedarf besteht, welche Ausnahmebefunde vorliegen und ob aktive Beziehungen zu Tenants bestehen, die in der Konfiguration fehlen:
 
 ```text
 BEZIEHUNGSPFLEGE - VERGLEICHSERGEBNIS
 -------------------------------------
-Member002 | m365x61557987.onmicrosoft.com
-Current: 3 | Missing: 0 | Stale: 0
+Member geprüft: 2 | Mit Handlungsbedarf: 0 | Nicht konfigurierte Tenants: 1
 
-Keine Abweichungen festgestellt.
+KONFIGURIERTE MEMBER
+====================
+
+Member002 | m365x61557987.onmicrosoft.com
+Current: 5 | Missing: 0 | Stale: 0
+
+Member001 | m365b494960.onmicrosoft.com
+Current: 5 | Missing: 0 | Stale: 0
+
+Keine Abweichungen bei konfigurierten Membern.
+
+NICHT KONFIGURIERTE TENANTS
+==========================
+
+Member003 | 0abf2c12-afae-4eec-928f-c24449740bc5
+Status: UntrackedTenant
+Aktive Beziehungen: 2
+  Bnk-Tier0-01 | v4 | active | Managed
+  LAB-DirectoryReaders | v1 | active | Untracked
 ```
 
 Bei mehreren geprüften Membern steht die Gesamtaussage vor den Memberblöcken, und jeder Member erhält genau einen Block mit seiner Identität und den drei Pflichtzählern:
@@ -739,6 +901,9 @@ Bei mehreren geprüften Membern steht die Gesamtaussage vor den Memberblöcken, 
 BEZIEHUNGSPFLEGE - VERGLEICHSERGEBNIS
 -------------------------------------
 Member geprüft: 3 | Mit Handlungsbedarf: 1
+
+KONFIGURIERTE MEMBER
+====================
 
 Member001 | member001.onmicrosoft.com
 Current: 3 | Missing: 0 | Stale: 0
@@ -770,9 +935,88 @@ Regeln der Darstellung:
 - Die früheren Abschnitte `MEMBER-ÜBERSICHT` und `NÄCHSTE SCHRITTE` entfallen; Empfehlungen nennen nur noch die tatsächlich betroffene Folgeoption `[1]`, `[5]` oder `[6]`.
 - Eine bestehende Beziehung zu einem nicht nachverfolgten Template erscheint als `Current` oder `Stale` und wird in denselben Zählern geführt. Ein solcher Befund wird in Option `[5]` über denselben Wartungslebenszyklus aktualisiert wie eine verwaltete Beziehung.
 
+#### Nicht konfigurierte Tenants
+
+Der Abschnitt `NICHT KONFIGURIERTE TENANTS` beantwortet die zweite, rein lesende Abgleichsrichtung Master→Konfiguration: aktive Governance-Beziehungen des Masters, deren `governedTenantId` in keiner verlässlich aufgelösten konfigurierten Member-Identität vorkommt.
+
+- `UntrackedTenant` beschreibt den **Tenant**, nicht die einzelne Beziehung. Je kanonischer Tenant-ID entsteht genau ein Block mit `Status: UntrackedTenant` und der Anzahl seiner aktiven Beziehungen.
+- Die Zuordnung erfolgt ausschließlich über die kanonische Tenant-ID. Anzeigenamen, FQDNs, Template-Namen, Gruppenpräfixe und Arraypositionen entscheiden nie. Derselbe Tenant erscheint auch bei abweichender Schreibweise oder abweichendem Anzeigenamen genau einmal.
+- Die Identitätszeile zeigt `TenantName | TenantId`. Fehlt der von Graph gelieferte Anzeigename, erscheint die Tenant-ID als Identität; ein Name wird nie aus einem Template-Namen oder FQDN abgeleitet.
+- Die Mitgliedschaftsgrenze ist die **vollständige Konfiguration**, nicht die ausgewählte Vergleichsmenge. Ein konfigurierter, aber nicht ausgewählter Member wird nie als `UntrackedTenant` eingestuft.
+- Die Template-Einstufung jeder Beziehung bleibt unabhängig: `Managed`, `Untracked`, `System`, `Malformed`, `Unknown` oder `Nicht im Inventar`. Sie stammt ausschließlich aus `TemplateManagementState` und `TemplateExists`; ein `Bnk`-, `Atr-` oder `Rss-`Namenspräfix allein macht eine Beziehung nicht verwaltet.
+- Ein nicht konfigurierter Tenant macht seine Beziehungen nicht zu `Orphan`-Befunden. Ein fehlendes Template bleibt `Nicht im Inventar`; ist das Template-Inventar unvollständig, weist der Hinweis ausdrücklich darauf hin, dass ein fehlendes Template nicht belastbar ist.
+- Der Befund ist rein informativ. Er erhöht weder `Member geprüft` noch `Mit Handlungsbedarf` und wird nie zu einem Update-, Onboarding-, Request-, Bereinigungs- oder Beendigungskandidaten.
+
+Der Abschnitt erscheint nur bei belegtem Befund. Drei Ausgänge werden ausdrücklich unterschieden:
+
+| Ausgang | Darstellung |
+|---|---|
+| `Verified` | Abschnitt `NICHT KONFIGURIERTE TENANTS` mit allen Tenants; Kopfzeile nennt `Nicht konfigurierte Tenants: <n>` |
+| `Empty` | Kein Abschnitt und kein Tenant-Zähler; `Keine Abweichungen festgestellt.` bleibt unverändert |
+| `Suppressed` | Abschnitt `HINWEIS` mit dem tatsächlichen Grund; kein Nullzähler und keine Aussage „keine Abweichungen“ |
+
+`Suppressed` bedeutet ausdrücklich **nicht**, dass keine unkonfigurierten Tenants existieren. Die Einstufung wird unterdrückt, wenn das Beziehungsinventar nicht nachweislich vollständig paginiert gelesen wurde, wenn ein konfigurierter Member mehrdeutig konfiguriert ist, wenn seine Tenant-ID nicht auflösbar ist oder wenn keine einzige konfigurierte Tenant-ID verlässlich bekannt ist. In diesen Fällen bleibt die Memberbewertung vollständig sichtbar; nur die Tenant-Aussage entfällt.
+
+Bei einem belegten Tenant-Befund lautet die Abschlusszeile `Keine Abweichungen bei konfigurierten Membern.` — sie gilt dann ausdrücklich nur für die konfigurierten Member, weil der Tenant-Abschnitt folgt.
+
 Die vollständigen Zähler, Bewertungszustände, Template- und Beziehungs-IDs, Request-IDs, Versionsangaben, Klassifikationsgründe, Duplikate, nicht verfügbaren Daten sowie Onboarding- und Bereinigungsbefunde bleiben über `[D] Ausgabedetails` und in den strukturierten Ergebnissen erhalten. Der Abschlussblock der Option `[4]` wiederholt diese Vergleichszähler nicht; er nennt nur den Vorgang, das Ergebnis und die Zahl der geprüften Member.
 
-In `[D] Ausgabedetails` trägt jede Bewertung zusätzlich ihre `Template-Klassifikation`. Bei einem nicht nachverfolgten Template erscheinen außerdem `Wartungszulässig` und `Ausführung über [5]: Gleicher Wartungslebenszyklus` sowie die strukturierten Zulässigkeitsgründe. Die Bewertung selbst bleibt rein lesend; Option `[4]` authentifiziert keinen Member und ruft keinen Graph-Schreibendpunkt auf.
+In `[D] Ausgabedetails` trägt jede Bewertung zusätzlich ihre `Template-Klassifikation`. Bei einem nicht nachverfolgten Template erscheinen außerdem `Wartungszulässig` und `Ausführung über [5]: Gleicher Wartungslebenszyklus` sowie die strukturierten Zulässigkeitsgründe. Nach den Memberabschnitten folgt der Abschnitt `NICHT KONFIGURIERTE TENANTS` mit `Tenant-ID`, `Tenant-Name`, `Konfiguration`, `Aktive Beziehungen` und je Beziehung `Beziehung-ID`, `Template-ID`, `Template-Name`, `Template-Version`, `Template-Klassifikation`, `Template im Inventar`, `Status`, `CreatedType` und `Systembeziehung`. Bei unterdrückter Prüfung erscheint dort der tatsächliche Grund. Die Ansicht liest ausschließlich den bereits vorliegenden strukturierten Befund: kein zusätzlicher Graph-Aufruf, keine Member-Anmeldung, keine PIM-Aktivierung und keine Mutation. `OriginalObject` wird nie ausgegeben. Die Bewertung selbst bleibt rein lesend; Option `[4]` authentifiziert keinen Member und ruft keinen Graph-Schreibendpunkt auf.
+
+#### Kompaktnavigation der Option `[4]`
+
+Der erfolgreiche Vergleich zeigt seine vollständige Ausgabe und danach unmittelbar die Navigation. Ein zusätzlicher Block `AUSGABE ABGESCHLOSSEN` mit `Vorgang`, `Ergebnis` und denselben Zählern entfällt, weil der Vergleichsbericht diese Angaben bereits enthält:
+
+```text
+BEZIEHUNGSPFLEGE - VERGLEICHSERGEBNIS
+-------------------------------------
+Member geprüft: 2 | Mit Handlungsbedarf: 0 | Nicht konfigurierte Tenants: 1
+
+KONFIGURIERTE MEMBER
+====================
+
+Member002 | m365x61557987.onmicrosoft.com
+Current: 5 | Missing: 0 | Stale: 0
+
+Member001 | m365b494960.onmicrosoft.com
+Current: 5 | Missing: 0 | Stale: 0
+
+Keine Abweichungen bei konfigurierten Membern.
+
+NICHT KONFIGURIERTE TENANTS
+==========================
+
+Member003 | 0abf2c12-afae-4eec-928f-c24449740bc5
+Status: UntrackedTenant
+Aktive Beziehungen: 2
+  Bnk-Tier0-01 | v4 | active | Managed
+  LAB-DirectoryReaders | v1 | active | Untracked
+
+[D] Ausgabedetails
+[H] Hauptmenü
+```
+
+Die Navigation folgt denselben Regeln wie bei `[2]` und `[3]`:
+
+- `[D] Ausgabedetails` öffnet die vollständigen Ausgabedetails aus dem bereits ermittelten Ergebnis; es entsteht kein zusätzlicher Graph-Aufruf, keine Member-Anmeldung und keine PIM-Aktivierung.
+- `[H] Hauptmenü` kehrt unmittelbar zum tatsächlichen Hauptmenü zurück.
+- In der Detailansicht kehrt `[Z] Zurück zur Übersicht` zur Kompaktnavigation zurück; der entfernte Abschlussblock wird dabei nicht wiederhergestellt. `[H]` führt auch von dort direkt zum Hauptmenü.
+- Genau eine Leerzeile trennt den Vergleichsbefund von der Navigation; zwischen `[D]` und `[H]` steht keine Leerzeile.
+- Leere und ungültige Antworten werden wiederholt, ohne eine Aktion auszulösen.
+
+Die drei Ausgänge des UntrackedTenant-Befunds bleiben unabhängig von der Kompaktnavigation sichtbar:
+
+| Ausgang | Darstellung |
+|---|---|
+| `Verified` | Abschnitt `NICHT KONFIGURIERTE TENANTS` mit allen Tenants und dem Tenant-Zähler in der Kopfzeile |
+| `Empty` | Kein Tenant-Abschnitt, kein Tenant-Zähler; `Keine Abweichungen festgestellt.` bleibt unverändert |
+| `Suppressed` | Abschnitt `HINWEIS` mit dem tatsächlichen Grund; keine Aussage „keine Abweichungen“ |
+
+Der Kompaktmodus betrifft ausschließlich den Abschlussblock, nicht den Vergleichsbericht. Eine unterdrückte Prüfung wird deshalb nie verdeckt: der `HINWEIS` mit dem tatsächlichen Grund erscheint unabhängig davon, dass der Vorgang erfolgreich abgeschlossen wurde.
+
+Fehlerhafte und unvollständige Läufe erreichen den Kompaktzweig nicht. Graph-Abruffehler, unvollständige Beziehungs- oder Template-Inventare, nicht auflösbare oder mehrdeutig konfigurierte Member, `DataUnavailable`-Befunde und Teilausfälle behalten ihren bestehenden Fehlerdialog mit `[D] Diagnosedetails`. Ein unvollständiger Vergleich wird nie als erfolgreicher Vergleich dargestellt; die Erfolgsbewertung stammt ausschließlich aus dem bestehenden Vorgangsstatus und nicht aus der bloßen Anwesenheit einzelner Ergebnisse.
+
+Die Optionen `[1]`, `[5]` und `[6]` behalten ihren Abschlussblock unverändert. Option `[7]` bleibt `In Vorbereitung`.
 
 Direkter Assessment-Aufruf:
 
@@ -1182,13 +1426,13 @@ Option `[6]` benötigt keine Invitation-, Request- oder Settings-Scopes im Membe
 | Beziehungen lesen | v1.0 | Master |
 | Einladungen lesen/erstellen | v1.0 | Master/Member |
 | Requests lesen | v1.0 | Master/Member |
-| Request erstellen | v1.0, bei beobachteter Bind-Property-Ablehnung einmaliger Beta-Fallback | Master |
+| Request erstellen | beta (Standardform `governancePolicyTemplate@odata.bind`); v1.0 nur auf ausdrückliche Anforderung der historischen Form | Master |
 | Request annehmen | v1.0 | Member |
 | Beziehung per ID revalidieren | v1.0 | Master |
 | Beziehung beenden | v1.0, kein Beta-Fallback | Member |
 | Beendigung per ID verifizieren | v1.0 | Master |
 
-Der Beta-Fallback gilt ausschließlich für die Erstellung eines Governance Requests. Die Verwendung von Beta-Endpunkten in Produktionsumgebungen ist mit dem Service Owner zu klären.
+Die Endpunktwahl beim Anlegen eines Governance Requests folgt der Request-Form, nicht einer pauschalen API-Version. Die vom Toolkit erzeugte Standardform `BetaPolicyTemplateBinding` verwendet den Navigationseigenschafts-Schlüssel `governancePolicyTemplate@odata.bind`; dieser Schlüssel ist ausschließlich in beta verfügbar, während v1.0 ihn mit HTTP 400 `Invalid bind property name tenantGovernancePolicyTemplate` ablehnt. Der Aufruf geht deshalb direkt gegen beta, ohne vorherigen v1.0-Versuch und ohne Warnung im Normalbetrieb. Die historische Form `V1PolicyTemplateBinding` mit `tenantGovernancePolicyTemplate@odata.bind` bleibt für Aufrufer erhalten, die sie ausdrücklich verlangen; nur für diese Form ist ein einmaliger Rückfall auf beta zulässig. Alle übrigen Tenant-Governance-Operationen bleiben unverändert auf v1.0. Die Verwendung von Beta-Endpunkten in Produktionsumgebungen ist mit dem Service Owner zu klären.
 
 ## Wiederholungen und Transport
 
@@ -1373,9 +1617,9 @@ Ergebnis: Erfolgreich
 
 Die Detailansicht ist eine reine Leseansicht des bereits ermittelten Ergebnisses. Sie wiederholt keinen Vorgang, authentifiziert keinen Member, aktiviert keine PIM-Rolle, sendet keine Graph-Anfrage, erzeugt keine Requests und beendet keine Beziehung. Zusammenfassung und Details lassen sich beliebig oft abwechseln, ohne dass die Fachoperation erneut läuft. Ungültige Eingaben werden mit einem Hinweis auf die zulässigen Tasten wiederholt.
 
-`[B] Template bereitstellen` erscheint ausschließlich im Abschlussblock der sichtbaren Option `[2]` und nur dann, wenn der Launcher das bereits vollständig gelesene Inventar übergibt. Die Aktion öffnet die rein lesende Template-Auswahl (siehe [`[B] Template bereitstellen`](#b-template-bereitstellen)); sie verwendet dasselbe Inventar ohne weiteren Graph-Aufruf, ohne erneute Anmeldung und ohne PIM-Aktivierung. Nach `[H]` in der Auswahl erscheint derselbe Abschlussblock erneut. Die Optionen `[1]`, `[3]`, `[4]`, `[5]` und `[6]` bieten `[B]` nicht an.
+`[B] Nicht nachverfolgte Templates bereitstellen` erscheint ausschließlich in der Kompaktnavigation der sichtbaren Option `[2]` und nur dann, wenn der Launcher das bereits vollständig gelesene Inventar übergibt und darin mindestens ein auswählbares nicht nachverfolgtes Template enthalten ist. Die Aktion öffnet die rein lesende Template-Auswahl (siehe [`[B] Nicht nachverfolgte Templates bereitstellen`](#b-nicht-nachverfolgte-templates-bereitstellen)); sie verwendet dasselbe Inventar ohne weiteren Graph-Aufruf, ohne erneute Anmeldung und ohne PIM-Aktivierung. Nach `[H]` in der Auswahl erscheint dieselbe Kompaktnavigation erneut. Die Optionen `[1]`, `[3]`, `[4]`, `[5]` und `[6]` bieten `[B]` nicht an.
 
-Innerhalb der Template-Auswahl führt `W` zur rein lesenden Zielauswahl (ein konfigurierter Member oder eine konfigurierte Tenant-Gruppe). Die Zielauswahl verwendet ausschließlich bereits geladene Konfigurations- und Onboarding-Daten und erzeugt weder einen Bereitstellungsplan noch einen Request oder eine Beziehung.
+Nach einer gültigen Template-Auswahl folgt unmittelbar der Bereitstellungsumfang: ein konfigurierter Member-FQDN oder direkt eine der drei konfigurierten Tenant-Gruppen. Die Zielauswahl verwendet die bereits geladenen Konfigurationsdaten, ergänzt fehlende Member-Tenant-IDs über den vorhandenen Sitzungs-Cache und leitet den Onboarding-Zustand aus dem vollständigen Master001-Beziehungsbestand ab. Nach einer gültigen Zielauswahl wird der AKTUALISIERUNGSPLAN automatisch erzeugt und angezeigt; es gibt keine ausdrückliche Planaktion mehr. Die Zielauswahl selbst erzeugt weder einen Request noch eine Beziehung.
 
 Je Operation erscheinen in den Details:
 
@@ -1524,7 +1768,7 @@ Option `[6]` besitzt eine neue strengere Sicherheits- und Verifikationslogik. De
 
 - Die mitgelieferten Konfigurationen sind Entwicklung oder Integration, nicht Produktion.
 - Der `e06`-Stand enthält eine doppelte Gruppenzuordnung und darf nicht operational verwendet werden.
-- Die Verwendung des Beta-Fallbacks bei der Request-Erstellung muss mit dem Service Owner abgestimmt bleiben.
+- Die Verwendung des Beta-Endpunkts bei der Request-Erstellung muss mit dem Service Owner abgestimmt bleiben.
 - Die zielseitigen PIM-Richtlinien werden nicht vorab ausgelesen. Das Toolkit fordert bei jeder Aktivierung oder
   explizit erlaubten Erneuerung 120 Minuten (`PT2H`) an; eine Ablehnung wird strukturiert ausgegeben und nicht mit einer
   kürzeren oder längeren Dauer wiederholt.

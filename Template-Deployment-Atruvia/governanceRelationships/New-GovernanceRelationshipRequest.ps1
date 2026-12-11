@@ -9,7 +9,7 @@
     die sichtbare Option [6]) initialisiert die
     AzureApiEngine, authentifiziert automatisch an Master001, berechnet den Soll-Ist-Abgleich für einen oder alle
     konfigurierten Member-Tenants und erzeugt für jedes fehlende oder veraltete Template einen Governance Request über
-    Invoke-RequestCreation -> New-GovernanceRequest (Microsoft Graph v1.0 mit einmaligem Rückfall auf beta). Unter
+    Invoke-RequestCreation -> New-GovernanceRequest (Microsoft Graph beta mit governancePolicyTemplate@odata.bind). Unter
     -WhatIf listet es die geplanten Requests auf, ohne Daten zu senden.
 
 .PARAMETER GoverningTenantFqdn

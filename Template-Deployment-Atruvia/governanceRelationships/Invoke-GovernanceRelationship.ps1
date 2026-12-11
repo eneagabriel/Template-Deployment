@@ -13,7 +13,7 @@
       1. Der Member sendet im Modus onboarding eine Governance-Einladung an Master001 (oder verwendet eine gültige wieder).
       2. Master001 ermittelt die verwalteten Policy Templates der Tenant-Gruppe, gleicht sie mit aktiven Beziehungen und
          offenen Requests ab (Missing, Stale, Current, PendingRequest, Orphan, Empty, OtherGroup) und legt für fehlende
-         oder veraltete Templates Governance Requests an (v1.0 mit einmaligem Rückfall auf beta).
+         oder veraltete Templates Governance Requests an (beta-Endpunkt mit governancePolicyTemplate@odata.bind).
       3. Der Member zeigt vor jeder Annahme den Snapshot im Rahmen an, nimmt bestätigte Requests an (ConfirmImpact High)
          und Master001 prüft mit Backoff den Status active.
       4. Zuletzt folgt bei vorhandenen Orphan- oder Empty-Kandidaten die Phase BEENDEN mit Voraussetzungsprüfung,
@@ -42,7 +42,8 @@
         REQUESTS, ANNAHME, PRÜFUNG und BEENDEN und zuletzt ZUSAMMENFASSUNG (Einrückung: Master 0, Member 1, je Template 2).
       - ASCII-Rückfall ([OK] [FEHLER] [WARN] [INFO] [>] [?]) bei umgeleiteter Ausgabe, NO_COLOR oder nicht unterstütztem Host.
       - Zusammenfassung mit Status-Tabelle und "Anmeldungen: N (Master a, Member b)".
-      - Einmaliger Hinweis "Request über beta angelegt", falls v1.0 beim Anlegen eines Requests ablehnte.
+      - Kein zusätzlicher Hinweis beim Anlegen eines Requests: der beta-Endpunkt ist für diese Request-Form der
+        reguläre Weg; Endpunkt und Status stehen nur mit -Diagnostic in der Logdatei.
       - Logdatei (-LogPath): Klartext (UTF-8) ohne Farb-, Rahmen- und Symbolzeichen.
 
 .PARAMETER GoverningTenantFqdn

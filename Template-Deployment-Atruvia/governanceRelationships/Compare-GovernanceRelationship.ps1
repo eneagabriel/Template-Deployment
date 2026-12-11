@@ -90,6 +90,12 @@ param(
     [object[]] $PrefetchedRelationship = @(),
 
     [Parameter()]
+    [bool] $RelationshipInventoryComplete = $false,
+
+    [Parameter()]
+    [string] $RelationshipInventoryIssue = '',
+
+    [Parameter()]
     [AllowEmptyCollection()]
     [object[]] $PrefetchedMember = @(),
 
@@ -193,6 +199,8 @@ $operationParameters = @{
 
         if ($prefetchedRelationshipWasSupplied) {
             $comparisonParameters.PrefetchedRelationship = $PrefetchedRelationship
+            $comparisonParameters.RelationshipInventoryComplete = [bool] $RelationshipInventoryComplete
+            $comparisonParameters.RelationshipInventoryIssue = [string] $RelationshipInventoryIssue
         }
 
         if ($prefetchedMemberWasSupplied) {

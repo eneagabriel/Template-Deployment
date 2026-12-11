@@ -72,6 +72,10 @@ param(
     [AllowEmptyCollection()]
     [object[]] $PrefetchedRelationship = @(),
 
+    [bool] $RelationshipInventoryComplete = $false,
+
+    [string] $RelationshipInventoryIssue = '',
+
     [ValidateNotNullOrEmpty()]
     [string] $EngineModulePath = (Join-Path -Path $PSScriptRoot -ChildPath 'AzureApiEngine'),
 
@@ -178,6 +182,8 @@ $operationParameters = @{
 
         if ($prefetchedRelationshipWasSupplied) {
             $updateParameters.PrefetchedRelationship = $PrefetchedRelationship
+            $updateParameters.RelationshipInventoryComplete = [bool] $RelationshipInventoryComplete
+            $updateParameters.RelationshipInventoryIssue = [string] $RelationshipInventoryIssue
         }
 
         if ($WhatIfPreference) {

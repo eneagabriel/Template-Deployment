@@ -18,8 +18,11 @@ $ErrorActionPreference = 'Stop'
 # Microsoft-Graph-Endpunkte, Berechtigungsumfänge und Laufzeitkonstanten
 # ---------------------------------------------------------------------------
 
-# Alle regulären Aufrufe verwenden Microsoft Graph v1.0. Einzige fachliche Ausnahme ist der einmalige Rückfall auf
-# beta beim Anlegen eines Governance Requests in New-GovernanceRequest, falls v1.0 die Anfrage ablehnt.
+# Alle regulären Aufrufe verwenden Microsoft Graph v1.0. Einzige fachliche Ausnahme ist das Anlegen eines Governance
+# Requests in New-GovernanceRequest: Der beobachtete Request-Körper mit dem Navigationseigenschafts-Schlüssel
+# governancePolicyTemplate@odata.bind wird ausschließlich von beta akzeptiert; v1.0 lehnt ihn mit HTTP 400
+# ("Invalid bind property name tenantGovernancePolicyTemplate") ab. Deshalb wählt New-GovernanceRequest den Endpunkt
+# anhand der Request-Form und nicht mehr pauschal v1.0. Alle übrigen Aufrufe bleiben unverändert auf v1.0.
 $script:GraphV1 = 'https://graph.microsoft.com/v1.0'
 $script:GraphBeta = 'https://graph.microsoft.com/beta'
 $script:InvitationsEndpoint = "$($script:GraphV1)/directory/tenantGovernance/governanceInvitations"
@@ -33,6 +36,11 @@ $script:PolicyTemplatesEndpoint = "$($script:GraphV1)/directory/tenantGovernance
 $script:RequestsEndpoint = "$($script:GraphV1)/directory/tenantGovernance/governanceRequests"
 $script:BetaPolicyTemplatesEndpoint = "$($script:GraphBeta)/directory/tenantGovernance/governancePolicyTemplates"
 $script:BetaRequestsEndpoint = "$($script:GraphBeta)/directory/tenantGovernance/governanceRequests"
+
+# Request-Formen, die das Toolkit beim Anlegen eines Governance Requests verwendet. Die Form entscheidet über den
+# Endpunkt: 'BetaPolicyTemplateBinding' ist die einzige vom Toolkit erzeugte Form und benötigt beta; 'V1PolicyTemplateBinding'
+# bleibt für Aufrufer erhalten, die den historischen v1.0-Schlüssel ausdrücklich verlangen.
+$script:DefaultGovernanceRequestShape = 'BetaPolicyTemplateBinding'
 
 # Öffentlicher Client (Microsoft Graph Command Line Tools) mit vorab erteilter Administratoreinwilligung je Tenant.
 # Eine abweichende Redirect-URI erzwingt bei einer zweiten Anmeldung einen neuen MSAL-Client mit leerem Cache.
@@ -103,6 +111,15 @@ $script:TemplateManagementStates = @(
     'MalformedManagedTemplate'
     'ManagedTemplate'
     'UntrackedTemplate'
+)
+
+# Zustände der operationellen UntrackedTenant-Einstufung. Sie unterscheiden einen belegten Befund (Verified) von einem
+# belegten Leerbefund (Empty) und von einer unterdrückten Aussage (Suppressed). Ein unterdrückter Lauf ist nie der Beweis,
+# dass keine unkonfigurierten Tenants existieren.
+$script:UntrackedTenantClassificationStates = @(
+    'Verified'
+    'Empty'
+    'Suppressed'
 )
 
 # Feste Prioritätsreihenfolge der Verzeichnisrollen für reguläre Governance-Schritte und für das Beenden im Member.

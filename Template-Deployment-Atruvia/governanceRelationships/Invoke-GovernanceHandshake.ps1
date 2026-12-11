@@ -25,8 +25,9 @@
     läuft nur Phase 1.
 
     Das Skript ist der einzige Produktiveinstieg: ein Skript, ein Terminal, eine Engine. Anmeldung und alle
-    Microsoft-Graph-Aufrufe (v1.0; einzige Ausnahme ist der einmalige Rückfall auf beta, wenn das Anlegen eines
-    Requests mit v1.0 fehlschlägt) laufen über die AzureApiEngine, die einmal gestartet und im finally-Block
+    Microsoft-Graph-Aufrufe (v1.0; einzige Ausnahme ist das Anlegen eines Governance Requests, das den beta-Endpunkt
+    verwendet, weil der Schlüssel governancePolicyTemplate@odata.bind nur dort verfügbar ist) laufen über die
+    AzureApiEngine, die einmal gestartet und im finally-Block
     gestoppt und freigegeben wird. Alle Tokens bleiben im Arbeitsspeicher. Es gibt weder ein zweites Fenster noch
     Statusdateien oder Laufordner; Tokens werden nie auf die Festplatte, in die Logdatei oder in Fehlermeldungen
     geschrieben.
@@ -272,9 +273,9 @@
         abgeschlossen: <Schritte>. Ergebnis: <Anzahl je Status>." nur die Schritte, die tatsächlich liefen (Abgleich,
         Requests, Annahme, Beenden). Das Skript liefert danach dieselben Ergebnisobjekte wie zuvor.
       - Einzelheiten: Zeilen, die eine kürzere Zeile ersetzt (Lesezugriffe, Rollen im Token, die Tabelle des
-        Template-Plans, die lange Zeile zum Rückfall auf beta) stehen in der Logdatei; auf der Konsole erscheinen sie nur
-        mit -Diagnostic, gedämpft. Der Rückfall auf beta erscheint auf der Konsole einmal je Lauf als eine kurze Zeile
-        ("Request über beta angelegt ...").
+        Template-Plans, die Endpunktspur der Request-Erstellung) stehen in der Logdatei; auf der Konsole erscheinen sie
+        nur mit -Diagnostic, gedämpft. Die Request-Erstellung verwendet den beta-Endpunkt direkt und zeigt deshalb im
+        Normalbetrieb keinen Hinweis an.
       - Logdatei (-LogPath): Klartext (UTF-8) ohne Farb-, Rahmen- und Symbolzeichen. Sie enthält dieselben Zeilen wie
         bisher und die neuen; ein Banner steht als "=== TITEL ===" (Schritt: "--- TITEL ---").
 
@@ -506,13 +507,13 @@
       und roleAssignmentScheduleRequests (selfActivate und, nur mit -RenewExpiringRole, selfDeactivate),
       governancePolicyTemplates für die Template-Ermittlung sowie
       governanceRequests für Anlegen, Lesen und Annahme und governanceRelationships für das Lesen im Master und, nur nach
-      einem bestätigten Beenden, für PATCH { "status": "terminated" } im Member). Einzige Ausnahme: Scheitert das Anlegen
-      eines Requests mit
-      v1.0, folgt genau ein Versuch mit beta (POST .../beta/directory/tenantGovernance/governanceRequests mit
-      governancePolicyTemplate@odata.bind und der beta-URL des Templates; Entscheidung Lennart). Der Rückfall wird als
-      WARN protokolliert (Logdatei; die Konsole zeigt dazu einmal je Lauf die Zeile "Request über beta angelegt", die
-      Einzelheiten des Fehlers von v1.0 nur mit -Diagnostic); es gibt keine weiteren Beta-Aufrufe (das Beenden hat
-      keinen Rückfall auf beta).
+      einem bestätigten Beenden, für PATCH { "status": "terminated" } im Member). Einzige Ausnahme: Das Anlegen eines
+      Requests verwendet den beta-Endpunkt (POST .../beta/directory/tenantGovernance/governanceRequests mit
+      governancePolicyTemplate@odata.bind und der beta-URL des Templates), weil der Schlüssel
+      governancePolicyTemplate@odata.bind ausschließlich in beta verfügbar ist und v1.0 ihn mit HTTP 400
+      "Invalid bind property name tenantGovernancePolicyTemplate" ablehnt. Die historische v1.0-Form bleibt auf
+      ausdrückliche Anforderung verfügbar; nur für sie folgt bei einem Fehler genau ein Versuch mit beta. Es gibt keine
+      weiteren Beta-Aufrufe (das Beenden hat keinen Rückfall auf beta).
 
     Grenzen:
       - Phase 2 legt Requests an, nimmt sie an und prüft die Beziehungen und beendet zuletzt die bestätigten verwaisten

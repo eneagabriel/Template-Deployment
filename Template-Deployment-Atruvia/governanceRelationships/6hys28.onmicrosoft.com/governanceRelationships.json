@@ -7,6 +7,11 @@
       "tenantPrimaryDomain": "m365x61557987.onmicrosoft.com",
       "tenantId": "",
       "memberName": "Member002"
+    },
+    {
+      "tenantPrimaryDomain": "1m365b494960.onmicrosoft.com",
+      "tenantId": "",
+      "memberName": "Member001"
     }
   ],
   "tenantGroupInhouse": [],
