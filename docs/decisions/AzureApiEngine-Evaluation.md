@@ -1,6 +1,6 @@
 # AzureApiEngine and Set-EntraDomainFederation: evaluation for the governance handshake
 
-Status: 19 November 2026. Reviewed: the engine export [azureapiengine-main@39321808e97](../azureapiengine-main@39321808e97/), [Set-EntraDomainFederation.txt](../Set-EntraDomainFederation.txt) and [Invoke-GovernanceHandshake.ps1](./Invoke-GovernanceHandshake.ps1). Companion script for the lab run (called the spike below): `Test-GovernanceEngineFit.ps1`.
+Status: 19 November 2026. Reviewed: the engine export [azureapiengine-main@39321808e97](../../azureapiengine-main@39321808e97/), [Set-EntraDomainFederation.txt](../../Set-EntraDomainFederation.txt) and [Invoke-GovernanceHandshake.ps1](../../Template-Deployment-Atruvia/governanceRelationships/Invoke-GovernanceHandshake.ps1). Companion script for the lab run (called the spike below): `Test-GovernanceEngineFit.ps1`.
 
 > Hinweis: Die Evaluationsskripte `Test-GovernanceEngineFit.ps1`, `Test-GovernanceEngineFit.Tests.ps1` und
 > `Run-GovernanceEngineFit.ps1` wurden entfernt. Der Spike ist abgeschlossen und abgelehnt; dieses Dokument bleibt
