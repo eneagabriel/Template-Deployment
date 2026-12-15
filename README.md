@@ -302,22 +302,22 @@ $params = @{
 
 ### Initial Handshake
 
-The initial handshake has three steps: the Member (governed tenant) sends a governance invitation to the Master (governing tenant), the Master answers with a governance request that carries a template, and the Member accepts it. `Template-Deployment-Atruvia\governanceRelationships\Invoke-GovernanceRelationship.ps1` automates them in one script, one terminal and one engine: it signs in to the Master and then to each Member in the browser, uses or activates the PIM role `Tenant Governance Administrator` (fallback: `Global Administrator`; every activation and renewal requests exactly 120 minutes (`PT2H`), the Atruvia standard, and the script never reads the PIM policy; an activated role with less than 15 minutes left is deactivated and activated again only with `-RenewExpiringRole`), lets the Member send the invitation (or reuses a valid one) and confirms it in the Master (phase 1). With `-ConfigurationPath` it then runs phase 2 in the same Member session: it reads the managed templates of the Member's tenant group from the Master (never from the `governanceTemplates` folder), compares them with the Member's active relationships and open requests (Missing, Stale, Current, PendingRequest), creates one request per missing or stale template in the Master (Graph v1.0, with a single fallback to beta), accepts it in the Member (a confirmation prompt per request; `-Confirm:$false` skips it) and verifies in the Master that the relationship is active with the expected version. Orphan and empty relationships are reported as warnings and are terminated only after an explicit yes per relationship, at the end of the run (this needs the role `Tenant Governance Relationship Administrator`, fallback `Global Administrator`; `Tenant Governance Administrator` is not enough). Phase 2 is implemented and tested offline only, not live yet. Start the script in `pwsh` (PowerShell 7.6), not in `powershell.exe`, and put the built `AzureApiEngine` module (provided by Lennart, not part of this repository) next to the script.
+The initial handshake has three steps: the Member (governed tenant) sends a governance invitation to the Master (governing tenant), the Master answers with a governance request that carries a template, and the Member accepts it. `governanceRelationships\Invoke-GovernanceRelationship.ps1` automates them in one script, one terminal and one engine: it signs in to the Master and then to each Member in the browser, uses or activates the PIM role `Tenant Governance Administrator` (fallback: `Global Administrator`; every activation and renewal requests exactly 120 minutes (`PT2H`), the Atruvia standard, and the script never reads the PIM policy; an activated role with less than 15 minutes left is deactivated and activated again only with `-RenewExpiringRole`), lets the Member send the invitation (or reuses a valid one) and confirms it in the Master (phase 1). With `-ConfigurationPath` it then runs phase 2 in the same Member session: it reads the managed templates of the Member's tenant group from the Master (never from the `governanceTemplates` folder), compares them with the Member's active relationships and open requests (Missing, Stale, Current, PendingRequest), creates one request per missing or stale template in the Master (Graph v1.0, with a single fallback to beta), accepts it in the Member (a confirmation prompt per request; `-Confirm:$false` skips it) and verifies in the Master that the relationship is active with the expected version. Orphan and empty relationships are reported as warnings and are terminated only after an explicit yes per relationship, at the end of the run (this needs the role `Tenant Governance Relationship Administrator`, fallback `Global Administrator`; `Tenant Governance Administrator` is not enough). Phase 2 is implemented and tested offline only, not live yet. Start the script in `pwsh` (PowerShell 7.6), not in `powershell.exe`, and put the built `AzureApiEngine` module (provided by Lennart, not part of this repository) next to the script.
 
 ```powershell
 $params = @{
     GoverningTenantFqdn = "bankenit00003681e06.onmicrosoft.com"
-    ConfigurationPath   = ".\Template-Deployment-Atruvia\governanceRelationships\bankenit00003681e06.onmicrosoft.com\governanceRelationships.json"
+    ConfigurationPath   = ".\governanceRelationships\bankenit00003681e06.onmicrosoft.com\governanceRelationships.json"
 }
 
 # Preview: sign-ins and read-only calls only; the log names the requests that would be sent
-.\Template-Deployment-Atruvia\governanceRelationships\Invoke-GovernanceRelationship.ps1 @params -WhatIf
+.\governanceRelationships\Invoke-GovernanceRelationship.ps1 @params -WhatIf
 
 # Run (asks before every acceptance; add -Confirm:$false to skip the prompt), then show the failed Members (if any)
-$results = .\Template-Deployment-Atruvia\governanceRelationships\Invoke-GovernanceRelationship.ps1 @params
+$results = .\governanceRelationships\Invoke-GovernanceRelationship.ps1 @params
 $results | Where-Object Status -eq 'Failed' | Format-List Member, Message
 ```
 
-Siehe auch: [Governance Relationships README.md](.\Template-Deployment-Atruvia\governanceRelationships\README.md) (Anleitung mit Befehlen, Fällen, Ergebnissen und Meldungen)
+Siehe auch: [Governance Relationships README.md](.\governanceRelationships\README.md#anleitung-handshake-starten) (Anleitung mit Befehlen, Fällen, Ergebnissen und Meldungen)
 
 ### Handshake after update of Governance Templates
