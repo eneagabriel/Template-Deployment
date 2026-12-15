@@ -3,3 +3,10 @@ todo.md
 
 # Ponytail cleanup working copy - a duplicate implementation, never commit
 /Template-Deployment-Atruvia/Clean-Up-Version/
+
+# Verschachtelter Klon desselben Repositorys - kein Submodul, nur Duplikat
+/Template-Deployment/
+
+# Veraltete Archiv-Snapshots des Repositorys
+/Template-Deployment.zip
+/Template-Deployment-Atruvia.zip
