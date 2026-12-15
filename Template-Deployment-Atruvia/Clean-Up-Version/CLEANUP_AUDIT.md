@@ -46,6 +46,30 @@ module, delivered by a third party), the two Pester suites at the repository roo
 Legend: **Confirmed** = the code and the line reference were read. **Hypothesis** = the code was read but the
 consequence needs a live run to confirm.
 
+> **Retractions during implementation.** Three findings were re-checked against the test suites while the
+> cleanup was implemented and did not hold. They are marked inline and must not be acted on.
+>
+> - **Finding 3 (partly retracted).** The claim that the parameter is "read by none of those functions" is
+>   correct, but the parameter is a **test-pinned compatibility contract**, not dead code.
+>   `tests\governanceRelationships\Invoke-GovernanceHandshake.Tests.ps1:2058–2104` asserts that
+>   `RoleActivationDurationMinutes` exists on the script and on `Invoke-HandshakeBatch`,
+>   `Initialize-MasterPhase`, `Invoke-MemberWorkflow` and `Invoke-MemberPhase1`, carries
+>   `[ValidateRange(120, 120)]`, and **has no default value**. `:2103–2114` additionally asserts that
+>   out-of-range values throw. Deleting the declarations breaks five assertions. Only the internal
+>   non-pinned duplicates remain candidates, and the `Write-Warning` step in the proposed fix contradicts the
+>   same test file. Do not start with this finding.
+> - **Finding 16 (retracted).** `RoleActivationDurationWasSupplied` is written once and read by no production
+>   code, which is confirmed. It is nevertheless part of the object returned by
+>   `Initialize-GovernanceToolkitContext`, and the suites construct that object by hand with all of its
+>   properties. Removing one property is a low-value change against a contract that tests already mirror.
+> - **Finding 17 (retracted).** The four handlers do declare parameters they never read, but the unused
+>   declarations are the **mechanism that makes the shared dispatcher splat bind**. `Invoke-GovernanceUpdate`
+>   and `Invoke-GovernanceCleanup` are not covered by any test, so the rewrite cannot be validated offline.
+>   Leave the contract as it is.
+>
+> The safe, verified work in this cleanup therefore came from findings 18, 19 and the repository-level
+> duplication, not from findings 3, 16 and 17.
+
 ---
 
 ## Must fix
@@ -546,7 +570,124 @@ suite, which is finding 1.
 
 ---
 
-## Verdict
+## Implementation status (updated after the first cleanup batches)
+
+Committed on `ponytail-ultra-cleanup`, branched from `CID-2606-TemplateDeployment` at `7fdd2c2`. Nothing is
+pushed and the original branch is untouched.
+
+| Commit | Scope |
+| --- | --- |
+| `98acacf` | Removed the stale root test suite, the engine-fit spike (4 files, 3,128 lines), `AzureApiEngine.zip` (7.35 MB), `pim\New-EntraPimRoleGroups copy.ps1` and 3 tracked `.git-rewrite` files. 10,943 deletions. |
+| `b83202a` | Repointed the dangling link in `AzureApiEngine-Evaluation.md` after the spike was removed. |
+| `4f538a3` | Removed `Template-Deployment.zip` (19.3 MB) and `Template-Deployment-Atruvia.zip`, and the `Template-Deployment/` gitlink (a nested clone of this same repository, 128 MB). Three documents that existed only inside the large archive were extracted to `docs/legacy/` first. |
+| `2b104c3` | Removed the superseded root `governanceRelationships/` tree: 43,045 deletions. `plan.md` and `AzureApiEngine-Evaluation.md` were kept and moved to `docs/decisions/`; the root README was repointed at the delivery tree. |
+| `c972034` | Removed `governanceTemplates/6hys28.onmicrosoft.com/template-deploy.log`, a leftover runtime log with no default name in the scripts. |
+| `c774976` | Recorded the withdrawn findings 3, 16 and 17 and the implementation status in this document. |
+| `b54deda` | Removed two write-only runtime state variables: `$script:DurationRefusalPattern` (never read at all) and `$script:BetaNoticeShown` (reset in four modules, never evaluated). `$script:UntrackedTenantClassificationStates` was kept because `GovernanceToolkit.Tests.ps1:23808` asserts its declaration text. 5 deletions. |
+
+Every batch was validated with the PowerShell parser (0 errors) and the full Pester suite
+(**2688 passed / 0 failed / 1 skipped**), identical to the pre-change baseline.
+
+## Measurement pass (evidence before implementation)
+
+Before changing code, six programmatic scans were run over the delivery tree. They were run *instead of*
+trusting the findings above, because three of the original findings had already been withdrawn. The results
+matter more than the scans, so they are recorded here.
+
+| Scan | Method | Result |
+| --- | --- | --- |
+| Exact duplicate function bodies | SHA-256 of the comment-stripped, whitespace-free body | **0** duplicates among 426 functions with a body over 400 characters |
+| Duplicate function names | Name index over all 436 definitions | 7 names, every one spanning the toolkit and a standalone script with **no** test coverage |
+| Dead functions | Call graph plus every string literal, delivery **and** tests | 11 hits, all of them Pester `Mock` declarations and test helpers |
+| Near-duplicate functions | Jaccard over significant lines, threshold 0.65 | **0** pairs among 394 functions |
+| Cross-file copied blocks | Sliding 6-line window, normalised, grouped | 162 groups, all inside the entry-script prologue and two print helpers |
+| Unused function parameters | AST parameter block against the body, counting `$Name`, `${Name}`, `@Name` | 33 parameters, in three families |
+| Stale help | Documented `.PARAMETER` against the real parameter block | **0** |
+| Orphaned script files | Filename occurrence over the whole tracked corpus | **0** |
+| Write-only `script:` variables | Repo-wide write/read index | 3, of which 2 were removable (see `b54deda`) |
+
+### What the scans changed
+
+**Finding 5 cannot be implemented as written.** The audit proposed reducing
+`Invoke-GovernanceHandshake.ps1` to a forwarding shim. Both entry scripts are pinned by the test suites in ways
+a shim would break:
+
+- `Invoke-GovernanceHandshake.Tests.ps1:1780-1798` parses the handshake script *together with the eight
+  modules* into one AST and derives `$script:ScriptText`, `$script:DefinedFunctions` and `$script:Tokens` from
+  it. Roughly forty assertions read those, including `Should -Contain 'Invoke-MgGraphRequest'` and the
+  one-occurrence rule for `status = 'terminated'`. A shim has no module text and no such function.
+- The same suite pins the handshake help block by regex (`:1950`, `:2216`, `:2229`, `:2239`), including
+  `Konsolenausgabe:\s+Reine\s+Darstellung`, `governancePolicyTemplate@odata\.bind` and
+  `Invalid\s+bind\s+property\s+name\s+tenantGovernancePolicyTemplate`. The handshake help is 567 lines.
+- `Invoke-GovernanceRelationship.ps1` is pinned by a different suite: `GovernanceToolkit.Tests.ps1:309` asserts
+  its exact 12-parameter surface and `:240` asserts that no non-`Start-GovernanceToolkit` entry script defines
+  any function or calls a presentation cmdlet.
+- The two scripts are not the same program: `Invoke-GovernanceRelationship.ps1` additionally reuses the toolkit
+  session (`Get-GovernanceToolkitSessionContext`, `:224`) and only exits outside a session (`:234`), while the
+  handshake always exits 1 (`:676`). `ATRUVIA-FILE-AUDIT.md:65` documents the handshake as a deliberate
+  compatibility entry point.
+
+The 54.3 percent file overlap the earlier measurement found is real, but it sits in two test-pinned help
+blocks and two test-pinned parameter surfaces. Collapsing it is a compatibility change, not a cleanup, and it
+needs an owner decision about retiring the handshake name. **Finding 5 is reclassified from "best remaining
+target" to "requires an architectural decision".**
+
+**Findings 10, 11, 13, 14, 15 and 20 are smaller than the audit implies.**
+
+- *Finding 20* (three pagination loops): there is one generic loop (`Get-GraphCollection`,
+  `Engine.ps1:1066`) and one hardened loop (`Get-GovernanceCompleteGraphCollection`, `:1120`) with repeat
+  protection and ID deduplication. The callers listed as extra loops are callers. There is nothing to merge.
+- *Finding 15* (three OData filter builders): six sites, all of the same two lines
+  (`$filter = "governedTenantId eq '...'"` plus `[uri]::EscapeDataString`). The repetition is one line each;
+  a helper would move it, not remove it.
+- *Finding 14* (re-read per member): the current code already passes a prefetched inventory
+  (`New-GovernanceMasterInventory`, `Relationships.ps1:192`, with `-PrefetchedRelationship` and
+  `-PrefetchedTemplate`). The remaining re-reads are deliberate backoff verifications.
+- *Finding 9* (five retry loops): four of the five are separate concerns — Graph transport retry
+  (`Engine.ps1:789`), PIM activation wait (`Pim.ps1:1153`), invitation propagation (`Relationships.ps1:861`)
+  and the generic `Wait-GovernanceCondition` (`:2154`, already shared by five callers).
+
+**Finding 4 is real but is not reachable as a batch.** All thirteen entry scripts repeat the same bootstrap:
+`$toolkitDirectory`, the eight-module array and a dot-source loop, then
+`if ($MyInvocation.InvocationName -eq '.') { return }`. Eleven use a compact single-line module array; the two
+large entry scripts use a multi-line one. Extracting this into a shared module does not save a line, because
+each script must still name the folder and dot-source the loader. What it *would* change is the module load
+order contract, which `Invoke-GovernanceHandshake.Tests.ps1:1766` pins by name, and the
+`$MyInvocation` guard, which is a latent hazard when dot-sourced (the `return` returns from the *caller*).
+Both need care and neither removes code. Deferred.
+
+### Confirmed dead code that remains
+
+None. After `b54deda` the delivery has no dead function, no unreachable file, no stale help parameter and no
+write-only state variable. The 33 unused parameters found are accounted for: 24 are the `RoleActivationDurationMinutes`
+family (finding 3, withdrawn — test-pinned with `ValidateRange(120,120)` and no default), 4 are the menu-handler
+parameter sets (finding 17, withdrawn — the fixed dispatcher splat binds through them), 4 are in
+`Console.ps1` and are addressed positionally or by `Mock` in the suites, and 1
+(`Get-GovernanceOnboardingMemberState -GoverningTenantFqdn`) is genuinely unread but is a named parameter of a
+function whose test surface uses `Mock`; removing it would need the same compatibility decision as finding 5.
+
+**Findings addressed:** 18 (the ZIP and the stale file map) and 19 (scratch scripts) are done. The
+repository-level duplication that the audit did not cover — the second toolkit copy, the nested clone and the
+two archive snapshots — is also done.
+
+**Findings withdrawn:** 3, 16 and 17, for the reasons recorded at the top of this document. They were the three
+steps the original sequence put first; the sequence below should be read with them removed.
+
+**Findings still open:** 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 20. The measurement pass above
+reclassified 5, 9, 10, 13, 14, 15 and 20 as either an architectural decision or smaller than the finding
+implies. What is left that is both real and validatable offline is finding 4 (the shared bootstrap, which
+saves structure rather than lines) and the split in finding 10/11. Findings 2, 12 and 17 share one dispatcher
+contract and should be decided together.
+
+**Deliberately not touched:** `azureapiengine-main@39321808e97` (0.9 MB, 120 files). It looks like an unused
+source export, but `tests\governanceRelationships\GovernanceToolkit.Tests.ps1:4593` reads its `.cs` files as a
+fixture, so removing it would break a passing test.
+
+**Not merged:** `iam/`, `pim/`, `appRegistration/`, `gdap/` and `governanceTemplates/` also exist under
+`Template-Deployment-Atruvia/`. They were left alone. They are not simple duplicates — each area has a
+different winner (`pim/` and `governanceTemplates/` are newest at the root; `gdap/` is newest in the delivery),
+the root README documents the root layout, and the two `gdap` scripts differ in behaviour. Consolidating them
+is a decision for the owner, not a cleanup.
 
 A capable toolkit, written with unusual care about safety: self-lockout protection, typed confirmation before
 termination, and a single filter that strips bearer tokens from every console line and log line. I found no

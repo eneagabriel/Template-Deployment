@@ -139,7 +139,6 @@ $script:GovernanceRoleActivationDurationMinutes = 120
 # Sicherheitsgrenzen für Token-Restlaufzeiten, PIM-Mindestalter und Erkennungsmuster für Graph-Fehlermeldungen.
 $script:MinimumRemainingMinutes = 15
 $script:PimMinimumActivationAgeMinutes = 5
-$script:DurationRefusalPattern = '(?i)ExpirationRule|scheduleInfo|\bexpiration\b|\bduration\b|\bDauer\b'
 $script:NoUserObjectPattern = '(?i)Current authenticated context is not valid|requires a signed-in user'
 $script:Phase2MinimumMinutes = 5
 
@@ -945,7 +944,6 @@ function Reset-GovernanceRunState {
     $script:GovernanceAuthenticationContexts = @{}
     $script:ConsoleIndent = 0
     $script:ConsoleLastLineKind = 'Text'
-    $script:BetaNoticeShown = $false
     $script:SignInTotals = @{ Master = 0; Member = 0 }
     $script:GovernanceAuthenticationContexts = @{}
     $script:DeclinedTerminations = @{}
