@@ -18,11 +18,14 @@ directory is the compiled runtime transport used by the toolkit.
 
 At the time of this audit:
 
-- 21 first-party PowerShell runtime files are present: 13 top-level entry points and 8 shared modules.
+- 20 first-party PowerShell runtime files are present: 12 top-level entry points and 8 shared modules.
 - 3 tenant configuration files are present. They are labelled `Entwicklung` or `Integration`; no production
   configuration is included.
 - 62 files form the extracted AzureApiEngine runtime.
 - The complete working folder is approximately 25.4 MB.
+- `Invoke-GovernanceHandshake.ps1` has been retired. It had no caller: no menu entry, no other script and no
+  configuration referenced it. `Invoke-GovernanceRelationship.ps1` is the surviving broad end-to-end entry point
+  and exposes the same twelve parameters. The script is recoverable from Git history.
 - `GovernanceToolkit.Tests.ps1` and `Invoke-GovernanceHandshake.Tests.ps1` have been removed from the Atruvia
   delivery. They are development-only Pester suites and remain available in earlier Git history; they are now
   maintained outside the delivery folder in `tests/governanceRelationships/` at the repository root.
@@ -61,8 +64,8 @@ At the time of this audit:
 | [New-GovernanceRelationshipRequest.ps1](./New-GovernanceRelationshipRequest.ps1) | Historical direct action 6. Creates Requests for Missing/Stale items. It is not the visible menu option `[6]`. | Keep for transition compatibility; do not advertise as primary. |
 | [Approve-GovernanceRelationshipRequest.ps1](./Approve-GovernanceRelationshipRequest.ps1) | Historical direct action 7. Accepts open Governance Requests in a Member and verifies the resulting relationships. It is not the planned visible menu option `[7]`. | Keep for transition compatibility. |
 | [Find-GovernanceRelationshipCandidate.ps1](./Find-GovernanceRelationshipCandidate.ps1) | Historical direct action 8. Read-only discovery of legacy Orphan/Empty termination candidates. It is not the state-changing visible option `[6]`. | Keep for transition compatibility and legacy diagnostics. |
-| [Invoke-GovernanceRelationship.ps1](./Invoke-GovernanceRelationship.ps1) | Full end-to-end entry point for one or more Members. Runs onboarding/reconciliation and preserves the older broad workflow result contract. | Keep. Use only when the full legacy end-to-end flow is explicitly intended. |
-| [Invoke-GovernanceHandshake.ps1](./Invoke-GovernanceHandshake.ps1) | Compatibility entry point for the original one-process, three-phase governance handshake. It contains the broader invitation/request/acceptance/termination workflow and batch orchestration. | Keep for backward compatibility. `Invoke-GovernanceRelationship.ps1` is the clearer end-to-end name. |
+| [Invoke-GovernanceRelationship.ps1](./Invoke-GovernanceRelationship.ps1) | Full end-to-end entry point for one or more Members. Runs onboarding/reconciliation and preserves the older broad workflow result contract. | Keep. The broad end-to-end entry point. Not a menu entry by design; use it only when the full flow is explicitly intended. |
+| ~~Invoke-GovernanceHandshake.ps1~~ | Retired. It was the compatibility entry point for the original one-process, three-phase handshake and duplicated `Invoke-GovernanceRelationship.ps1` with the same twelve parameters. No menu entry, script or configuration referenced it. | **Removed.** Recoverable from Git history. Its binding rules are documented in [README.md](./README.md#end-to-end-ablauf-onboarding-und-reconciliation). |
 
 ## Shared implementation modules
 

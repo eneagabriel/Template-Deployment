@@ -30,7 +30,7 @@ Alle Befehle laufen in `pwsh` und gehen vom Repository-Root aus.
 | 3 | Sicherheitsgruppen anlegen, `CurrentDeployment` schreiben | `gdap\Deploy-GdapPimGroups.ps1` | **Ja**: legt Gruppen im Governance Tenant an |
 | 4 | `CurrentDeployment` prüfen | Konsole | Nein |
 | 5 | Templates erstellen oder aktualisieren | `governanceTemplates\New-GovernancePolicyTemplate.ps1` | **Ja**: Templates im Governance Tenant |
-| 6 | Beziehungen zu den Membern herstellen oder erneuern | `governanceRelationships\Invoke-GovernanceRelationship.ps1` | **Ja**: Governance Tenant und Member |
+| 6 | Beziehungen zu den Membern herstellen oder erneuern | `governanceRelationships\Start-GovernanceToolkit.ps1` über die Menüpunkte `[1]` (Member onboarden, Herstellen), `[4]` (Beziehungen vergleichen) und `[5]` (Beziehungen aktualisieren, Erneuern) | **Ja**: Governance Tenant und Member |
 
 Die IAM-Skripte unter `iam\` verwenden dieselbe `CurrentDeployment`-Datei rein lokal für ZIAM/OneIM (siehe [iam/README.md](../iam/README.md)).
 
@@ -185,8 +185,9 @@ Echter Lauf:
 - Ein geändertes Template erhöht seine Version. Das ist das Signal für den Handshake (Schritt 6), eine Beziehung zu erneuern.
 
 ## Schritt 6: Handshake
-
 Der Handshake sendet je Template einen Request an jeden Member der Tenant-Gruppe, der Member nimmt ihn an. Er braucht die Konfigurationsdatei mit den Membern, die Engine und PowerShell 7.6. Anleitung: [governanceRelationships/README.md](../governanceRelationships/README.md).
+
+Im Alltag läuft Schritt 6 über das Menü: `[1]` onboardet noch nicht verwaltete Member, `[4]` vergleicht den Soll- und Istzustand und `[5]` erneuert fehlende und veraltete Beziehungen. Der folgende direkte Aufruf ist der breite End-to-End-Ablauf, der Onboarding und Erneuerung in einem Lauf zusammenfasst; er ist bewusst kein Menüpunkt.
 
 ```powershell
 $params = @{
@@ -195,8 +196,7 @@ $params = @{
 }
 .\governanceRelationships\Invoke-GovernanceRelationship.ps1 @params
 ```
-
-- **Rolle:** Das Skript wählt und aktiviert die Rolle selbst. Muss es aktivieren, ist die Dauer anzugeben: `RoleActivationDurationMinutes = 120` in `$params`. Ohne Dauer lehnt Entra die Aktivierung mit `InvalidRoleAssignmentRequestSchedule` ab. Ist die Rolle schon aktiv, entfällt der Parameter.
+- **Rolle:** Das Skript wählt und aktiviert die Rolle selbst. Jede Aktivierung und jede erlaubte Erneuerung fordert unverändert genau 120 Minuten (`PT2H`) an, den Atruvia-Standard; eine Dauer ist nicht anzugeben. `RoleActivationDurationMinutes = 120` bleibt als veralteter Kompatibilitätsparameter erhalten und akzeptiert ausschließlich 120.
 - **Ergebnis:** Neue Templates sind für den Member **Missing**, geänderte **Stale**; beide erhalten einen Request. Der Member bestätigt jede Annahme einzeln.
 - **Wirkung:** Eine Änderung der Templates wirkt beim Member erst, wenn er den Request angenommen hat.
 
@@ -250,7 +250,7 @@ Eine Rolle mit Tier `0` landet in `<TenantGroup>-Tier0-<nn>` (erstes Template mi
 | Gruppe „incompatible“, „must be a non-mail-enabled security group“ oder „Multiple groups have displayName“ | Im Tenant besteht schon eine gleichnamige Gruppe mit anderen Eigenschaften. | Gruppe bereinigen oder einen neuen Namen vergeben. |
 | `<Rolle>: roleAssignableSecurityGroupObjectId fehlt` in Schritt 5 | Schritt 3 lief nur mit `-WhatIf`, oder die falsche Datei wurde übergeben. | Schritt 3 echt ausführen, `$currentFile` übergeben. |
 | `Group <id> does not exist` in Schritt 5 | Eine neue Gruppe ist dem Governance-Dienst noch nicht bekannt. | Kurz warten, Schritt 5 wiederholen, denselben `-TenantFqdn` verwenden. |
-| `InvalidRoleAssignmentRequestSchedule` in Schritt 6 | Das Skript aktiviert die Rolle ohne Dauer. | `RoleActivationDurationMinutes` angeben. |
+| `InvalidRoleAssignmentRequestSchedule` in Schritt 6 | Die PIM-Richtlinie des Tenants lehnt die geforderten zwei Stunden ab. | Richtlinie im betroffenen Tenant prüfen; das Toolkit fordert unverändert genau 120 Minuten (`PT2H`) an und probiert keine andere Dauer. |
 
 ## Sicherheit
 

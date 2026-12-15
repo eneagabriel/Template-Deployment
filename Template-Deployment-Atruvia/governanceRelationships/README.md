@@ -1930,7 +1930,7 @@ Besonders wichtig:
 | `Update-GovernanceRelationship.ps1` | fokussierte Option `[5]` |
 | `Remove-GovernanceRelationshipCandidate.ps1` | fokussierte Option `[6]`; mit Schalter Legacy 9 |
 | `Invoke-GovernanceRelationship.ps1` | breiter End-to-End-Ablauf (Onboarding und Reconciliation); siehe Abschnitt "End-to-End-Ablauf" |
-| `Invoke-GovernanceHandshake.ps1` | ursprünglicher Kompatibilitätseinstieg; von keinem Menüpunkt und keinem anderen Skript aufgerufen |
+| ~~`Invoke-GovernanceHandshake.ps1`~~ | **Stillgelegt.** Der frühere Kompatibilitätseinstieg; von keinem Menüpunkt, keinem anderen Skript und keiner Konfiguration aufgerufen. Über die Git-Historie wiederherstellbar |
 
 ## Lieferumfang
 
