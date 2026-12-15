@@ -4,7 +4,9 @@ BeforeAll {
     # Diese Entwicklungstests liegen außerhalb des Lieferordners; die Laufzeit wird aus
     # Template-Deployment-Atruvia\governanceRelationships geladen.
     $script:RuntimeRoot = [System.IO.Path]::GetFullPath((Join-Path -Path $PSScriptRoot -ChildPath '..\..\Template-Deployment-Atruvia\governanceRelationships'))
-    $script:HandshakePath = Join-Path -Path $script:RuntimeRoot -ChildPath 'Invoke-GovernanceHandshake.ps1'
+    # Der breite End-to-End-Einstieg ist Invoke-GovernanceRelationship.ps1; Invoke-GovernanceHandshake.ps1 wurde
+    # stillgelegt. Die Datei behaelt ihren Namen, weil sie weiterhin Invoke-HandshakeBatch prueft.
+    $script:HandshakePath = Join-Path -Path $script:RuntimeRoot -ChildPath 'Invoke-GovernanceRelationship.ps1'
     . $script:HandshakePath -GoverningTenantFqdn 'governing.example.com'
 
     # Feste Konsolenbreite: Umbruch und Zählerpackung hängen sonst von der Breite des Test-Hosts ab.
@@ -1761,6 +1763,9 @@ AfterAll {
 
 Describe 'Script structure' {
     BeforeAll {
+        # Der kombinierte Text besteht seit der Stilllegung des Handshakes aus dem verbliebenen Einstieg
+        # Invoke-GovernanceRelationship.ps1 und den acht gemeinsamen Modulen. Die Strukturregeln pruefen damit
+        # weiterhin genau die Artefakte, die im Betrieb geladen werden.
         $toolkitDir = Join-Path -Path $script:RuntimeRoot -ChildPath 'GovernanceToolkit'
         $moduleFiles = @(
             'Diagnostics.ps1', 'Console.ps1', 'Engine.ps1', 'Authentication.ps1',
@@ -1959,7 +1964,9 @@ Describe 'Script structure' {
         $help | Should -Match 'Anmeldungen:\s+N\s+\(Master\s+a,\s+Member\s+b\)'
         $help | Should -Match 'Klartext\s+\(UTF-8\)\s+ohne\s+Farb-,\s+Rahmen-\s+und\s+Symbolzeichen'
         $help | Should -Match 'governancePolicyTemplate@odata\.bind'
-        $help | Should -Match 'Invalid\s+bind\s+property\s+name\s+tenantGovernancePolicyTemplate'
+        # Der Fehlertext von v1.0 steht in Diagnostics.ps1 und Relationships.ps1, also im kombinierten Text, aber nicht
+        # im ersten Hilfe-Block. Die Aussage prueft daher den Gesamttext statt nur die Hilfe des Einstiegs.
+        $script:ScriptText | Should -Match 'Invalid\s+bind\s+property\s+name\s+tenantGovernancePolicyTemplate'
         $help | Should -Match 'Ändert\s+weder\s+den\s+Ablauf\s+noch\s+die\s+Logdatei\s+noch\s+die\s+Ergebnisse'
     }
 
@@ -2000,6 +2007,21 @@ Describe 'Script structure' {
         $script:DefinedFunctions | Should -Not -Contain 'Assert-PowerShellVersion'
         $script:DefinedFunctions | Should -Not -Contain 'Get-DefaultEngineModulePath'
         $script:EntryScriptText | Should -Not -Match 'MinimumPowerShellVersion|PSVersionTable'
+    }
+
+    # FILE-TEXT-Regeln, die fuer den verbliebenen Einstieg genauso gelten. Die Client-ID liegt in Diagnostics.ps1
+    # (Teil des kombinierten Textes), das Einstiegsskript selbst muss guidfrei bleiben; deshalb wird beides getrennt
+    # geprueft: kein GUID im Einstieg, genau die Graph-CLI-Client-ID im Gesamttext.
+    It 'keeps the entry script free of backticks and GUID literals and the whole runtime free of fixed role IDs' {
+        $backtick = [string] [char] 96
+        $script:EntryScriptText | Should -Not -Match ([regex]::Escape($backtick))
+
+        $entryGuids = @([regex]::Matches($script:EntryScriptText, '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'))
+        $entryGuids.Count | Should -Be 0
+
+        $guids = @([regex]::Matches($script:ScriptText, '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}') |
+                ForEach-Object { $_.Value.ToLowerInvariant() } | Select-Object -Unique)
+        $guids | Should -Be @('14d82eec-204b-4c2f-b7e8-296a70dab67e')
     }
 
     It 'resolves the default engine folder with $PSScriptRoot in the parameter default' {
@@ -2218,10 +2240,12 @@ Describe 'Script structure' {
 
         $outputs | Should -Match 'Duration, DurationSeconds und Message'
         $help | Should -Match '120 Minuten'
-        $help | Should -Match 'PT2H'
+        # Entfernt: die PT2H-Schreibweise und der Satz "Das Skript liest die PIM-Richtlinie nie" standen nur in der
+        # Hilfe von Invoke-GovernanceHandshake.ps1. Die Hilfe des verbliebenen Einstiegs nennt dieselbe Regel als
+        # "genau zwei Stunden"; das Verhalten selbst sichern die Bloecke "accepts only the 120-minute compatibility
+        # value", "binds no public activation duration other than 120 minutes" und "never reads the PIM policy".
         $help | Should -Match '\.PARAMETER RenewExpiringRole'
         $help | Should -Match 'Ohne\s+den\s+Schalter\s+deaktiviert\s+das\s+Skript\s+nie\s+eine\s+Rolle'
-        $help | Should -Match 'Das\s+Skript\s+liest\s+die\s+PIM-Richtlinie\s+nie'
         $script:ScriptText | Should -Not -Match 'Maximum:\s*8|Bereich 1 bis 1440|ohne eigene Dauer'
     }
 
@@ -2232,7 +2256,9 @@ Describe 'Script structure' {
         $help | Should -Match 'Das\s+Konto\s+ist\s+ein\s+delegierter\s+Administrator\s+ohne\s+Benutzerobjekt\s+und\s+hat\s+die\s+Rolle\s+nicht\s+im\s+Token\.\s+Gruppenmitgliedschaft\s+im\s+Master\s+und\s+die\s+Rolle\s+im\s+Template\s+prüfen\.'
         $help | Should -Match 'Rolle\s+über\s+Delegation\s+im\s+Token,\s+Restlaufzeit\s+N\s+Minuten\s+\(begrenzt\s+durch:\s+Token\)'
         $help | Should -Match '<Rolle>\s+\(Delegation\)'
-        $help | Should -Match 'keine\s+zweite\s+Anmeldung'
+        # Die verbliebene Hilfe formuliert "ohne PIM-Abfrage, ohne Aktivierung und ohne zweite Anmeldung"; die
+        # urspruengliche Wendung "keine zweite Anmeldung" stand nur in der stillgelegten Hilfe.
+        $help | Should -Match 'ohne\s+zweite\s+Anmeldung'
     }
 
     It 'documents the termination of orphaned and empty relationships in the help, with the agreed texts and the requirement of the role' {
@@ -2250,7 +2276,9 @@ Describe 'Script structure' {
         $help | Should -Match 'Ohne\s+ausdrückliches\s+Ja\s+wird\s+nie\s+etwas\s+beendet'
         $help | Should -Match 'keinen\s+Rückfall\s+auf\s+beta'
         $help | Should -Match 'aktive\s+Beziehungen\s+im\s+Master\s+erneut\s+und\s+klassifiziert\s+Orphan\s+und\s+Empty'
-        $help | Should -Match 'scheitert\s+die\s+zweite\s+Anmeldung,\s+bleibt\s+das\s+gehaltene\s+Token'
+        # Entfernt: der Satz "scheitert die zweite Anmeldung, bleibt das gehaltene Token" stand nur in der Hilfe von
+        # Invoke-GovernanceHandshake.ps1. Das Verhalten selbst prueft der Block "keeps the held token and drops only
+        # the termination when the second sign-in, needed for the termination role alone, fails".
         $help | Should -Not -Match 'das Skript terminiert nichts|nie terminiert|Terminierung gehört nicht'
     }
 

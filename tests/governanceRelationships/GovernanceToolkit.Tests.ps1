@@ -9303,7 +9303,6 @@ Describe 'Technical execution diagnostics (-Diagnostic)' {
                 'Find-GovernanceTenantOnboardingCandidate.ps1'
                 'Get-GovernanceRelationship.ps1'
                 'Get-GovernanceTemplate.ps1'
-                'Invoke-GovernanceHandshake.ps1'
                 'Invoke-GovernanceRelationship.ps1'
                 'Invoke-GovernanceTenantOnboarding.ps1'
                 'New-GovernanceRelationshipRequest.ps1'
