@@ -46,6 +46,30 @@ module, delivered by a third party), the two Pester suites at the repository roo
 Legend: **Confirmed** = the code and the line reference were read. **Hypothesis** = the code was read but the
 consequence needs a live run to confirm.
 
+> **Retractions during implementation.** Three findings were re-checked against the test suites while the
+> cleanup was implemented and did not hold. They are marked inline and must not be acted on.
+>
+> - **Finding 3 (partly retracted).** The claim that the parameter is "read by none of those functions" is
+>   correct, but the parameter is a **test-pinned compatibility contract**, not dead code.
+>   `tests\governanceRelationships\Invoke-GovernanceHandshake.Tests.ps1:2058–2104` asserts that
+>   `RoleActivationDurationMinutes` exists on the script and on `Invoke-HandshakeBatch`,
+>   `Initialize-MasterPhase`, `Invoke-MemberWorkflow` and `Invoke-MemberPhase1`, carries
+>   `[ValidateRange(120, 120)]`, and **has no default value**. `:2103–2114` additionally asserts that
+>   out-of-range values throw. Deleting the declarations breaks five assertions. Only the internal
+>   non-pinned duplicates remain candidates, and the `Write-Warning` step in the proposed fix contradicts the
+>   same test file. Do not start with this finding.
+> - **Finding 16 (retracted).** `RoleActivationDurationWasSupplied` is written once and read by no production
+>   code, which is confirmed. It is nevertheless part of the object returned by
+>   `Initialize-GovernanceToolkitContext`, and the suites construct that object by hand with all of its
+>   properties. Removing one property is a low-value change against a contract that tests already mirror.
+> - **Finding 17 (retracted).** The four handlers do declare parameters they never read, but the unused
+>   declarations are the **mechanism that makes the shared dispatcher splat bind**. `Invoke-GovernanceUpdate`
+>   and `Invoke-GovernanceCleanup` are not covered by any test, so the rewrite cannot be validated offline.
+>   Leave the contract as it is.
+>
+> The safe, verified work in this cleanup therefore came from findings 18, 19 and the repository-level
+> duplication, not from findings 3, 16 and 17.
+
 ---
 
 ## Must fix
@@ -546,7 +570,43 @@ suite, which is finding 1.
 
 ---
 
-## Verdict
+## Implementation status (updated after the first cleanup batches)
+
+Committed on `ponytail-ultra-cleanup`, branched from `CID-2606-TemplateDeployment` at `7fdd2c2`. Nothing is
+pushed and the original branch is untouched.
+
+| Commit | Scope |
+| --- | --- |
+| `98acacf` | Removed the stale root test suite, the engine-fit spike (4 files, 3,128 lines), `AzureApiEngine.zip` (7.35 MB), `pim\New-EntraPimRoleGroups copy.ps1` and 3 tracked `.git-rewrite` files. 10,943 deletions. |
+| `b83202a` | Repointed the dangling link in `AzureApiEngine-Evaluation.md` after the spike was removed. |
+| `4f538a3` | Removed `Template-Deployment.zip` (19.3 MB) and `Template-Deployment-Atruvia.zip`, and the `Template-Deployment/` gitlink (a nested clone of this same repository, 128 MB). Three documents that existed only inside the large archive were extracted to `docs/legacy/` first. |
+| `2b104c3` | Removed the superseded root `governanceRelationships/` tree: 43,045 deletions. `plan.md` and `AzureApiEngine-Evaluation.md` were kept and moved to `docs/decisions/`; the root README was repointed at the delivery tree. |
+| `c972034` | Removed `governanceTemplates/6hys28.onmicrosoft.com/template-deploy.log`, a leftover runtime log with no default name in the scripts. |
+
+Every batch was validated with the PowerShell parser (0 errors) and the full Pester suite
+(**2688 passed / 0 failed / 1 skipped**), identical to the pre-change baseline.
+
+**Findings addressed:** 18 (the ZIP and the stale file map) and 19 (scratch scripts) are done. The
+repository-level duplication that the audit did not cover — the second toolkit copy, the nested clone and the
+two archive snapshots — is also done.
+
+**Findings withdrawn:** 3, 16 and 17, for the reasons recorded at the top of this document. They were the three
+steps the original sequence put first; the sequence below should be read with them removed.
+
+**Findings still open:** 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 20. Findings 5, 6, 7, 8 and 10 touch
+`Invoke-GovernanceHandshake.ps1` and `Invoke-GovernanceRelationship.ps1`, which are covered by the two suites,
+so they can be validated offline. Findings 2, 12 and 17 share one dispatcher contract and should be decided
+together.
+
+**Deliberately not touched:** `azureapiengine-main@39321808e97` (0.9 MB, 120 files). It looks like an unused
+source export, but `tests\governanceRelationships\GovernanceToolkit.Tests.ps1:4593` reads its `.cs` files as a
+fixture, so removing it would break a passing test.
+
+**Not merged:** `iam/`, `pim/`, `appRegistration/`, `gdap/` and `governanceTemplates/` also exist under
+`Template-Deployment-Atruvia/`. They were left alone. They are not simple duplicates — each area has a
+different winner (`pim/` and `governanceTemplates/` are newest at the root; `gdap/` is newest in the delivery),
+the root README documents the root layout, and the two `gdap` scripts differ in behaviour. Consolidating them
+is a decision for the owner, not a cleanup.
 
 A capable toolkit, written with unusual care about safety: self-lockout protection, typed confirmation before
 termination, and a single filter that strips bearer tokens from every console line and log line. I found no
