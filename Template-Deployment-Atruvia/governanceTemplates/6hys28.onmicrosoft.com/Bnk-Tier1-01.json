@@ -1,0 +1,132 @@
+{
+  "@context": "https://graph.microsoft.com/beta/$metadata#directory/tenantGovernance/governancePolicyTemplates/$entity",
+  "id": "e3526d6b-70c4-4439-aac1-7e9541016784",
+  "displayName": "Bnk-Tier1-01",
+  "description": "",
+  "createdDateTime": "2026-11-27T10:56:01.0668029Z",
+  "lastModifiedDateTime": "2026-12-14T10:01:45.6718169Z",
+  "version": "3",
+  "multiTenantApplicationsToProvision": [],
+  "delegatedAdministrationRoleAssignments": [
+    {
+      "groupDisplayName": "GDAP-Bnk-PIM-TeamsAdministrator",
+      "roleTemplates": [
+        {
+          "id": "69091246-20e8-4a56-aa4d-066075b2a7a8",
+          "name": "Teams Administrator"
+        }
+      ],
+      "group": {
+        "id": "02e0642a-9fc2-4981-a11e-1281b0316b41"
+      }
+    },
+    {
+      "groupDisplayName": "GDAP-Bnk-PIM-ReportsReader",
+      "roleTemplates": [
+        {
+          "id": "4a5d8f65-41da-4de4-8968-e035b65339cf",
+          "name": "Reports Reader"
+        }
+      ],
+      "group": {
+        "id": "222bace8-5524-4b74-9657-8d6f37218eda"
+      }
+    },
+    {
+      "groupDisplayName": "GDAP-Bnk-PIM-ComplianceAdministrator",
+      "roleTemplates": [
+        {
+          "id": "17315797-102d-40b4-93e0-432062caca18",
+          "name": "Compliance Administrator"
+        }
+      ],
+      "group": {
+        "id": "2c47b299-6973-4990-bc01-19812eb0f8a2"
+      }
+    },
+    {
+      "groupDisplayName": "GDAP-Bnk-PIM-SharePointAdministrator",
+      "roleTemplates": [
+        {
+          "id": "f28a1f50-f6e7-4571-818b-6a12f2af6b6c",
+          "name": "SharePoint Administrator"
+        }
+      ],
+      "group": {
+        "id": "39b39581-daf1-4b1c-8942-28ca0d92543b"
+      }
+    },
+    {
+      "groupDisplayName": "GDAP-Bnk-PIM-ExchangeAdministrator",
+      "roleTemplates": [
+        {
+          "id": "29232cdf-9323-42fd-ade2-1d097af3e4de",
+          "name": "Exchange Administrator"
+        }
+      ],
+      "group": {
+        "id": "4493fe50-e2d1-46ff-9f10-14e3a234f140"
+      }
+    },
+    {
+      "groupDisplayName": "GDAP-Bnk-PIM-YammerAdministrator",
+      "roleTemplates": [
+        {
+          "id": "810a2642-a034-447f-a5e8-41beaa378541",
+          "name": "Yammer Administrator"
+        }
+      ],
+      "group": {
+        "id": "46ea992f-d810-4681-a010-f2ab4eefda26"
+      }
+    },
+    {
+      "groupDisplayName": "GDAP-Bnk-PIM-MessageCenterReader",
+      "roleTemplates": [
+        {
+          "id": "790c1fb9-7f7d-4f88-86a1-ef1f95c05c1b",
+          "name": "Message Center Reader"
+        }
+      ],
+      "group": {
+        "id": "87cdccee-1cdf-4376-ac1e-3f78933d5f18"
+      }
+    },
+    {
+      "groupDisplayName": "GDAP-Bnk-PIM-PowerPlatformAdministrator",
+      "roleTemplates": [
+        {
+          "id": "11648597-926c-4cf3-9c36-bcebb0ba8dcc",
+          "name": "Power Platform Administrator"
+        }
+      ],
+      "group": {
+        "id": "e2be25da-f58e-400f-929c-71ab28df07f2"
+      }
+    },
+    {
+      "groupDisplayName": "GDAP-Bnk-PIM-AttributeDefinitionReader",
+      "roleTemplates": [
+        {
+          "id": "1d336d2c-4ae8-42ef-9711-b3604ce3fc2c",
+          "name": "Attribute Definition Reader"
+        }
+      ],
+      "group": {
+        "id": "fb77d914-cc9e-44f7-b681-0e6d7efe9937"
+      }
+    },
+    {
+      "groupDisplayName": "GDAP-Bnk-PIM-OfficeAppsAdministrator",
+      "roleTemplates": [
+        {
+          "id": "2b745bdf-0803-4d80-aa65-822c4493daac",
+          "name": "Office Apps Administrator"
+        }
+      ],
+      "group": {
+        "id": "fbd95f27-1aa9-45d9-9ceb-396d3b4c7bab"
+      }
+    }
+  ]
+}

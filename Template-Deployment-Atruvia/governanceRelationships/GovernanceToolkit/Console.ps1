@@ -6372,10 +6372,12 @@ function Read-GovernanceTemplateDeploymentSelection {
     Optionale Host-UI für deterministische Offline-Pester-Tests.
 
     .OUTPUTS
-    PSCustomObject mit Decision (Selected, Back) und Selection. Bei Decision Back ist Selection $null.
+    PSCustomObject mit Decision (Selected, Back, MainMenu) und Selection. Bei Decision Back oder MainMenu ist Selection
+    $null. MainMenu kennzeichnet die ausdrückliche Rückkehr ins Hauptmenü; Back die leere Eingabe ohne Auswahl.
 
     .NOTES
-    Die Nummerierung entspricht genau der Reihenfolge in Write-GovernanceTemplateDeploymentSelection.
+    Die Nummerierung entspricht genau der Reihenfolge in Write-GovernanceTemplateDeploymentSelection. H und die leere
+    Eingabe werden getrennt gemeldet, weil nur H das Hauptmenü unmittelbar freigibt.
     #>
     param(
         [Parameter(Mandatory)]
@@ -6398,7 +6400,9 @@ function Read-GovernanceTemplateDeploymentSelection {
         }
 
         if ($answer.Equals('H', [System.StringComparison]::OrdinalIgnoreCase)) {
-            return [pscustomobject]@{ Decision = 'Back'; Selection = $null }
+            # H ist die ausdrückliche Rückkehr ins Hauptmenü. Die Entscheidung wird getrennt von der leeren Eingabe
+            # gemeldet, damit der Aufrufer den Abschlussblock der Option [2] überspringen kann.
+            return [pscustomobject]@{ Decision = 'MainMenu'; Selection = $null }
         }
 
         $number = 0
@@ -6461,14 +6465,15 @@ function Show-GovernanceTemplateDeploymentSelection {
     Optionale Host-UI für deterministische Offline-Pester-Tests.
 
     .OUTPUTS
-    System.String. MainMenu, wenn der Operator im Bereitstellungsergebnis [H] gewählt hat; in allen anderen Fällen kein
-    Rückgabewert.
+    System.String. MainMenu, wenn der Operator in der Template-Auswahl oder im Bereitstellungsergebnis [H] gewählt hat;
+    in allen anderen Fällen kein Rückgabewert.
 
     .NOTES
     Das Inventar wird genau einmal ausgewertet und zwischen den Bildschirmen im Arbeitsspeicher gehalten; es wird weder
     neu geladen noch aus Konsolentext rekonstruiert. Die Member-Bewertung entsteht genau einmal je Zielauswahl. Die
     Hauptmenü-Überschrift entsteht ausschließlich im aufrufenden Abschlussblock, damit kein zweiter Abschlussbildschirm
-    erscheint.
+    erscheint. Das MainMenu-Signal der Template-Auswahl wird unverändert weitergereicht, damit [H] dort unmittelbar zum
+    Hauptmenü führt und nicht erst den Abschlussblock der Option [2] zeigt.
     #>
     param(
         [AllowNull()]
@@ -6504,9 +6509,17 @@ function Show-GovernanceTemplateDeploymentSelection {
         Write-GovernanceTemplateDeploymentSelection -Candidate $candidate
         $selection = Read-GovernanceTemplateDeploymentSelection -Candidate $candidate -HostUi $HostUi
 
+        if ($selection.Decision -eq 'MainMenu') {
+            # Der Operator hat in der Template-Auswahl [H] gewählt. Die Hauptmenü-Überschrift wird genau einmal
+            # gezeigt; der Abschlussblock der Option [2] darf danach nicht erneut erscheinen. Das Signal wird deshalb
+            # ausdrücklich an den Aufrufer zurückgegeben, statt die Auswahl ohne Ergebnis zu beenden.
+            Show-GovernanceMainMenuSeparator
+            return 'MainMenu'
+        }
+
         if ($selection.Decision -ne 'Selected') {
-            # [H] und eine leere Eingabe beenden die Template-Auswahl wie bisher; der Abschlussblock der Option [2]
-            # erscheint danach erneut. Nur der Bereitstellungspfad meldet MainMenu ausdrücklich zurück.
+            # Eine leere Eingabe beendet die Template-Auswahl ohne Ergebnis; der Abschlussblock der Option [2]
+            # erscheint danach erneut.
             Show-GovernanceMainMenuSeparator
             return
         }
@@ -8217,10 +8230,12 @@ function Show-GovernanceTemplateDeploymentPlan {
     Master-Beziehungsbestand genau einmal frisch, prüft den aktuellen Template-Zustand und erzeugt den
     Bereitstellungsplan. Angezeigt und bestätigt wird ausschließlich der vorhandene AKTUALISIERUNGSPLAN der gemeinsamen
     Ausführungsfunktion Invoke-GovernanceMaintenanceUpdateExecution; es entsteht kein zweiter Plan, keine zweite
-    Bestätigung und keine doppelte Zählung. Die Bestätigung erfolgt über Read-GovernanceUpdatePlanDecision, sodass nur
-    ein ausdrückliches F/f die Ausführung autorisiert. Die Funktion authentifiziert keinen Member und aktiviert keine
-    PIM-Rolle; beides geschieht ausschließlich innerhalb der gemeinsamen Ausführungsfunktion und nur für tatsächlich
-    betroffene Member.
+    Bestätigung und keine doppelte Zählung. Eine eigene Überschrift BEREITSTELLUNG erscheint vor der Bestätigung
+    bewusst nicht, weil zu diesem Zeitpunkt noch keine Bereitstellung stattgefunden hat und der AKTUALISIERUNGSPLAN
+    Überschrift, Zähler und Bestätigung bereits vollständig trägt. Die Bestätigung erfolgt über
+    Read-GovernanceUpdatePlanDecision, sodass nur ein ausdrückliches F/f die Ausführung autorisiert. Die Funktion
+    authentifiziert keinen Member und aktiviert keine PIM-Rolle; beides geschieht ausschließlich innerhalb der
+    gemeinsamen Ausführungsfunktion und nur für tatsächlich betroffene Member.
 
     .PARAMETER Target
     Zielauswahlvertrag aus New-GovernanceTemplateDeploymentTarget.
@@ -8346,12 +8361,11 @@ function Show-GovernanceTemplateDeploymentPlan {
             Get-SafeProperty -InputObject $SessionContext -Name 'RenewExpiringRole' -Default $false
         )
     }
-    Write-Log -Message ''
-    Write-GovernanceMenuLine -Text 'BEREITSTELLUNG' -Color 'Cyan'
-    Write-GovernanceMenuLine -Text '--------------' -Color 'DarkGray'
 
     # Die gemeinsame Ausführungsfunktion zeigt den AKTUALISIERUNGSPLAN und fordert genau eine Bestätigung [F] an. Der
-    # Bereitstellungspfad bestätigt nicht erneut; er reicht das Ergebnis ausschließlich an die Anzeige weiter.
+    # Bereitstellungspfad bestätigt nicht erneut; er reicht das Ergebnis ausschließlich an die Anzeige weiter. Eine
+    # eigene Überschrift BEREITSTELLUNG entfällt hier bewusst: Vor der Bestätigung hat keine Bereitstellung
+    # stattgefunden, und der AKTUALISIERUNGSPLAN trägt Überschrift, Zähler und Bestätigung bereits vollständig.
     $result = Invoke-GovernanceTemplateDeployment @executionParameters
 
     # Der tatsächliche Fortschritt wird ausschließlich aus den bereits gesetzten Ergebnisfeldern abgeleitet; es wird

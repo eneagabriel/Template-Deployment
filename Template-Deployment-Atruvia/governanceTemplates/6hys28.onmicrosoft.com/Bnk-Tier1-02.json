@@ -1,0 +1,72 @@
+{
+  "@context": "https://graph.microsoft.com/beta/$metadata#directory/tenantGovernance/governancePolicyTemplates/$entity",
+  "id": "689f6eb6-27ea-40d7-8c33-9e0f1b75a0c0",
+  "displayName": "Bnk-Tier1-02",
+  "description": "",
+  "createdDateTime": "2026-12-14T10:01:46.5945449Z",
+  "lastModifiedDateTime": "2026-12-14T10:01:46.5945459Z",
+  "version": "1",
+  "multiTenantApplicationsToProvision": [],
+  "delegatedAdministrationRoleAssignments": [
+    {
+      "groupDisplayName": "GDAP-Bnk-PIM-FabricAdministrator",
+      "roleTemplates": [
+        {
+          "id": "a9ea8996-122f-4c74-9520-8edcd192826c",
+          "name": "Fabric Administrator"
+        }
+      ],
+      "group": {
+        "id": "1fba8607-e008-4cf8-badd-4118903b0a45"
+      }
+    },
+    {
+      "groupDisplayName": "GDAP-Bnk-PIM-DirectoryReaders",
+      "roleTemplates": [
+        {
+          "id": "88d8e3e3-8f55-4a1e-953a-9b9898b8876b",
+          "name": "Directory Readers"
+        }
+      ],
+      "group": {
+        "id": "302f3117-11ae-486b-ac0a-8a243f950237"
+      }
+    },
+    {
+      "groupDisplayName": "GDAP-Bnk-PIM-MessageCenterPrivacyReader",
+      "roleTemplates": [
+        {
+          "id": "ac16e43d-7b2d-40e0-ac05-243ff356ab5b",
+          "name": "Message Center Privacy Reader"
+        }
+      ],
+      "group": {
+        "id": "c1f9fc16-2212-426f-ab9f-a1eb547185a5"
+      }
+    },
+    {
+      "groupDisplayName": "GDAP-Bnk-PIM-ServiceSupportAdministrator",
+      "roleTemplates": [
+        {
+          "id": "f023fd81-a637-4b56-95fd-791ac0226033",
+          "name": "Service Support Administrator"
+        }
+      ],
+      "group": {
+        "id": "ce56e237-a501-41f7-85d8-8e8982ce63de"
+      }
+    },
+    {
+      "groupDisplayName": "GDAP-Bnk-PIM-InsightsAdministrator",
+      "roleTemplates": [
+        {
+          "id": "eb1f4a8d-243a-41f0-9fbd-c7cdf6c5ef7c",
+          "name": "Insights Administrator"
+        }
+      ],
+      "group": {
+        "id": "d6a4494b-29c1-4ffc-945a-5771d65c4634"
+      }
+    }
+  ]
+}

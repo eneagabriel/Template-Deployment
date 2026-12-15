@@ -5424,14 +5424,17 @@ function Get-GovernanceUntrackedTenantReconciliation {
 
         if ([string]::IsNullOrWhiteSpace($memberTenantId)) {
             # Fehlende Tenant-ID ausschließlich über den vorhandenen kanonischen Resolver und Sitzungs-Cache auflösen.
+            # Der Resolver liefert bei fehlgeschlagener Auflösung $null; die Umwandlung in [string] ergibt dann
+            # ebenfalls $null, sodass ein direktes Trim() eine NullReferenceException auslösen würde. Deshalb wird
+            # das Ergebnis zuerst auf null geprüft und erst danach bereinigt.
             try {
-                $memberTenantId = [string] (Resolve-GovernanceTenantId -Tenant $memberFqdn)
+                $resolvedTenantId = Resolve-GovernanceTenantId -Tenant $memberFqdn
             }
             catch {
-                $memberTenantId = ''
+                $resolvedTenantId = $null
             }
 
-            $memberTenantId = $memberTenantId.Trim()
+            $memberTenantId = if ($null -eq $resolvedTenantId) { '' } else { ([string] $resolvedTenantId).Trim() }
         }
 
         if ($memberTenantId -notmatch $script:GuidPattern) {
@@ -5897,10 +5900,17 @@ function Invoke-GovernanceMaintenanceAssessment {
                 Prefix           = [string] $memberIdentity.Prefix
                 Mode             = ''
             }
+
+            # Die Diagnosezeilen werden vor dem Aufruf zusammengeführt. In einer Befehlsaufruf-Zeile würde ein
+            # ungeklammerter + Operator als Positionsargument gelesen und die Parameterbindung abbrechen; die
+            # vorherige Zuweisung hält die Verkettung in Ausdrucksform. Eine nicht auflösbare konfigurierte Identität
+            # muss zu einem strukturierten Failed-Ergebnis führen, damit der Vergleich fortgesetzt werden kann und
+            # der tatsächliche Grund sichtbar bleibt.
+            $preflightDiagnostics = @(
+                "Member-Tenant-ID konnte nicht für $memberFqdn bestätigt werden."
+            ) + @($memberIdentity.Diagnostics)
             $initialResults.Add(
-                (New-GovernanceComparisonFailedResult -Member $failedMember -ErrorText $preflight -Diagnostics @(
-                        "Member-Tenant-ID konnte nicht für $memberFqdn bestätigt werden."
-                    ) + @($memberIdentity.Diagnostics))
+                (New-GovernanceComparisonFailedResult -Member $failedMember -ErrorText $preflight -Diagnostics $preflightDiagnostics)
             )
             continue
         }

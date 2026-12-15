@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Atruvia Tenant Governance – Architektur</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:  #ffffff;
+      --color-ink:    #1b2a3a;
+      --color-muted:  #4a6076;
+      --color-soft:   #62748a;
+      --color-accent: #0f6fa8;
+      --color-teal:   #0d7d78;
+      --font-sans:    'Geist', system-ui, sans-serif;
+      --font-serif:   'Instrument Serif', serif;
+      --font-mono:    'Geist Mono', ui-monospace, monospace;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3rem 2rem;
+    }
+
+    .frame { max-width: 1700px; width: 100%; }
+
+    .diagram-container { width: 100%; overflow-x: auto; }
+
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      font-weight: 500;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--color-muted);
+      margin-bottom: 0.5rem;
+    }
+
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--color-ink);
+      margin-bottom: 1.5rem;
+    }
+
+    svg { width: 100%; min-width: 1584px; display: block; }
+
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">Architektur · Atruvia Tenant Governance</p>
+    <h1>Zentrale Governance für ~700 unabhängige Microsoft Entra-Mandanten</h1>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 1584 1120" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="atruvia-tg-architecture-title atruvia-tg-architecture-desc">
+        <title id="atruvia-tg-architecture-title">Zentrale Governance für ~700 unabhängige Microsoft Entra-Mandanten</title>
+        <desc id="atruvia-tg-architecture-desc">Architekturdarstellung: Master001 steuert als zentraler Mandant über Governance-Beziehungen delegierte Administration und mandantenübergreifende Anwendungen für rund 700 Mitgliedsmandanten.</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4a6076"/></marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#0f6fa8"/></marker>
+          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#0d7d78"/></marker>
+        </defs>
+
+        <rect width="100%" height="100%" fill="#ffffff"/>
+
+        <!-- ============ ZONES (painted first) ============ -->
+        <rect x="40" y="40" width="1504" height="168" rx="8" fill="rgba(27,42,58,0.02)" stroke="rgba(27,42,58,0.12)" stroke-width="0.8"/>
+        <rect x="56" y="46" width="196" height="12" rx="2" fill="#ffffff"/>
+        <text x="154" y="55" fill="#62748a" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">MASTER001 · GOVERNING TENANT</text>
+
+        <rect x="40" y="248" width="1504" height="208" rx="8" fill="rgba(27,42,58,0.02)" stroke="rgba(27,42,58,0.12)" stroke-width="0.8"/>
+        <rect x="56" y="254" width="204" height="12" rx="2" fill="#ffffff"/>
+        <text x="158" y="263" fill="#62748a" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">GOVERNED TENANTS · AKZEPTIERT</text>
+        <rect x="1436" y="254" width="108" height="12" rx="2" fill="#ffffff"/>
+        <text x="1490" y="263" fill="#62748a" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">~700 MANDANTEN</text>
+
+        <!-- ============ FLOW 1: GOVERNANCE RELATIONSHIP (accent) ============ -->
+        <path d="M 676,176 V 220 Q 676,228 668,228 H 304 Q 296,228 296,236 V 284" fill="none" stroke="#0f6fa8" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <path d="M 792,176 V 284" fill="none" stroke="#0f6fa8" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <path d="M 908,176 V 220 Q 908,228 916,228 H 1280 Q 1288,228 1288,236 V 284" fill="none" stroke="#0f6fa8" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+
+        <!-- ============ FLOW 2: DELEGIERTE ADMINISTRATION (muted, solid) ============ -->
+        <line x1="264" y1="600" x2="296" y2="600" stroke="#4a6076" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <line x1="520" y1="600" x2="552" y2="600" stroke="#4a6076" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <line x1="776" y1="600" x2="808" y2="600" stroke="#4a6076" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <line x1="1032" y1="600" x2="1064" y2="600" stroke="#4a6076" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <line x1="1288" y1="600" x2="1320" y2="600" stroke="#4a6076" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+        <!-- ============ FLOW 3: MULTITENANT-ANWENDUNG (teal, solid) ============ -->
+        <line x1="264" y1="772" x2="296" y2="772" stroke="#0d7d78" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <line x1="520" y1="772" x2="552" y2="772" stroke="#0d7d78" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <line x1="776" y1="772" x2="808" y2="772" stroke="#0d7d78" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <line x1="1032" y1="772" x2="1064" y2="772" stroke="#0d7d78" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <line x1="1288" y1="772" x2="1320" y2="772" stroke="#0d7d78" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+
+        <!-- ============ FLOW 4: AUTOMATISIERTE ADMINISTRATION (teal, dashed) ============ -->
+        <line x1="312" y1="944" x2="348" y2="944" stroke="#0d7d78" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow-link)"/>
+        <line x1="620" y1="944" x2="656" y2="944" stroke="#0d7d78" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow-link)"/>
+        <line x1="928" y1="944" x2="964" y2="944" stroke="#0d7d78" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow-link)"/>
+        <line x1="1236" y1="944" x2="1272" y2="944" stroke="#0d7d78" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow-link)"/>
+
+        <!-- ============ ZONE A NODES ============ -->
+        <!-- A1 Microsoft Entra Tenant Governance -->
+        <rect x="64" y="88" width="464" height="88" rx="6" fill="#ffffff"/>
+        <rect x="64" y="88" width="464" height="88" rx="6" fill="#ffffff" stroke="#1b2a3a" stroke-width="1"/>
+        <rect x="72" y="94" width="44" height="12" rx="2" fill="none" stroke="rgba(27,42,58,0.40)" stroke-width="0.8"/>
+        <text x="94" y="103" fill="rgba(27,42,58,0.80)" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">SERVICE</text>
+        <text x="296" y="134" fill="#1b2a3a" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Microsoft Entra Tenant Governance</text>
+        <text x="296" y="154" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Governance-Dienst · Master001</text>
+
+        <!-- A2 Governance Policy Templates -->
+        <rect x="560" y="88" width="464" height="88" rx="6" fill="#ffffff"/>
+        <rect x="560" y="88" width="464" height="88" rx="6" fill="rgba(27,42,58,0.05)" stroke="#4a6076" stroke-width="1"/>
+        <rect x="568" y="94" width="44" height="12" rx="2" fill="none" stroke="rgba(74,96,118,0.40)" stroke-width="0.8"/>
+        <text x="590" y="103" fill="rgba(74,96,118,0.90)" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">POLICY</text>
+        <text x="792" y="134" fill="#1b2a3a" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Governance Policy Templates</text>
+        <text x="792" y="154" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">policySnapshot · Version</text>
+
+        <!-- A3 Central Governance Toolkit -->
+        <rect x="1056" y="88" width="464" height="88" rx="6" fill="#ffffff"/>
+        <rect x="1056" y="88" width="464" height="88" rx="6" fill="rgba(27,42,58,0.05)" stroke="#4a6076" stroke-width="1"/>
+        <rect x="1064" y="94" width="44" height="12" rx="2" fill="none" stroke="rgba(74,96,118,0.40)" stroke-width="0.8"/>
+        <text x="1086" y="103" fill="rgba(74,96,118,0.90)" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">TOOLKIT</text>
+        <text x="1288" y="134" fill="#1b2a3a" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Central Governance Toolkit</text>
+        <text x="1288" y="154" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">PowerShell · Microsoft Graph</text>
+
+        <!-- ============ ZONE B CARDS ============ -->
+        <!-- Member001 -->
+        <rect x="64" y="284" width="464" height="148" rx="6" fill="#ffffff"/>
+        <rect x="64" y="284" width="464" height="148" rx="6" fill="#f7f9fb" stroke="rgba(27,42,58,0.55)" stroke-width="1"/>
+        <rect x="72" y="290" width="44" height="12" rx="2" fill="none" stroke="rgba(27,42,58,0.40)" stroke-width="0.8"/>
+        <text x="94" y="299" fill="rgba(27,42,58,0.80)" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">MEMBER</text>
+        <text x="92" y="320" fill="#1b2a3a" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif">Member001</text>
+        <circle cx="80" cy="341" r="1.5" fill="#62748a"/>
+        <text x="92" y="344" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">Entra-Verzeichnis</text>
+        <circle cx="80" cy="359" r="1.5" fill="#62748a"/>
+        <text x="92" y="362" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">Governance-Beziehung</text>
+        <circle cx="80" cy="377" r="1.5" fill="#62748a"/>
+        <text x="92" y="380" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">Remote Tenant Group Proxy</text>
+        <circle cx="80" cy="395" r="1.5" fill="#62748a"/>
+        <text x="92" y="398" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">Delegierte Admin-Rollen</text>
+        <circle cx="80" cy="413" r="1.5" fill="#62748a"/>
+        <text x="92" y="416" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">Lokaler SP / Enterprise App</text>
+
+        <!-- Member002 -->
+        <rect x="560" y="284" width="464" height="148" rx="6" fill="#ffffff"/>
+        <rect x="560" y="284" width="464" height="148" rx="6" fill="#f7f9fb" stroke="rgba(27,42,58,0.55)" stroke-width="1"/>
+        <rect x="568" y="290" width="44" height="12" rx="2" fill="none" stroke="rgba(27,42,58,0.40)" stroke-width="0.8"/>
+        <text x="590" y="299" fill="rgba(27,42,58,0.80)" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">MEMBER</text>
+        <text x="588" y="320" fill="#1b2a3a" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif">Member002</text>
+        <circle cx="576" cy="341" r="1.5" fill="#62748a"/>
+        <text x="588" y="344" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">Entra-Verzeichnis</text>
+        <circle cx="576" cy="359" r="1.5" fill="#62748a"/>
+        <text x="588" y="362" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">Governance-Beziehung</text>
+        <circle cx="576" cy="377" r="1.5" fill="#62748a"/>
+        <text x="588" y="380" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">Remote Tenant Group Proxy</text>
+        <circle cx="576" cy="395" r="1.5" fill="#62748a"/>
+        <text x="588" y="398" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">Delegierte Admin-Rollen</text>
+        <circle cx="576" cy="413" r="1.5" fill="#62748a"/>
+        <text x="588" y="416" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">Lokaler SP / Enterprise App</text>
+
+        <!-- Member003 -->
+        <rect x="1056" y="284" width="464" height="148" rx="6" fill="#ffffff"/>
+        <rect x="1056" y="284" width="464" height="148" rx="6" fill="#f7f9fb" stroke="rgba(27,42,58,0.55)" stroke-width="1"/>
+        <rect x="1064" y="290" width="44" height="12" rx="2" fill="none" stroke="rgba(27,42,58,0.40)" stroke-width="0.8"/>
+        <text x="1086" y="299" fill="rgba(27,42,58,0.80)" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">MEMBER</text>
+        <text x="1084" y="320" fill="#1b2a3a" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif">Member003</text>
+        <circle cx="1072" cy="341" r="1.5" fill="#62748a"/>
+        <text x="1084" y="344" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">Entra-Verzeichnis</text>
+        <circle cx="1072" cy="359" r="1.5" fill="#62748a"/>
+        <text x="1084" y="362" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">Governance-Beziehung</text>
+        <circle cx="1072" cy="377" r="1.5" fill="#62748a"/>
+        <text x="1084" y="380" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">Remote Tenant Group Proxy</text>
+        <circle cx="1072" cy="395" r="1.5" fill="#62748a"/>
+        <text x="1084" y="398" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">Delegierte Admin-Rollen</text>
+        <circle cx="1072" cy="413" r="1.5" fill="#62748a"/>
+        <text x="1084" y="416" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">Lokaler SP / Enterprise App</text>
+
+        <!-- ============ CALLOUTS (marginalia) ============ -->
+        <text x="64" y="492" fill="#1b2a3a" font-size="14" font-style="italic" font-family="'Instrument Serif', serif">Policy Templates definieren die angeforderten Berechtigungen</text>
+        <text x="1544" y="492" fill="#1b2a3a" font-size="14" font-style="italic" font-family="'Instrument Serif', serif" text-anchor="end">Jede Beziehung hält einen eigenen Policy-Snapshot</text>
+
+        <!-- ============ FLOW BANDS ============ -->
+        <line x1="40" y1="536" x2="1544" y2="536" stroke="rgba(27,42,58,0.10)" stroke-width="0.8"/>
+        <text x="40" y="554" fill="#4a6076" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.14em">FLUSS 1 · DELEGIERTE ADMINISTRATION (MENSCHLICH)</text>
+        <text x="1544" y="554" fill="#62748a" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end" letter-spacing="0.06em">Keine B2B-Gastkonten erforderlich</text>
+
+        <line x1="40" y1="708" x2="1544" y2="708" stroke="rgba(27,42,58,0.10)" stroke-width="0.8"/>
+        <text x="40" y="726" fill="#4a6076" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.14em">FLUSS 2 · MULTITENANT-ANWENDUNGSVERWALTUNG</text>
+        <text x="1544" y="726" fill="#62748a" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end" letter-spacing="0.06em">App-ID identisch · SP je Mandant · keine App-Kopie</text>
+
+        <line x1="40" y1="880" x2="1544" y2="880" stroke="rgba(27,42,58,0.10)" stroke-width="0.8"/>
+        <text x="40" y="898" fill="#4a6076" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.14em">FLUSS 3 · AUTOMATISIERTE ADMINISTRATION</text>
+        <text x="1544" y="898" fill="#62748a" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end" letter-spacing="0.06em">Workload-spezifische RBAC wird separat erteilt</text>
+
+        <!-- Flow 1 chips -->
+        <rect x="40" y="572" width="224" height="56" rx="6" fill="#ffffff"/>
+        <rect x="40" y="572" width="224" height="56" rx="6" fill="rgba(74,96,118,0.10)" stroke="#62748a" stroke-width="1"/>
+        <text x="152" y="596" fill="#1b2a3a" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Administrator</text>
+        <text x="152" y="614" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Master001-Identität</text>
+
+        <rect x="296" y="572" width="224" height="56" rx="6" fill="#ffffff"/>
+        <rect x="296" y="572" width="224" height="56" rx="6" fill="#ffffff" stroke="#1b2a3a" stroke-width="1"/>
+        <text x="408" y="596" fill="#1b2a3a" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Security Group</text>
+        <text x="408" y="614" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">role-assignable</text>
+
+        <rect x="552" y="572" width="224" height="56" rx="6" fill="#ffffff"/>
+        <rect x="552" y="572" width="224" height="56" rx="6" fill="#ffffff" stroke="#1b2a3a" stroke-width="1"/>
+        <text x="664" y="596" fill="#1b2a3a" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Policy Template</text>
+        <text x="664" y="614" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Governance</text>
+
+        <rect x="808" y="572" width="224" height="56" rx="6" fill="#ffffff"/>
+        <rect x="808" y="572" width="224" height="56" rx="6" fill="#ffffff" stroke="#1b2a3a" stroke-width="1"/>
+        <text x="920" y="596" fill="#1b2a3a" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Tenant Group Proxy</text>
+        <text x="920" y="614" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">remote · delegiert</text>
+
+        <rect x="1064" y="572" width="224" height="56" rx="6" fill="#ffffff"/>
+        <rect x="1064" y="572" width="224" height="56" rx="6" fill="#ffffff" stroke="#1b2a3a" stroke-width="1"/>
+        <text x="1176" y="596" fill="#1b2a3a" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Delegierte Entra-Rolle</text>
+        <text x="1176" y="614" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">GDAP-Modell</text>
+
+        <rect x="1320" y="572" width="224" height="56" rx="6" fill="#ffffff"/>
+        <rect x="1320" y="572" width="224" height="56" rx="6" fill="#f7f9fb" stroke="rgba(27,42,58,0.55)" stroke-width="1"/>
+        <text x="1432" y="596" fill="#1b2a3a" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Governed Tenant</text>
+        <text x="1432" y="614" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Member00N</text>
+
+        <!-- Flow 2 chips -->
+        <rect x="40" y="744" width="224" height="56" rx="6" fill="#ffffff"/>
+        <rect x="40" y="744" width="224" height="56" rx="6" fill="rgba(27,42,58,0.05)" stroke="#4a6076" stroke-width="1"/>
+        <text x="152" y="768" fill="#1b2a3a" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">App Registration</text>
+        <text x="152" y="786" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Atruvia-TenantOps-Exchange</text>
+
+        <rect x="296" y="744" width="224" height="56" rx="6" fill="#ffffff"/>
+        <rect x="296" y="744" width="224" height="56" rx="6" fill="#ffffff" stroke="#1b2a3a" stroke-width="1"/>
+        <text x="408" y="768" fill="#1b2a3a" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Policy Template</text>
+        <text x="408" y="786" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">App Permissions</text>
+
+        <rect x="552" y="744" width="224" height="56" rx="6" fill="#ffffff"/>
+        <rect x="552" y="744" width="224" height="56" rx="6" fill="#ffffff" stroke="#1b2a3a" stroke-width="1"/>
+        <text x="664" y="768" fill="#1b2a3a" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Akzeptierte Beziehung</text>
+        <text x="664" y="786" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">accepted</text>
+
+        <rect x="808" y="744" width="224" height="56" rx="6" fill="#ffffff"/>
+        <rect x="808" y="744" width="224" height="56" rx="6" fill="rgba(27,42,58,0.05)" stroke="#4a6076" stroke-width="1"/>
+        <text x="920" y="768" fill="#1b2a3a" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Service Principal</text>
+        <text x="920" y="786" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">tenant-lokal</text>
+
+        <rect x="1064" y="744" width="224" height="56" rx="6" fill="#ffffff"/>
+        <rect x="1064" y="744" width="224" height="56" rx="6" fill="#ffffff" stroke="#1b2a3a" stroke-width="1"/>
+        <text x="1176" y="768" fill="#1b2a3a" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">App-Berechtigung</text>
+        <text x="1176" y="786" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">App Role</text>
+
+        <rect x="1320" y="744" width="224" height="56" rx="6" fill="#ffffff"/>
+        <rect x="1320" y="744" width="224" height="56" rx="6" fill="#f7f9fb" stroke="rgba(27,42,58,0.55)" stroke-width="1"/>
+        <text x="1432" y="768" fill="#1b2a3a" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Workload</text>
+        <text x="1432" y="786" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">TenantOps-SharePoint</text>
+
+        <!-- Flow 3 chips -->
+        <rect x="40" y="916" width="272" height="56" rx="6" fill="#ffffff"/>
+        <rect x="40" y="916" width="272" height="56" rx="6" fill="#ffffff" stroke="#1b2a3a" stroke-width="1"/>
+        <text x="176" y="940" fill="#1b2a3a" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Zentrale Automatisierung</text>
+        <text x="176" y="958" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Toolkit · Runbook</text>
+
+        <rect x="348" y="916" width="272" height="56" rx="6" fill="#ffffff"/>
+        <rect x="348" y="916" width="272" height="56" rx="6" fill="#ffffff" stroke="#1b2a3a" stroke-width="1"/>
+        <text x="484" y="940" fill="#1b2a3a" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">App-Authentifizierung</text>
+        <text x="484" y="958" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Zertifikat · Secret</text>
+
+        <rect x="656" y="916" width="272" height="56" rx="6" fill="#ffffff"/>
+        <rect x="656" y="916" width="272" height="56" rx="6" fill="#ffffff" stroke="#1b2a3a" stroke-width="1"/>
+        <text x="792" y="940" fill="#1b2a3a" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Mandanten-Token</text>
+        <text x="792" y="958" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Microsoft Graph</text>
+
+        <rect x="964" y="916" width="272" height="56" rx="6" fill="#ffffff"/>
+        <rect x="964" y="916" width="272" height="56" rx="6" fill="rgba(27,42,58,0.05)" stroke="#4a6076" stroke-width="1"/>
+        <text x="1100" y="940" fill="#1b2a3a" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Service Principal</text>
+        <text x="1100" y="958" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">tenant-lokal</text>
+
+        <rect x="1272" y="916" width="272" height="56" rx="6" fill="#ffffff"/>
+        <rect x="1272" y="916" width="272" height="56" rx="6" fill="#f7f9fb" stroke="rgba(27,42,58,0.55)" stroke-width="1"/>
+        <text x="1408" y="940" fill="#1b2a3a" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Microsoft 365 Workload</text>
+        <text x="1408" y="958" fill="#4a6076" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Exchange · SharePoint</text>
+
+        <!-- ============ LEGEND ============ -->
+        <line x1="40" y1="1052" x2="1544" y2="1052" stroke="rgba(27,42,58,0.10)" stroke-width="0.8"/>
+        <text x="40" y="1080" fill="#4a6076" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.14em">LEGENDE</text>
+
+        <line x1="180" y1="1076" x2="212" y2="1076" stroke="#0f6fa8" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <text x="222" y="1080" fill="#4a6076" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.06em">GOVERNANCE-BEZIEHUNG</text>
+
+        <line x1="520" y1="1076" x2="552" y2="1076" stroke="#4a6076" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <text x="562" y="1080" fill="#4a6076" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.06em">DELEGIERTE ADMINISTRATION</text>
+
+        <line x1="860" y1="1076" x2="892" y2="1076" stroke="#0d7d78" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <text x="902" y="1080" fill="#4a6076" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.06em">MULTITENANT-ANWENDUNG</text>
+
+        <line x1="1200" y1="1076" x2="1232" y2="1076" stroke="#0d7d78" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow-link)"/>
+        <text x="1242" y="1080" fill="#4a6076" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.06em">AUTOMATISIERTE ADMINISTRATION</text>
+      </svg>
+    </div>
+  </div>
+</body>
+</html>

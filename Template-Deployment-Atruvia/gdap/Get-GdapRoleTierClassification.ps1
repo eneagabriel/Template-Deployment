@@ -64,7 +64,7 @@ function Get-PrimaryGovernanceCategory {
 
 $entraops = Iwr https://raw.githubusercontent.com/Cloud-Architekt/AzurePrivilegedIAM/refs/heads/main/Classification/Classification_EntraIdDirectoryRoles.json | ConvertFrom-JSON
 
-$current = Get-Content $json | ConvertFrom-JSON
+$current = Get-Content $json -Raw | ConvertFrom-JSON
 
 $result = New-Object System.Collections.Generic.List[psobject]
 
@@ -72,14 +72,27 @@ foreach( $role in $current ){
 
     $classification = $entraOps | Where-Object{ $_.roleId -eq $role.roleTemplateId }
 
+    $securityGroupName = if ($role.securityGroupName) {
+        [string] $role.securityGroupName
+    } elseif ($role.roleAssignableSecurityGroupName) {
+        [string] $role.roleAssignableSecurityGroupName
+    } else {
+        throw "Role '$($role.roleName)' ($($role.roleTemplateId)) is missing 'securityGroupName' / 'roleAssignableSecurityGroupName' in $json."
+    }
+
+    $tenantToken = ($securityGroupName.Split("-"))[1]
+    if (-not $tenantToken) {
+        throw "Could not derive tenant token from securityGroupName '$securityGroupName' for role '$($role.roleName)'. Expected format 'GDAP-<Tenant>-...'."
+    }
+
     $obj = New-Object psobject -Property @{
         roleName = $role.roleName
         roleTemplateId = $role.roleTemplateId
-        roleAssignableSecurityGroupName = $role.roleAssignableSecurityGroupName
+        roleAssignableSecurityGroupName = $securityGroupName
         # Wurden verworfen, da ZIAM nur Mitgliedschaft direkt verwaltet. Role-assignable unterstützt kein group-nesting
-        activeAssignmentSecurityGroupName = "GDAP-$(($role.roleAssignableSecurityGroupName.Split("-"))[1])-IAM-" + ($role.RoleName.Replace(' ','')) + "-Active"
+        activeAssignmentSecurityGroupName = "GDAP-$tenantToken-IAM-" + ($role.RoleName.Replace(' ','')) + "-Active"
         restrictedAdminUnitDisplayName = "T0-GDAP-IAM-SecurityGroups"
-        eligibleAssignmentSecurityGroupName = "GDAP-$(($role.roleAssignableSecurityGroupName.Split("-"))[1])-IAM-" + ($role.RoleName.Replace(' ','')) + "-Eligble"
+        eligibleAssignmentSecurityGroupName = "GDAP-$tenantToken-IAM-" + ($role.RoleName.Replace(' ','')) + "-Eligble"
         eamTierLevelTagValue = $classification.Classification.EamTierLevelTagValue
         eamTierLevelName = $classification.Classification.EAMTierLevelName
         entraOpsCategories = $classification.Categories -Split ","
@@ -91,6 +104,20 @@ foreach( $role in $current ){
 
 }
 
-$result | Select-Object roleName, roleTemplateId, roleAssignableSecurityGroupName,activeAssignmentSecurityGroupName,eligibleAssignmentSecurityGroupName, eamTierLevelName, eamTierLevelTagValue, entraOpsCategories, primaryGovernanceCategory, restrictedAdminUnitDisplayName | ConvertTo-Json | Out-File $OutputFile
+$projected = $result | Select-Object roleName, roleTemplateId, roleAssignableSecurityGroupName,activeAssignmentSecurityGroupName,eligibleAssignmentSecurityGroupName, eamTierLevelName, eamTierLevelTagValue, entraOpsCategories, primaryGovernanceCategory, restrictedAdminUnitDisplayName
+
+if ($OutputFile) {
+    # Write atomically via a temp file so that read-then-overwrite of the same path cannot corrupt input on failure.
+    $outDir = Split-Path -Parent ([System.IO.Path]::GetFullPath($OutputFile))
+    if ($outDir -and -not (Test-Path $outDir)) { New-Item -ItemType Directory -Force -Path $outDir | Out-Null }
+    $tempOutput = [System.IO.Path]::Combine($outDir, [System.IO.Path]::GetRandomFileName())
+    try {
+        $projected | ConvertTo-Json -Depth 10 | Set-Content -Path $tempOutput -Encoding utf8
+        Move-Item -Path $tempOutput -Destination $OutputFile -Force
+    }
+    finally {
+        if (Test-Path $tempOutput) { Remove-Item $tempOutput -Force -ErrorAction SilentlyContinue }
+    }
+}
 
 return $result
