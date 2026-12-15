@@ -30,7 +30,7 @@ Alle Befehle laufen in `pwsh` und gehen vom Repository-Root aus.
 | 3 | Sicherheitsgruppen anlegen, `CurrentDeployment` schreiben | `gdap\Deploy-GdapPimGroups.ps1` | **Ja**: legt Gruppen im Governance Tenant an |
 | 4 | `CurrentDeployment` prüfen | Konsole | Nein |
 | 5 | Templates erstellen oder aktualisieren | `governanceTemplates\New-GovernancePolicyTemplate.ps1` | **Ja**: Templates im Governance Tenant |
-| 6 | Beziehungen zu den Membern herstellen oder erneuern | `governanceRelationships\Invoke-GovernanceHandshake.ps1` | **Ja**: Governance Tenant und Member |
+| 6 | Beziehungen zu den Membern herstellen oder erneuern | `governanceRelationships\Invoke-GovernanceRelationship.ps1` | **Ja**: Governance Tenant und Member |
 
 Die IAM-Skripte unter `iam\` verwenden dieselbe `CurrentDeployment`-Datei rein lokal für ZIAM/OneIM (siehe [iam/README.md](../iam/README.md)).
 
@@ -193,7 +193,7 @@ $params = @{
     GoverningTenantFqdn = $tenantFqdn
     ConfigurationPath   = ".\governanceRelationships\$tenantFqdn\governanceRelationships.json"
 }
-.\governanceRelationships\Invoke-GovernanceHandshake.ps1 @params
+.\governanceRelationships\Invoke-GovernanceRelationship.ps1 @params
 ```
 
 - **Rolle:** Das Skript wählt und aktiviert die Rolle selbst. Muss es aktivieren, ist die Dauer anzugeben: `RoleActivationDurationMinutes = 120` in `$params`. Ohne Dauer lehnt Entra die Aktivierung mit `InvalidRoleAssignmentRequestSchedule` ab. Ist die Rolle schon aktiv, entfällt der Parameter.
