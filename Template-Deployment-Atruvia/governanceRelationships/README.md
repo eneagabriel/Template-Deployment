@@ -113,6 +113,16 @@ BEREINIGUNG
 
 Mit `?` zeigt das Toolkit die Hilfe mit den vollständigen Funktionsnamen und Beschreibungen aller Operationen und fragt danach erneut.
 
+Das Menü ist die maßgebliche Liste der verfügbaren Operationen. `[1]` bis `[6]` sind implementiert und
+verfügbar; `[7]` ist als "In Vorbereitung" gekennzeichnet und führt keine Fachoperation aus.
+
+Der breite End-to-End-Ablauf (Onboarding und Reconciliation in einem Lauf) ist bewusst **kein** Menüpunkt. Er
+wird direkt über `Invoke-GovernanceRelationship.ps1` gestartet und ist im Abschnitt
+[End-to-End-Ablauf (Onboarding und Reconciliation)](#end-to-end-ablauf-onboarding-und-reconciliation)
+beschrieben. Für den Alltag sind die fokussierten Menüpunkte der vorgesehene Weg: `[1]` für das Onboarding
+noch nicht verwalteter Member, `[5]` für fehlende und veraltete Beziehungen und `[6]` für verwaiste und leere
+Beziehungen.
+
 Member werden beim Start nicht angemeldet. Eine Member-Anmeldung erfolgt nur, wenn die ausgewählte Operation sie tatsächlich benötigt. Jeder Member besitzt einen isolierten Authentifizierungskontext.
 
 Atruvia konfiguriert alle vom Toolkit verwendeten PIM-Rollen für genau zwei Stunden. Das Toolkit fragt deshalb keine
@@ -1434,6 +1444,113 @@ Option `[6]` benötigt keine Invitation-, Request- oder Settings-Scopes im Membe
 
 Die Endpunktwahl beim Anlegen eines Governance Requests folgt der Request-Form, nicht einer pauschalen API-Version. Die vom Toolkit erzeugte Standardform `BetaPolicyTemplateBinding` verwendet den Navigationseigenschafts-Schlüssel `governancePolicyTemplate@odata.bind`; dieser Schlüssel ist ausschließlich in beta verfügbar, während v1.0 ihn mit HTTP 400 `Invalid bind property name tenantGovernancePolicyTemplate` ablehnt. Der Aufruf geht deshalb direkt gegen beta, ohne vorherigen v1.0-Versuch und ohne Warnung im Normalbetrieb. Die historische Form `V1PolicyTemplateBinding` mit `tenantGovernancePolicyTemplate@odata.bind` bleibt für Aufrufer erhalten, die sie ausdrücklich verlangen; nur für diese Form ist ein einmaliger Rückfall auf beta zulässig. Alle übrigen Tenant-Governance-Operationen bleiben unverändert auf v1.0. Die Verwendung von Beta-Endpunkten in Produktionsumgebungen ist mit dem Service Owner zu klären.
 
+## End-to-End-Ablauf (Onboarding und Reconciliation)
+
+Der breite End-to-End-Lauf verarbeitet einen Master und bis zu 20 Member in einem Prozess. Er wird über
+`Invoke-GovernanceRelationship.ps1` gestartet und läuft über `Invoke-HandshakeBatch`.
+
+### Betriebsmodi je Member
+
+Der Modus wird rein lesend bestimmt und beeinflusst den weiteren Ablauf:
+
+| Modus | Bedingung | Verhalten |
+|---|---|---|
+| `onboarding` | Zwischen Master und Member besteht keine aktive Beziehung | Der Member sendet eine Einladung; der Master bestätigt sie |
+| `reconciliation` | Mindestens eine aktive Beziehung (Status `active`) besteht | Keine Einladung; Anmeldung und Rolle werden bestätigt, danach folgt Phase 2 |
+
+Der Verwaltungsfilter für Phase 2 (`Test-ManagedRelationship`: nicht `addOnTenant`, nicht Template `default`,
+Status `active`) beeinflusst den Modus nicht.
+
+### Phase 1 und Phase 2
+
+- **Phase 1** sendet die Einladung und bestätigt sie im Master. Sie läuft immer.
+- **Phase 2** läuft nur mit `-ConfigurationPath` und in derselben offenen Member-Sitzung, ohne zweite
+  Member-Anmeldung. Sie ermittelt die verwalteten Templates der Tenant-Gruppe, gleicht sie mit den aktiven
+  Beziehungen und offenen Requests ab (`Missing`, `Stale`, `Current`, `PendingRequest`), legt für fehlende und
+  veraltete Templates je einen Request im Master an, nimmt ihn im Member an und prüft im Master, dass die
+  Beziehung aktiv ist.
+- Ohne `-ConfigurationPath` entfällt Phase 2; es läuft nur Phase 1.
+
+### Einladungseinstellung des Masters
+
+Nur wenn mindestens ein Member im Modus `onboarding` ist, liest das Toolkit die Einstellung
+`canReceiveInvitations` des Masters. Ist sie deaktiviert, bricht der Lauf **vor der ersten Member-Anmeldung**
+ab. Ein Fehler im Master (Tenant-ID, Anmeldung, Rolle, Einladungseinstellung) beendet den Lauf mit einer
+Ausnahme, bevor ein Member bearbeitet wird. Eine nicht auflösbare Tenant-ID eines Members macht nur diesen
+Member zu `Failed`; der Stapel läuft weiter.
+
+### Member-Obergrenze
+
+Höchstens 20 Member je Lauf. Eine unbeaufsichtigte Ausführung gibt es nicht.
+
+### PIM: Mindestalter und Erneuerungsgrenze
+
+- Liegt der Beginn der Aktivierung weniger als 5 Minuten zurück, erlaubt PIM das Deaktivieren noch nicht: Das
+  Toolkit stoppt mit der Wartezeit und deaktiviert nichts.
+- Erneuert wird ausschließlich eine aktive Zuweisung mit `assignmentType` `Activated`. Eine direkt zugewiesene
+  (`Assigned`) oder nicht erkennbare Zuweisung wird nicht erneuert; das Toolkit stoppt mit einer klaren Meldung.
+- Gelingt `selfDeactivate` und scheitert die Neuaktivierung, ist der Tenant `Failed`
+  ("Rolle deaktiviert, Neuaktivierung fehlgeschlagen").
+
+### Mindestlaufzeiten der Tokens
+
+- Vor jedem Member wird die Restlaufzeit des Master-Tokens geprüft, nach der Anmeldung eines Members die des
+  Member-Tokens (jeweils Claim `exp`). Bleiben weniger als 15 Minuten, wird dieser Member abgebrochen.
+- Vor dem ersten Schreibzugriff von Phase 2 müssen beide Tokens noch mindestens 5 Minuten gelten.
+- Tokens werden nicht erneuert. Läuft das Master-Token ab, trifft das alle noch offenen Member; sie sind in
+  einem neuen Lauf zu bearbeiten.
+
+### Erkennung der Delegation über den Token
+
+Ein Master-Konto hat im Member üblicherweise kein Benutzerobjekt. Das Toolkit prüft deshalb im Member zuerst
+das Token, bevor ein `/me`- oder PIM-Aufruf erfolgt:
+
+- Stammt das Konto laut Claim `idp` aus dem Master-Tenant und enthält der Claim `wids` die Rolle
+  `Tenant Governance Administrator`, wird sie verwendet; sonst `Global Administrator` mit Warnung.
+- Auf diesem Weg gibt es kein `/me`, keine PIM-Abfrage, keine Aktivierung, keine zweite Anmeldung und kein
+  Rollenende; die Restlaufzeit zählt allein am Token (Claim `exp`, mindestens 15 Minuten).
+- Fehlen beide Rollen im Token, stoppt der Member mit dem Hinweis, Gruppenmitgliedschaft im Master und Rolle im
+  Template zu prüfen.
+
+### Propagations- und Wiederholungsregeln
+
+- Der Master wartet mit Backoff **2, 4, 8, 16 Sekunden, danach höchstens 30 Sekunden** je Wartevorgang, begrenzt
+  durch `-TimeoutMinutes`.
+- Höchstens **7 Versuche** je Graph-Aufruf.
+- Das Anlegen der Requests bricht beim ersten Fehler ab: weitere Aufrufe würden mit hoher Wahrscheinlichkeit
+  ebenfalls scheitern und den Schutzschalter der Engine öffnen. Bereits angelegte Requests werden noch
+  angenommen und geprüft.
+- Ein leeres Template ohne Beziehung (weder Rollenzuweisungen noch Anwendungen) wird nicht angefordert.
+- Besteht für ein Template schon ein offener Request (`PendingRequest`), wird kein weiterer angelegt; der
+  vorhandene Request wird angezeigt, bestätigt und angenommen.
+
+### Sitzungslebensdauer
+
+Die Master-Sitzung bleibt für den gesamten Lauf offen. Eine Member-Sitzung bleibt von der ersten Anmeldung bis
+zum Ende oder Fehlschlag dieses Members offen. Ein Fehler bei einem Member – auch ein geöffneter Schutzschalter
+der Engine – macht nur diesen Member zu `Failed`; der Stapel läuft weiter.
+
+### Ergebnisstatus und Exitcode
+
+Je Member entsteht ein Ergebnisobjekt mit einem der Status:
+
+| Status | Bedeutung |
+|---|---|
+| `Invited` | Phase 1 abgeschlossen; Phase 2 entfiel oder steht aus |
+| `Ready` | Alle Schritte gelungen |
+| `Pending` | Ein gültiger, offener Request bleibt zur Annahme |
+| `Planned` | Nur unter `-WhatIf`; es wurde nichts geschrieben |
+| `Failed` | Mindestens ein Schritt ist fehlgeschlagen |
+
+Der **Exitcode ist 1**, wenn mindestens ein Member `Failed` ist; sonst 0. Fehler vor dem ersten Member
+(Master) beenden das Skript mit einer Ausnahme. Eine abgelehnte Beziehung lässt den Member `Ready`.
+
+### Externe Endpunkte
+
+Außer Microsoft Graph wird nur der öffentliche OpenID-Metadatenendpunkt von `login.microsoftonline.com`
+abgefragt (FQDN zu Tenant-ID, ohne Anmeldedaten). Tokens werden nie gespeichert, protokolliert oder in
+Fehlertexte übernommen.
+
 ## Wiederholungen und Transport
 
 Alle Graph-Aufrufe laufen über die gelieferte AzureApiEngine und die zentrale Transportfunktion.
@@ -1812,8 +1929,8 @@ Besonders wichtig:
 | `Compare-GovernanceRelationship.ps1` | fokussierte Option `[4]` und Legacy 5 |
 | `Update-GovernanceRelationship.ps1` | fokussierte Option `[5]` |
 | `Remove-GovernanceRelationshipCandidate.ps1` | fokussierte Option `[6]`; mit Schalter Legacy 9 |
-| `Invoke-GovernanceRelationship.ps1` | breiter Legacy-End-to-End-Ablauf |
-| `Invoke-GovernanceHandshake.ps1` | ursprünglicher Kompatibilitätseinstieg |
+| `Invoke-GovernanceRelationship.ps1` | breiter End-to-End-Ablauf (Onboarding und Reconciliation); siehe Abschnitt "End-to-End-Ablauf" |
+| `Invoke-GovernanceHandshake.ps1` | ursprünglicher Kompatibilitätseinstieg; von keinem Menüpunkt und keinem anderen Skript aufgerufen |
 
 ## Lieferumfang
 
