@@ -14696,7 +14696,6 @@ function Invoke-HandshakeBatch {
     else {
         $script:GovernanceRoleIds = @{}
         $script:ConsoleIndent = 0
-        $script:BetaNoticeShown = $false
         $script:SignInTotals = @{ Master = 0; Member = 0 }
         $script:DeclinedTerminations = @{}
         $script:PhasesRun = [System.Collections.Generic.List[string]]::new()

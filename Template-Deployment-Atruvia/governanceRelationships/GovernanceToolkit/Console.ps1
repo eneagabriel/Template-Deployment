@@ -20,7 +20,6 @@ $ErrorActionPreference = 'Stop'
 
 $script:ConsoleIndent = 0
 $script:DiagnosticOutput = $false
-$script:BetaNoticeShown = $false
 $script:SignInTotals = @{ Master = 0; Member = 0 }
 $script:DeclinedTerminations = @{}
 $script:GovernanceRequestConfirmationMode = ''

@@ -2034,7 +2034,6 @@ function Restore-GovernanceToolkitRuntimeState {
 
     $script:GovernanceRoleIds = $restoredRoleIds
     $script:ConsoleIndent = 0
-    $script:BetaNoticeShown = $false
     $script:SignInTotals = @{
         Master = [int] (Get-SafeProperty -InputObject $SessionContext -Name 'MasterSignInCount' -Default 1)
         Member = 0
