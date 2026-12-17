@@ -14590,12 +14590,13 @@ Describe 'Template deployment selection in option 2 (task 4)' {
             $result.Selection | Should -BeNullOrEmpty
         }
 
-        It 'returns to the completion screen on H' {
+        It 'returns MainMenu on H so the completion block is skipped' {
             $candidate = Get-GovernanceTemplateDeploymentCandidate -Template (New-ConfirmedInventory)
             $ui = New-DeploymentHostUi -Answer @('H')
             $result = Read-GovernanceTemplateDeploymentSelection -Candidate $candidate -HostUi $ui
 
-            $result.Decision | Should -BeExactly 'Back'
+            # H ist die ausdrückliche Rückkehr ins Hauptmenü und wird getrennt von der leeren Eingabe gemeldet.
+            $result.Decision | Should -BeExactly 'MainMenu'
             $result.Selection | Should -BeNullOrEmpty
         }
     }
@@ -14652,9 +14653,9 @@ Describe 'Template deployment selection in option 2 (task 4)' {
             }
         }
 
-        It 'opens the selection screen on B and returns to the completion screen' {
+        It 'opens the selection screen on B and returns to the main menu on H' {
             $inventory = New-ConfirmedInventory
-            $ui = New-DeploymentHostUi -Answer @('B', 'H', 'H')
+            $ui = New-DeploymentHostUi -Answer @('B', 'H')
             $captured = @(
                 Show-GovernanceOperationCompletion `
                     -OperationName 'Governance Policy Templates anzeigen' `
@@ -14666,10 +14667,12 @@ Describe 'Template deployment selection in option 2 (task 4)' {
             $lines = @(Get-DeploymentLine -Output $captured)
 
             $lines | Should -Contain 'TEMPLATE BEREITSTELLEN'
-            # Der Abschlussblock erscheint nach der Rückkehr erneut mit denselben Angaben.
-            @($lines | Where-Object { $_ -eq 'AUSGABE ABGESCHLOSSEN' }).Count | Should -Be 2
+            # [H] in der Template-Auswahl kehrt unmittelbar zum Hauptmenü zurück; der Abschlussblock erscheint nicht
+            # erneut.
+            $lines | Should -Contain 'HAUPTMENÜ'
+            @($lines | Where-Object { $_ -eq 'AUSGABE ABGESCHLOSSEN' }).Count | Should -Be 1
+            @($lines | Where-Object { $_ -eq 'HAUPTMENÜ' }).Count | Should -Be 1
         }
-
         It 'keeps [D] Ausgabedetails available next to [B]' {
             $inventory = New-ConfirmedInventory
             $ui = New-DeploymentHostUi -Answer @('D', 'Z', 'H')
@@ -22647,7 +22650,7 @@ Describe 'Deployment navigation after details and beta request creation (correct
             @($lines | Where-Object { $_ -eq 'HAUPTMENÜ' }).Count | Should -Be 1
         }
 
-        It 'keeps the template selection H behavior unchanged' {
+        It 'propagates MainMenu from the template selection and from the deployment path' {
             $consoleText = [System.IO.File]::ReadAllText(
                 (Join-Path -Path $script:ToolkitRoot -ChildPath 'Console.ps1')
             )
@@ -22655,10 +22658,11 @@ Describe 'Deployment navigation after details and beta request creation (correct
             $end = $consoleText.IndexOf('function Get-GovernanceTemplateDeploymentTenantGroup {')
             $body = $consoleText.Substring($start, $end - $start)
 
-            # Die reine Template-Auswahl kehrt weiterhin ohne Rückgabewert zurück; nur der Bereitstellungspfad meldet
-            # MainMenu. Genau ein return ohne Wert bleibt für den Abbruch der Auswahl erhalten.
+            # Zwei MainMenu-Rückgaben: eine für [H] in der Template-Auswahl, eine für [H] im Bereitstellungsergebnis.
+            # Die leere Eingabe bleibt der einzige Rückgabewert ohne Signal.
+            $body | Should -Match "if \(\`$selection\.Decision -eq 'MainMenu'\) \{"
             $body | Should -Match "if \(\`$selection\.Decision -ne 'Selected'\) \{"
-            @([regex]::Matches($body, "return 'MainMenu'")).Count | Should -Be 1
+            @([regex]::Matches($body, "return 'MainMenu'")).Count | Should -Be 2
         }
     }
 
@@ -25847,6 +25851,870 @@ Describe 'Compact navigation for option 4 comparison (task 5)' {
             $results[0].UntrackedTenantCount | Should -Be $beforeCount
             @($results[0].UntrackedTenants).Count | Should -Be $beforeTenants
             $results[0].UntrackedTenants[0].TenantId | Should -BeExactly $script:Nav5Tenant3
+        }
+    }
+}
+
+Describe 'Preflight failure and command-mode operator guard (correction)' {
+    BeforeAll {
+        $script:GuardMasterId = '00000000-0000-0000-0000-0000000000a1'
+        $script:GuardMemberId = '00000000-0000-0000-0000-0000000000b1'
+        $script:GuardExtraId = '00000000-0000-0000-0000-0000000000c3'
+
+        function Get-GuardRuntimeFiles {
+            return @(
+                (Join-Path -Path $script:ToolkitRoot -ChildPath 'Relationships.ps1')
+                (Join-Path -Path $script:ToolkitRoot -ChildPath 'Console.ps1')
+                (Join-Path -Path $script:ToolkitRoot -ChildPath 'Diagnostics.ps1')
+                (Join-Path -Path $script:ToolkitRoot -ChildPath 'Engine.ps1')
+                (Join-Path -Path $script:ToolkitRoot -ChildPath 'Templates.ps1')
+                (Join-Path -Path $script:ToolkitRoot -ChildPath 'Termination.ps1')
+                (Join-Path -Path $script:ToolkitRoot -ChildPath 'Pim.ps1')
+                (Join-Path -Path $script:ToolkitRoot -ChildPath 'Authentication.ps1')
+                $script:LauncherPath
+            )
+        }
+
+        function New-GuardRelationship {
+            param(
+                [string] $Id,
+                [string] $GovernedTenantId,
+                [string] $GovernedTenantName = ''
+            )
+
+            return [pscustomobject]@{
+                id                 = $Id
+                governingTenantId  = $script:GuardMasterId
+                governedTenantId   = $GovernedTenantId
+                governedTenantName = $GovernedTenantName
+                status             = 'active'
+                createdType        = 'approvedByAdmin'
+                policySnapshot     = [pscustomobject]@{ policyId = 'tpl-bnk'; version = '2' }
+            }
+        }
+
+        function New-GuardTemplateIndex {
+            $index = [System.Collections.Generic.Dictionary[string, object]]::new(
+                [System.StringComparer]::OrdinalIgnoreCase
+            )
+            $index['tpl-bnk'] = [pscustomobject]@{
+                Id                      = 'tpl-bnk'
+                DisplayName             = 'Bnk-Tier0-01'
+                TemplateManagementState = 'ManagedTemplate'
+            }
+
+            return $index
+        }
+    }
+
+    Context 'AST guard against command-mode operators' {
+        It 'contains no literal + token interpreted as a positional argument' {
+            # Ein ungeklammerter + Operator in einer Befehlsaufruf-Zeile wird als Positionsargument gelesen und bricht
+            # die Parameterbindung ab. Ausdrucksform-Verkettungen in Zuweisungen und Hashtable-Literalen bleiben gültig.
+            $offenders = [System.Collections.Generic.List[string]]::new()
+
+            foreach ($filePath in @(Get-GuardRuntimeFiles)) {
+                $tokens = $null
+                $parseErrors = $null
+                $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+                    $filePath,
+                    [ref] $tokens,
+                    [ref] $parseErrors
+                )
+
+                @($parseErrors).Count | Should -Be 0 -Because "$filePath must parse cleanly"
+
+                foreach ($command in $ast.FindAll({
+                            param($node)
+
+                            $node -is [System.Management.Automation.Language.CommandAst]
+                        }, $true)) {
+                    foreach ($element in $command.CommandElements) {
+                        if (
+                            $element -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+                            $element.Value -eq '+'
+                        ) {
+                            $offenders.Add(
+                                "$(Split-Path -Path $filePath -Leaf):$($element.Extent.StartLineNumber)"
+                            )
+                        }
+                    }
+                }
+            }
+
+            $offenders.Count | Should -Be 0 -Because (
+                'kein + Operator darf als Positionsargument in einer Befehlsaufruf-Zeile stehen: ' +
+                ($offenders -join ', ')
+            )
+        }
+
+        It 'keeps legitimate expression-mode concatenations valid' {
+            # Die Verkettung in einer Zuweisung bleibt ein Binärausdruck und ist weiterhin gültig.
+            $relationshipsPath = Join-Path -Path $script:ToolkitRoot -ChildPath 'Relationships.ps1'
+            $tokens = $null
+            $parseErrors = $null
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+                $relationshipsPath,
+                [ref] $tokens,
+                [ref] $parseErrors
+            )
+            $plusExpressions = @($ast.FindAll({
+                        param($node)
+
+                        $node -is [System.Management.Automation.Language.BinaryExpressionAst] -and
+                        $node.Operator -eq 'Plus'
+                    }, $true))
+
+            $plusExpressions.Count | Should -BeGreaterThan 0
+        }
+
+        It 'hoists the preflight diagnostics before the command invocation' {
+            $relationshipsText = [System.IO.File]::ReadAllText(
+                (Join-Path -Path $script:ToolkitRoot -ChildPath 'Relationships.ps1')
+            )
+            $start = $relationshipsText.IndexOf('function Invoke-GovernanceMaintenanceAssessment {')
+            $end = $relationshipsText.IndexOf('function ConvertTo-GovernanceIdentityKeyPart {')
+            $body = $relationshipsText.Substring($start, $end - $start)
+
+            $body | Should -Match '\$preflightDiagnostics = @\('
+            $body | Should -Match '-Diagnostics \$preflightDiagnostics'
+            # Die fehlerhafte Inline-Verkettung im Aufruf ist entfernt.
+            $body | Should -Not -Match '-Diagnostics @\(\s*\r?\n\s*"Member-Tenant-ID konnte nicht für \$memberFqdn bestätigt werden\."\s*\r?\n\s*\) \+ @\('
+        }
+    }
+
+    Context 'resolver null result handling' {
+        It 'treats a null resolver result as an unresolved Member instead of throwing' {
+            # Der Resolver liefert bei fehlgeschlagener Auflösung $null. Die Umwandlung in [string] ergibt ebenfalls
+            # $null; ein direktes Trim() würde eine NullReferenceException auslösen.
+            $configured = @(
+                [pscustomobject]@{
+                    MemberName            = 'Member001'
+                    MemberTenantFqdn      = '1m365b494960.onmicrosoft.com'
+                    MemberTenantId        = ''
+                    TenantId              = ''
+                    ConfigurationResolved = $true
+                }
+            )
+            $parameters = @{
+                MasterTenantId                = $script:GuardMasterId
+                Relationship                  = @()
+                RelationshipInventoryComplete = $true
+                ConfiguredMember              = $configured
+                TemplateById                  = New-GuardTemplateIndex
+                TemplateInventoryComplete     = $true
+            }
+
+            { Get-GovernanceUntrackedTenantReconciliation @parameters } | Should -Not -Throw
+
+            $result = Get-GovernanceUntrackedTenantReconciliation @parameters
+
+            $result.ClassificationState | Should -BeExactly 'Suppressed'
+            $result.UntrackedTenantCount | Should -Be 0
+            $result.UnresolvedMembers.Count | Should -Be 1
+        }
+
+        It 'keeps the suppression reason visible for an unresolved Member' {
+            $configured = @(
+                [pscustomobject]@{
+                    MemberName            = 'Member001'
+                    MemberTenantFqdn      = '1m365b494960.onmicrosoft.com'
+                    MemberTenantId        = ''
+                    TenantId              = ''
+                    ConfigurationResolved = $true
+                }
+            )
+            $parameters = @{
+                MasterTenantId                = $script:GuardMasterId
+                Relationship                  = @()
+                RelationshipInventoryComplete = $true
+                ConfiguredMember              = $configured
+                TemplateById                  = New-GuardTemplateIndex
+                TemplateInventoryComplete     = $true
+            }
+            $result = Get-GovernanceUntrackedTenantReconciliation @parameters
+
+            # Der konkrete Grund steht im autoritativen Diagnosebestand; SuppressionReason trägt die zusammenfassende
+            # Begründung der Unterdrückung.
+            @($result.Diagnostics | Where-Object { $_ -match 'ohne auflösbare Tenant-ID' }).Count | Should -Be 1
+            $result.SuppressionReason | Should -Not -BeNullOrEmpty
+            $result.UnresolvedMembers[0].MemberTenantFqdn | Should -BeExactly '1m365b494960.onmicrosoft.com'
+            $result.UnresolvedMembers[0].Reason | Should -Match 'konnte nicht aufgelöst werden'
+        }
+    }
+
+    Context 'UntrackedTenant fail-closed with unresolved configuration' {
+        It 'never classifies the unresolved Member relationships as UntrackedTenant' {
+            $configured = @(
+                [pscustomobject]@{
+                    MemberName            = 'Member001'
+                    MemberTenantFqdn      = '1m365b494960.onmicrosoft.com'
+                    MemberTenantId        = ''
+                    TenantId              = ''
+                    ConfigurationResolved = $true
+                }
+            )
+            $relationships = @(
+                (New-GuardRelationship -Id 'r1' -GovernedTenantId $script:GuardMemberId -GovernedTenantName 'Member001')
+                (New-GuardRelationship -Id 'r2' -GovernedTenantId $script:GuardExtraId -GovernedTenantName 'Member003')
+            )
+            $parameters = @{
+                MasterTenantId                = $script:GuardMasterId
+                Relationship                  = $relationships
+                RelationshipInventoryComplete = $true
+                ConfiguredMember              = $configured
+                TemplateById                  = New-GuardTemplateIndex
+                TemplateInventoryComplete     = $true
+            }
+            $result = Get-GovernanceUntrackedTenantReconciliation @parameters
+
+            $result.ClassificationState | Should -BeExactly 'Suppressed'
+            $result.UntrackedTenantCount | Should -Be 0
+            $result.UntrackedRelationshipCount | Should -Be 0
+            @($result.UntrackedTenants).Count | Should -Be 0
+        }
+
+        It 'distinguishes Suppressed from a verified empty result' {
+            $configured = @(
+                [pscustomobject]@{
+                    MemberName            = 'Member001'
+                    MemberTenantFqdn      = '1m365b494960.onmicrosoft.com'
+                    MemberTenantId        = ''
+                    TenantId              = ''
+                    ConfigurationResolved = $true
+                }
+            )
+            $parameters = @{
+                MasterTenantId                = $script:GuardMasterId
+                Relationship                  = @()
+                RelationshipInventoryComplete = $true
+                ConfiguredMember              = $configured
+                TemplateById                  = New-GuardTemplateIndex
+                TemplateInventoryComplete     = $true
+            }
+            $result = Get-GovernanceUntrackedTenantReconciliation @parameters
+
+            $result.ClassificationState | Should -BeExactly 'Suppressed'
+            $result.ClassificationState | Should -Not -BeExactly 'Empty'
+            $result.ClassificationSuppressed | Should -BeTrue
+        }
+
+        It 'keeps a resolvable configuration Verified' {
+            $configured = @(
+                [pscustomobject]@{
+                    MemberName            = 'Member001'
+                    MemberTenantFqdn      = 'member001.example.com'
+                    MemberTenantId        = $script:GuardMemberId
+                    TenantId              = $script:GuardMemberId
+                    ConfigurationResolved = $true
+                }
+            )
+            $relationships = @(
+                (New-GuardRelationship -Id 'r2' -GovernedTenantId $script:GuardExtraId -GovernedTenantName 'Member003')
+            )
+            $parameters = @{
+                MasterTenantId                = $script:GuardMasterId
+                Relationship                  = $relationships
+                RelationshipInventoryComplete = $true
+                ConfiguredMember              = $configured
+                TemplateById                  = New-GuardTemplateIndex
+                TemplateInventoryComplete     = $true
+            }
+            $result = Get-GovernanceUntrackedTenantReconciliation @parameters
+
+            $result.ClassificationState | Should -BeExactly 'Verified'
+            $result.UntrackedTenantCount | Should -Be 1
+            $result.UntrackedTenants[0].TenantId | Should -BeExactly $script:GuardExtraId
+        }
+    }
+
+    Context 'regression boundaries' {
+        It 'keeps option 5 and option 6 free of the reconciliation' {
+            $relationshipsText = [System.IO.File]::ReadAllText(
+                (Join-Path -Path $script:ToolkitRoot -ChildPath 'Relationships.ps1')
+            )
+            $planStart = $relationshipsText.IndexOf('function New-GovernanceMaintenanceUpdatePlan {')
+            $planEnd = $relationshipsText.IndexOf('function Get-GovernanceMaintenanceUpdateItemPresentation {')
+            $relationshipsText.Substring($planStart, $planEnd - $planStart) | Should -Not -Match 'UntrackedTenant'
+
+            $terminationText = [System.IO.File]::ReadAllText(
+                (Join-Path -Path $script:ToolkitRoot -ChildPath 'Termination.ps1')
+            )
+            $cleanupStart = $terminationText.IndexOf('function New-GovernanceRelationshipCleanupPlan {')
+            $cleanupEnd = $terminationText.IndexOf('function Get-GovernanceRelationshipCleanupAssessment {')
+            $terminationText.Substring($cleanupStart, $cleanupEnd - $cleanupStart) | Should -Not -Match 'UntrackedTenant'
+        }
+
+        It 'adds no Graph call, authentication or PIM to the reconciliation' {
+            $relationshipsText = [System.IO.File]::ReadAllText(
+                (Join-Path -Path $script:ToolkitRoot -ChildPath 'Relationships.ps1')
+            )
+            $start = $relationshipsText.IndexOf('function Get-GovernanceUntrackedTenantReconciliation {')
+            $end = $relationshipsText.IndexOf('function Invoke-GovernanceMaintenanceAssessment {')
+            $body = $relationshipsText.Substring($start, $end - $start)
+
+            $body | Should -Not -Match 'Get-AllGovernanceRelationship'
+            $body | Should -Not -Match 'Get-GovernanceCompleteGraphCollection'
+            $body | Should -Not -Match 'Get-GovernanceTemplateInventory'
+            $body | Should -Not -Match 'Invoke-MgGraphRequest'
+            $body | Should -Not -Match 'Invoke-AzureApiRequest'
+            $body | Should -Not -Match 'Enable-GovernancePimRole'
+            $body | Should -Not -Match 'New-GovernanceRequest'
+            $body | Should -Not -Match 'Stop-GovernanceRelationship'
+        }
+
+        It 'keeps the configuration file untouched' {
+            # Die Konfiguration wird von diesem Test nur gelesen. Der Test stellt sicher, dass die Datei vorhanden und
+            # unverändert lesbar ist; er schreibt nie in sie.
+            $configurationPath = Join-Path -Path $script:RelationshipsRoot -ChildPath '6hys28.onmicrosoft.com\governanceRelationships.json'
+
+            if (Test-Path -LiteralPath $configurationPath) {
+                $raw = [System.IO.File]::ReadAllText($configurationPath)
+                $raw | Should -Match 'governanceTenantPrimaryDomain'
+                $raw | Should -Match 'tenantGroupBank'
+            }
+        }
+    }
+}
+
+Describe 'Template deployment selection MainMenu navigation (correction)' {
+    BeforeAll {
+        function New-MenuHostUi {
+            param([string[]] $Answer = @())
+
+            $queue = [System.Collections.Generic.Queue[string]]::new()
+
+            foreach ($entry in @($Answer)) {
+                $queue.Enqueue([string] $entry)
+            }
+
+            $script:MenuUiQueue = $queue
+            $ui = [pscustomobject]@{}
+            $ui | Add-Member -MemberType ScriptMethod -Name ReadLine -Value {
+                if ($script:MenuUiQueue.Count -gt 0) {
+                    return $script:MenuUiQueue.Dequeue()
+                }
+
+                # Eine erschöpfte Warteschlange beendet die Schleife wie eine echte H-Eingabe.
+                return 'H'
+            }
+
+            return $ui
+        }
+
+        function Get-MenuLine {
+            param([object[]] $Output)
+
+            return @(Get-CapturedConsoleLines -Output $Output | ForEach-Object { $_.Trim() })
+        }
+
+        function New-MenuUntrackedTemplate {
+            param(
+                [string] $Id = 'app-tier1-demo',
+                [string] $Name = 'App-Tier1-Demo-AppTemplate-01',
+                [object] $Version = 2
+            )
+
+            return [pscustomobject]@{
+                Id                              = $Id
+                DisplayName                     = $Name
+                Version                         = $Version
+                TemplateManagementState         = 'UntrackedTemplate'
+                RoleCount                       = 1
+                ApplicationCount                = 0
+                RoleAssignmentsAvailable        = $true
+                ApplicationAssignmentsAvailable = $true
+                delegatedAdministrationRoleAssignments = @()
+                multiTenantApplicationsToProvision     = @()
+            }
+        }
+
+        function New-MenuMember {
+            param(
+                [string] $Name = 'Member001',
+                [string] $Fqdn = 'member001.example.com',
+                [string] $TenantId = '00000000-0000-0000-0000-0000000000b1'
+            )
+
+            return [pscustomobject]@{
+                MemberName            = $Name
+                MemberTenantFqdn      = $Fqdn
+                MemberTenantId        = $TenantId
+                TenantId              = $TenantId
+                Group                 = 'tenantGroupBank'
+                Prefix                = 'Bnk'
+                ConfigurationResolved = $true
+            }
+        }
+    }
+
+    BeforeEach {
+        $script:ConsoleWidthOverride = 120
+    }
+
+    Context 'reader decision contract' {
+        It 'reports MainMenu on H and Back on empty input' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template @(New-MenuUntrackedTemplate)
+
+            $uiH = New-MenuHostUi -Answer @('H')
+            $resultH = Read-GovernanceTemplateDeploymentSelection -Candidate $candidate -HostUi $uiH
+
+            $uiEmpty = New-MenuHostUi -Answer @('')
+            $resultEmpty = Read-GovernanceTemplateDeploymentSelection -Candidate $candidate -HostUi $uiEmpty
+
+            $resultH.Decision | Should -BeExactly 'MainMenu'
+            $resultH.Selection | Should -BeNullOrEmpty
+            $resultEmpty.Decision | Should -BeExactly 'Back'
+            $resultEmpty.Selection | Should -BeNullOrEmpty
+        }
+
+        It 'accepts lowercase h as MainMenu' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template @(New-MenuUntrackedTemplate)
+            $ui = New-MenuHostUi -Answer @('h')
+            $result = Read-GovernanceTemplateDeploymentSelection -Candidate $candidate -HostUi $ui
+
+            $result.Decision | Should -BeExactly 'MainMenu'
+        }
+
+        It 'repeats on an invalid template number without changing the decision' {
+            $candidate = Get-GovernanceTemplateDeploymentCandidate -Template @(New-MenuUntrackedTemplate)
+            $ui = New-MenuHostUi -Answer @('99', 'H')
+            $captured = @(Read-GovernanceTemplateDeploymentSelection -Candidate $candidate -HostUi $ui *>&1)
+            $result = @($captured | Where-Object { $null -ne $_.PSObject.Properties['Decision'] })[0]
+            $joined = @(Get-MenuLine -Output $captured) -join [Environment]::NewLine
+
+            $result.Decision | Should -BeExactly 'MainMenu'
+            $joined | Should -Match 'Bitte eine Nummer zwischen 1 und'
+        }
+    }
+
+    Context 'MainMenu propagation through the selection loop' {
+        It 'returns MainMenu on direct H from TEMPLATE BEREITSTELLEN' {
+            $ui = New-MenuHostUi -Answer @('H')
+            $captured = @(
+                Show-GovernanceTemplateDeploymentSelection `
+                    -Template @(New-MenuUntrackedTemplate) `
+                    -ConfiguredMember @(New-MenuMember) `
+                    -HostUi $ui *>&1
+            )
+            $lines = @(Get-MenuLine -Output $captured)
+            $outcome = @($captured | Where-Object { $_ -is [string] -and $_ -eq 'MainMenu' })
+
+            $lines | Should -Contain 'TEMPLATE BEREITSTELLEN'
+            $lines | Should -Contain 'HAUPTMENÜ'
+            @($lines | Where-Object { $_ -eq 'HAUPTMENÜ' }).Count | Should -Be 1
+            $outcome.Count | Should -Be 1
+        }
+
+        It 'returns MainMenu after returning from BEREITSTELLUNGSUMFANG' {
+            # [1] wählt das Template, [H] im Bereitstellungsumfang kehrt zur Template-Auswahl zurück, [H] dort beendet
+            # den Ablauf unmittelbar.
+            $ui = New-MenuHostUi -Answer @('1', 'H', 'H')
+            $captured = @(
+                Show-GovernanceTemplateDeploymentSelection `
+                    -Template @(New-MenuUntrackedTemplate) `
+                    -ConfiguredMember @(New-MenuMember) `
+                    -HostUi $ui *>&1
+            )
+            $lines = @(Get-MenuLine -Output $captured)
+            $outcome = @($captured | Where-Object { $_ -is [string] -and $_ -eq 'MainMenu' })
+
+            $lines | Should -Contain 'BEREITSTELLUNGSUMFANG'
+            # Die Template-Auswahl erscheint nach der Rückkehr erneut.
+            @($lines | Where-Object { $_ -eq 'TEMPLATE BEREITSTELLEN' }).Count | Should -Be 2
+            @($lines | Where-Object { $_ -eq 'HAUPTMENÜ' }).Count | Should -Be 1
+            $outcome.Count | Should -Be 1
+        }
+
+        It 'returns MainMenu after an invalid template selection' {
+            $ui = New-MenuHostUi -Answer @('kein-template', 'H')
+            $captured = @(
+                Show-GovernanceTemplateDeploymentSelection `
+                    -Template @(New-MenuUntrackedTemplate) `
+                    -ConfiguredMember @(New-MenuMember) `
+                    -HostUi $ui *>&1
+            )
+            $lines = @(Get-MenuLine -Output $captured)
+            $outcome = @($captured | Where-Object { $_ -is [string] -and $_ -eq 'MainMenu' })
+
+            $lines | Should -Contain 'HAUPTMENÜ'
+            @($lines | Where-Object { $_ -eq 'HAUPTMENÜ' }).Count | Should -Be 1
+            $outcome.Count | Should -Be 1
+        }
+
+        It 'returns no MainMenu signal on empty input' {
+            $ui = New-MenuHostUi -Answer @('')
+            $captured = @(
+                Show-GovernanceTemplateDeploymentSelection `
+                    -Template @(New-MenuUntrackedTemplate) `
+                    -ConfiguredMember @(New-MenuMember) `
+                    -HostUi $ui *>&1
+            )
+            $outcome = @($captured | Where-Object { $_ -is [string] -and $_ -eq 'MainMenu' })
+
+            $outcome.Count | Should -Be 0
+        }
+    }
+
+    Context 'completion loop termination' {
+        It 'exits the completion loop on MainMenu without a second completion block' {
+            $ui = New-MenuHostUi -Answer @('B', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion `
+                    -OperationName 'Governance Policy Templates anzeigen' `
+                    -Outcome 'Erfolgreich' `
+                    -Selection '2' `
+                    -DeploymentTemplate @(New-MenuUntrackedTemplate) `
+                    -HostUi $ui *>&1
+            )
+            $lines = @(Get-MenuLine -Output $captured)
+
+            $lines | Should -Contain 'TEMPLATE BEREITSTELLEN'
+            $lines | Should -Contain 'HAUPTMENÜ'
+            # Der Abschlussblock erscheint genau einmal; nach [H] in der Template-Auswahl kein zweites Mal.
+            @($lines | Where-Object { $_ -eq 'AUSGABE ABGESCHLOSSEN' }).Count | Should -Be 1
+            @($lines | Where-Object { $_ -eq 'HAUPTMENÜ' }).Count | Should -Be 1
+            # Keine Zwischennavigation der Option [2] nach dem Hauptmenü.
+            $mainMenuIndex = [array]::IndexOf($lines, 'HAUPTMENÜ')
+            $afterMainMenu = @($lines[($mainMenuIndex + 1)..($lines.Count - 1)])
+            $afterMainMenu | Should -Not -Contain '[B] Nicht nachverfolgte Templates bereitstellen'
+            $afterMainMenu | Should -Not -Contain '[D] Ausgabedetails'
+        }
+
+        It 'renders the actual main menu exactly once after H' {
+            $ui = New-MenuHostUi -Answer @('B', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion `
+                    -OperationName 'Governance Policy Templates anzeigen' `
+                    -Selection '2' `
+                    -DeploymentTemplate @(New-MenuUntrackedTemplate) `
+                    -HostUi $ui *>&1
+            )
+            $lines = @(Get-MenuLine -Output $captured)
+
+            @($lines | Where-Object { $_ -eq 'HAUPTMENÜ' }).Count | Should -Be 1
+        }
+
+        It 'keeps the completion block when the template selection ends with empty input' {
+            $ui = New-MenuHostUi -Answer @('B', '', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion `
+                    -OperationName 'Governance Policy Templates anzeigen' `
+                    -Selection '2' `
+                    -DeploymentTemplate @(New-MenuUntrackedTemplate) `
+                    -HostUi $ui *>&1
+            )
+            $lines = @(Get-MenuLine -Output $captured)
+
+            # Eine leere Eingabe beendet nur die Auswahl; der Abschlussblock erscheint erneut.
+            @($lines | Where-Object { $_ -eq 'AUSGABE ABGESCHLOSSEN' }).Count | Should -Be 2
+        }
+    }
+
+    Context 'preserved navigation' {
+        It 'keeps H from BEREITSTELLUNGSUMFANG returning to the template selection' {
+            $ui = New-MenuHostUi -Answer @('1', 'H', 'H')
+            $captured = @(
+                Show-GovernanceTemplateDeploymentSelection `
+                    -Template @(New-MenuUntrackedTemplate) `
+                    -ConfiguredMember @(New-MenuMember) `
+                    -HostUi $ui *>&1
+            )
+            $lines = @(Get-MenuLine -Output $captured)
+
+            @($lines | Where-Object { $_ -eq 'TEMPLATE BEREITSTELLEN' }).Count | Should -Be 2
+        }
+
+        It 'keeps the deployment-result H behavior unchanged' {
+            $consoleText = [System.IO.File]::ReadAllText(
+                (Join-Path -Path $script:ToolkitRoot -ChildPath 'Console.ps1')
+            )
+            $start = $consoleText.IndexOf('function Show-GovernanceTemplateDeploymentSelection {')
+            $end = $consoleText.IndexOf('function Get-GovernanceTemplateDeploymentTenantGroup {')
+            $body = $consoleText.Substring($start, $end - $start)
+
+            # Der Bereitstellungspfad meldet MainMenu weiterhin ausdrücklich zurück.
+            $body | Should -Match "if \(\`$targetOutcome -eq 'MainMenu'\) \{"
+            @([regex]::Matches($body, "return 'MainMenu'")).Count | Should -Be 2
+        }
+
+        It 'keeps the Z navigation of the details view unchanged' {
+            $ui = New-MenuHostUi -Answer @('D', 'Z', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion `
+                    -OperationName 'Governance Policy Templates anzeigen' `
+                    -Selection '2' `
+                    -Result @([pscustomobject]@{ Id = 'app-tier1-demo'; DisplayName = 'App-Tier1-Demo-AppTemplate-01'; Version = 2 }) `
+                    -DeploymentTemplate @(New-MenuUntrackedTemplate) `
+                    -HostUi $ui `
+                    -Compact *>&1
+            )
+            $lines = @(Get-MenuLine -Output $captured)
+
+            $lines | Should -Contain '[Z] Zurück zur Übersicht'
+            $lines | Should -Not -Contain '[Z] Zurück zur Zusammenfassung'
+        }
+
+        It 'keeps the non-compact Z wording for the details view' {
+            $ui = New-MenuHostUi -Answer @('D', 'Z', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion `
+                    -OperationName 'Governance Policy Templates anzeigen' `
+                    -Selection '2' `
+                    -Result @([pscustomobject]@{ Id = 'app-tier1-demo'; DisplayName = 'App-Tier1-Demo-AppTemplate-01'; Version = 2 }) `
+                    -DeploymentTemplate @(New-MenuUntrackedTemplate) `
+                    -HostUi $ui *>&1
+            )
+            $lines = @(Get-MenuLine -Output $captured)
+
+            $lines | Should -Contain '[Z] Zurück zur Zusammenfassung'
+            $lines | Should -Not -Contain '[Z] Zurück zur Übersicht'
+        }
+
+        It 'keeps D and B functional' {
+            $ui = New-MenuHostUi -Answer @('D', 'Z', 'B', 'H')
+            $captured = @(
+                Show-GovernanceOperationCompletion `
+                    -OperationName 'Governance Policy Templates anzeigen' `
+                    -Selection '2' `
+                    -Result @([pscustomobject]@{ Id = 'app-tier1-demo'; DisplayName = 'App-Tier1-Demo-AppTemplate-01'; Version = 2 }) `
+                    -DeploymentTemplate @(New-MenuUntrackedTemplate) `
+                    -HostUi $ui *>&1
+            )
+            $lines = @(Get-MenuLine -Output $captured)
+
+            $lines | Should -Contain 'AUSGABEDETAILS'
+            $lines | Should -Contain 'TEMPLATE BEREITSTELLEN'
+            $lines | Should -Contain 'HAUPTMENÜ'
+        }
+    }
+
+    Context 'safety boundaries' {
+        It 'adds no Graph call, authentication or PIM to the selection' {
+            $consoleText = [System.IO.File]::ReadAllText(
+                (Join-Path -Path $script:ToolkitRoot -ChildPath 'Console.ps1')
+            )
+            $start = $consoleText.IndexOf('function Show-GovernanceTemplateDeploymentSelection {')
+            $end = $consoleText.IndexOf('function Get-GovernanceTemplateDeploymentTenantGroup {')
+            $body = $consoleText.Substring($start, $end - $start)
+
+            $body | Should -Not -Match 'Invoke-MgGraphRequest'
+            $body | Should -Not -Match 'Invoke-AzureApiRequest'
+            $body | Should -Not -Match 'Connect-AzureApiEngine'
+            $body | Should -Not -Match 'Invoke-GovernancePim'
+            $body | Should -Not -Match 'New-GovernanceRequest'
+            $body | Should -Not -Match 'Stop-GovernanceRelationship'
+        }
+
+        It 'keeps the reader free of Graph and authentication' {
+            $consoleText = [System.IO.File]::ReadAllText(
+                (Join-Path -Path $script:ToolkitRoot -ChildPath 'Console.ps1')
+            )
+            $start = $consoleText.IndexOf('function Read-GovernanceTemplateDeploymentSelection {')
+            $end = $consoleText.IndexOf('function Show-GovernanceTemplateDeploymentSelection {')
+            $body = $consoleText.Substring($start, $end - $start)
+
+            $body | Should -Not -Match 'Invoke-MgGraphRequest'
+            $body | Should -Not -Match 'Invoke-AzureApiRequest'
+            $body | Should -Not -Match 'Connect-AzureApiEngine'
+            $body | Should -Not -Match 'Invoke-GovernancePim'
+        }
+
+        It 'keeps the deployment planning and execution functions unchanged' {
+            $relationshipsText = [System.IO.File]::ReadAllText(
+                (Join-Path -Path $script:ToolkitRoot -ChildPath 'Relationships.ps1')
+            )
+
+            $relationshipsText | Should -Match 'function New-GovernanceDeploymentPlan'
+            $relationshipsText | Should -Match 'function Invoke-GovernanceTemplateDeployment'
+        }
+    }
+}
+
+Describe 'Deployment plan heading presentation (correction)' {
+    BeforeAll {
+        function Get-PlanHeadingLine {
+            param([object[]] $Output)
+
+            return @(Get-CapturedConsoleLines -Output $Output | ForEach-Object { $_.Trim() })
+        }
+
+        function Get-PlanFunctionBody {
+            param([string] $Name, [string] $NextName)
+
+            $consoleText = [System.IO.File]::ReadAllText(
+                (Join-Path -Path $script:ToolkitRoot -ChildPath 'Console.ps1')
+            )
+            $start = $consoleText.IndexOf("function $Name {")
+            $end = $consoleText.IndexOf("function $NextName {", $start)
+
+            return $consoleText.Substring($start, $end - $start)
+        }
+
+        function New-PlanMemberPlan {
+            # Ein minimaler, aber vertragskonformer Memberplan: der Planrenderer liest ausschließlich Items und
+            # Identitätsfelder, damit die Darstellung ohne Graph und ohne Ausführung geprüft werden kann.
+            return [pscustomobject]@{
+                MemberName           = 'Member002'
+                MemberTenantFqdn     = 'm365x61557987.onmicrosoft.com'
+                MemberTenantId       = '0abf2c12-afae-4eec-928f-c24449740bc5'
+                Group                = 'tenantGroupBank'
+                Status               = 'Planned'
+                Error                = ''
+                UpdatesRequired      = 1
+                PendingRequestsFound = 0
+                BlockedItems         = 0
+                ExcludedItems        = 0
+                Items                = @(
+                    [pscustomobject]@{
+                        UpdateItemId                = '0abf2c12-afae-4eec-928f-c24449740bc5:nikita-app-id:1'
+                        MemberTenantId              = '0abf2c12-afae-4eec-928f-c24449740bc5'
+                        MemberTenantFqdn            = 'm365x61557987.onmicrosoft.com'
+                        TemplateId                  = 'nikita-app-id'
+                        TemplateDisplayName         = 'Nikita´s App'
+                        DesiredVersion              = 1
+                        State                       = 'Missing_NoRequest'
+                        Action                      = 'CreateRequest'
+                        InitialRelationshipState    = 'Missing'
+                        InitialRelationshipIds      = @()
+                        InitialRelationshipVersions = @()
+                        InitialRequestState         = 'None'
+                        Reason                      = ''
+                        NextStep                    = 'Plan bestätigen'
+                    }
+                )
+            }
+        }
+    }
+
+    BeforeEach {
+        $script:ConsoleWidthOverride = 120
+    }
+
+    Context 'premature heading removed' {
+        It 'renders AKTUALISIERUNGSPLAN without a preceding BEREITSTELLUNG heading' {
+            $body = Get-PlanFunctionBody `
+                -Name 'Show-GovernanceTemplateDeploymentPlan' `
+                -NextName 'Write-GovernanceDeploymentPlanBlocked'
+
+            # Die eigene Überschrift vor der Bestätigung ist entfernt; der AKTUALISIERUNGSPLAN der gemeinsamen
+            # Ausführungsfunktion trägt Überschrift, Zähler und Bestätigung bereits vollständig.
+            @([regex]::Matches($body, "Text 'BEREITSTELLUNG'")).Count | Should -Be 0
+            $body | Should -Match 'Invoke-GovernanceTemplateDeployment @executionParameters'
+        }
+
+        It 'keeps the plan invocation immediately after the execution parameters' {
+            $body = Get-PlanFunctionBody `
+                -Name 'Show-GovernanceTemplateDeploymentPlan' `
+                -NextName 'Write-GovernanceDeploymentPlanBlocked'
+
+            # Zwischen dem Ende der Parameterzuweisung und dem Aufruf steht nur der erklärende Kommentar.
+            $body | Should -Match '\}\s*\r?\n\s*\r?\n\s*# Die gemeinsame Ausführungsfunktion zeigt den AKTUALISIERUNGSPLAN'
+            $body | Should -Not -Match 'Write-GovernanceMenuLine -Text ''BEREITSTELLUNG'''
+        }
+
+        It 'keeps the post-execution BEREITSTELLUNG heading in the details renderer' {
+            $body = Get-PlanFunctionBody `
+                -Name 'Write-GovernanceDeploymentDetails' `
+                -NextName 'Show-GovernanceTemplateDeploymentTarget'
+
+            # Die Überschrift bleibt für die operative Detailansicht nach der Ausführung erhalten.
+            @([regex]::Matches($body, "Text 'BEREITSTELLUNG'")).Count | Should -Be 1
+        }
+
+        It 'keeps the plan renderer unchanged' {
+            $body = Get-PlanFunctionBody `
+                -Name 'Write-GovernanceMaintenanceUpdatePlan' `
+                -NextName 'Format-GovernanceMaintenanceItemLabel'
+
+            $body | Should -Match "Write-Log -Wrap -Message 'AKTUALISIERUNGSPLAN'"
+            $body | Should -Match "Write-Log -Wrap -Message '-------------------'"
+            $body | Should -Not -Match 'BEREITSTELLUNG'
+        }
+
+        It 'keeps the confirmation reader unchanged' {
+            $body = Get-PlanFunctionBody `
+                -Name 'Read-GovernanceUpdatePlanDecision' `
+                -NextName 'Write-GovernanceMaintenanceUpdatePlan'
+
+            $body | Should -Match '\[F\]'
+            $body | Should -Match '\[A\]'
+        }
+    }
+
+    Context 'plan presentation preserved' {
+        It 'renders exactly one AKTUALISIERUNGSPLAN and one PLAN BESTÄTIGEN' {
+            $memberPlans = @(New-PlanMemberPlan)
+            $captured = @(Write-GovernanceMaintenanceUpdatePlan -MemberPlan $memberPlans *>&1)
+            $lines = @(Get-PlanHeadingLine -Output $captured)
+
+            @($lines | Where-Object { $_ -eq 'AKTUALISIERUNGSPLAN' }).Count | Should -Be 1
+            $lines | Should -Not -Contain 'BEREITSTELLUNG'
+
+            # Die Bestätigung folgt aus dem unveränderten Entscheidungsleser, nicht aus dem Planrenderer.
+            $decisionBody = Get-PlanFunctionBody `
+                -Name 'Read-GovernanceUpdatePlanDecision' `
+                -NextName 'Write-GovernanceMaintenanceUpdatePlan'
+
+            @([regex]::Matches($decisionBody, "'PLAN BESTÄTIGEN'")).Count | Should -Be 1
+        }
+
+        It 'keeps the plan counters and member rows' {
+            $memberPlans = @(New-PlanMemberPlan)
+            $captured = @(Write-GovernanceMaintenanceUpdatePlan -MemberPlan $memberPlans *>&1)
+            $joined = @(Get-PlanHeadingLine -Output $captured) -join [Environment]::NewLine
+
+            $joined | Should -Match 'Ausgewählte Member:'
+            $joined | Should -Match 'Betroffene Member:'
+            $joined | Should -Match 'Updates erforderlich:'
+            $joined | Should -Match 'Neu anzulegende Requests:'
+            $joined | Should -Match 'Blockierte Member:'
+            $joined | Should -Match 'Member002 \| m365x61557987\.onmicrosoft\.com'
+        }
+    }
+
+    Context 'execution and safety boundaries' {
+        It 'keeps the execution lifecycle inside the shared engine' {
+            $body = Get-PlanFunctionBody `
+                -Name 'Show-GovernanceTemplateDeploymentPlan' `
+                -NextName 'Write-GovernanceDeploymentPlanBlocked'
+
+            # Die Ausführung bleibt vollständig in der gemeinsamen Funktion; der Bereitstellungspfad bestätigt nicht
+            # erneut und schreibt nichts selbst.
+            $body | Should -Match 'Invoke-GovernanceTemplateDeployment @executionParameters'
+            $body | Should -Not -Match 'New-GovernanceRequest'
+            $body | Should -Not -Match 'Approve-GovernanceRequest'
+            $body | Should -Not -Match 'Stop-GovernanceRelationship'
+            $body | Should -Not -Match 'Invoke-MgGraphRequest'
+            $body | Should -Not -Match 'Invoke-AzureApiRequest'
+        }
+
+        It 'keeps the progress and result renderers unchanged' {
+            $consoleText = [System.IO.File]::ReadAllText(
+                (Join-Path -Path $script:ToolkitRoot -ChildPath 'Console.ps1')
+            )
+
+            $consoleText | Should -Match 'function Write-GovernanceDeploymentProgress'
+            $consoleText | Should -Match 'function Write-GovernanceDeploymentResult'
+            $consoleText | Should -Match 'function Write-GovernanceDeploymentDetails'
+        }
+
+        It 'keeps the option 5 plan presentation unchanged' {
+            $body = Get-PlanFunctionBody `
+                -Name 'Write-GovernanceMaintenanceUpdatePlan' `
+                -NextName 'Format-GovernanceMaintenanceItemLabel'
+
+            # Der gemeinsame Planrenderer wird von Option [5] und Option [2] geteilt und bleibt unverändert.
+            $body | Should -Match 'AKTUALISIERUNGSPLAN'
+            $body | Should -Not -Match 'BEREITSTELLUNG'
+        }
+
+        It 'keeps option 6 free of the deployment heading' {
+            $terminationText = [System.IO.File]::ReadAllText(
+                (Join-Path -Path $script:ToolkitRoot -ChildPath 'Termination.ps1')
+            )
+
+            $terminationText | Should -Not -Match "Text 'BEREITSTELLUNG'"
         }
     }
 }

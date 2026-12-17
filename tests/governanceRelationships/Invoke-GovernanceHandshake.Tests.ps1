@@ -18194,6 +18194,111 @@ Describe 'Maintenance comparison assessment contract' {
         [object]::ReferenceEquals($converted.OriginalObject, $raw) | Should -BeTrue
         $converted.OriginalObject.futureGraphField | Should -BeExactly 'preserved'
     }
+
+    Context 'preflight failure produces a structured Failed assessment' {
+        It 'returns a Failed result instead of throwing a ParameterBindingException' {
+            # Eine bewusst nicht auflösbare konfigurierte Identität muss als strukturiertes Failed-Ergebnis
+            # zurückkommen. Zuvor brach die Diagnoseverkettung die Parameterbindung ab.
+            $member = New-AssessmentMember -Fqdn '1m365b494960.onmicrosoft.com' -TenantId '' -Name 'Member001'
+            Mock Get-MemberPreflightError {
+                "Die Tenant-ID zu '1m365b494960.onmicrosoft.com' konnte nicht ermittelt werden (FQDN prüfen oder login.microsoftonline.com nicht erreichbar)."
+            }
+
+            $parameters = @{
+                MasterSession          = [pscustomobject]@{ TenantId = $script:MasterId }
+                GoverningTenantFqdn    = 'master.example.com'
+                ConfigurationPath      = 'C:\Config\governanceRelationships.json'
+                PrefetchedRelationship = @()
+                PrefetchedMember       = @($member)
+            }
+
+            { @(Invoke-GovernanceMaintenanceAssessment @parameters) } | Should -Not -Throw
+
+            $result = @(Invoke-GovernanceMaintenanceAssessment @parameters)
+
+            $result.Count | Should -Be 1
+            $result[0].AssessmentState | Should -BeExactly 'Failed'
+            $result[0].MemberTenantFqdn | Should -BeExactly '1m365b494960.onmicrosoft.com'
+            $result[0].Error | Should -Match 'konnte nicht ermittelt werden'
+        }
+
+        It 'preserves the preflight diagnostic and the identity diagnostics' {
+            $member = New-AssessmentMember -Fqdn '1m365b494960.onmicrosoft.com' -TenantId '' -Name 'Member001'
+            Mock Get-MemberPreflightError { 'Die Tenant-ID konnte nicht ermittelt werden.' }
+
+            $parameters = @{
+                MasterSession          = [pscustomobject]@{ TenantId = $script:MasterId }
+                GoverningTenantFqdn    = 'master.example.com'
+                ConfigurationPath      = 'C:\Config\governanceRelationships.json'
+                PrefetchedRelationship = @()
+                PrefetchedMember       = @($member)
+            }
+            $result = @(Invoke-GovernanceMaintenanceAssessment @parameters)[0]
+            $diagnostics = @($result.Diagnostics)
+
+            $diagnostics.Count | Should -BeGreaterThan 0
+            @($diagnostics | Where-Object { $_ -match 'Member-Tenant-ID konnte nicht für' }).Count | Should -Be 1
+            # Die Preflight-Diagnose erscheint genau einmal und wird nicht dupliziert.
+            @($diagnostics | Where-Object { $_ -match 'Member-Tenant-ID konnte nicht für' }).Count | Should -Be 1
+        }
+
+        It 'rejects a Member whose Tenant ID equals the Master Tenant ID' {
+            $member = New-AssessmentMember -Fqdn 'master.example.com' -TenantId $script:MasterId -Name 'MasterSelf'
+            Mock Get-MemberPreflightError {
+                'Der Member-Tenant entspricht dem Master-Tenant; ein Tenant kann sich nicht selbst verwalten.'
+            }
+
+            $parameters = @{
+                MasterSession          = [pscustomobject]@{ TenantId = $script:MasterId }
+                GoverningTenantFqdn    = 'master.example.com'
+                ConfigurationPath      = 'C:\Config\governanceRelationships.json'
+                PrefetchedRelationship = @()
+                PrefetchedMember       = @($member)
+            }
+
+            { @(Invoke-GovernanceMaintenanceAssessment @parameters) } | Should -Not -Throw
+
+            $result = @(Invoke-GovernanceMaintenanceAssessment @parameters)[0]
+
+            $result.AssessmentState | Should -BeExactly 'Failed'
+            $result.Error | Should -Match 'kann sich nicht selbst verwalten'
+        }
+
+        It 'keeps the comparison running for the remaining configured Members' {
+            $brokenMember = New-AssessmentMember -Fqdn '1m365b494960.onmicrosoft.com' -TenantId '' -Name 'Member001'
+            $validMember = New-AssessmentMember -Fqdn 'member2.example.com' -TenantId $script:MemberId -Name 'Member002'
+            $template = New-AssessmentTemplate -Prefix Bnk -Id 'template-bnk'
+            $script:AssessmentTemplate = $template
+            Mock Get-MemberPreflightError {
+                param($MemberFqdn, $MemberTenantId, $MasterTenantId)
+
+                if ([string]::IsNullOrWhiteSpace($MemberTenantId)) {
+                    return 'Die Tenant-ID konnte nicht ermittelt werden.'
+                }
+
+                return $null
+            }
+            Mock Get-ManagedTemplate {
+                $AllTemplate.Add([pscustomobject]@{ Id = $script:AssessmentTemplate.Id; DisplayName = $script:AssessmentTemplate.DisplayName })
+                return $script:AssessmentTemplate
+            }
+            Mock Get-GovernanceRequest { @() }
+
+            $parameters = @{
+                MasterSession          = [pscustomobject]@{ TenantId = $script:MasterId }
+                GoverningTenantFqdn    = 'master.example.com'
+                ConfigurationPath      = 'C:\Config\governanceRelationships.json'
+                PrefetchedRelationship = @()
+                PrefetchedMember       = @($brokenMember, $validMember)
+            }
+            $results = @(Invoke-GovernanceMaintenanceAssessment @parameters)
+
+            # Der fehlerhafte Member blockiert den Lauf nicht; beide Member erhalten ein Ergebnis.
+            $results.Count | Should -Be 2
+            @($results | Where-Object { $_.AssessmentState -eq 'Failed' }).Count | Should -Be 1
+            @($results | Where-Object { $_.MemberTenantFqdn -eq '1m365b494960.onmicrosoft.com' }).Count | Should -Be 1
+        }
+    }
 }
 
 Describe 'Governance maintenance update planning and execution' {
