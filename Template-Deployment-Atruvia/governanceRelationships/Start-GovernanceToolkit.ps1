@@ -340,7 +340,8 @@ function Invoke-GovernanceToolkitMemberScript {
         else {
             "Verarbeitung von ${selectedMemberFqdn}..."
         }
-        Write-Log -Symbol Info -Message "[$position/$($members.Count)] $progressText"
+        # In der kompakten Option-[1]-Ausführung ersetzt der ONBOARDING-Kopf die Fortschrittszeile; sie bleibt im Protokoll.
+        Write-Log -Symbol Info -LogOnly:$script:CompactOnboardingConsole -Message "[$position/$($members.Count)] $progressText"
 
         $memberParameters = @{}
 
@@ -964,11 +965,6 @@ function Invoke-GovernanceToolkitSelection {
                 $eligibleCandidates = @(
                     $candidates | Where-Object { [string] $_.Status -in @('NotOnboarded', 'PendingOnboarding') }
                 )
-                $nonActionResults = @(
-                    foreach ($candidate in @($candidates | Where-Object { [string] $_.Status -in @('AlreadyOnboarded', 'ResolutionFailed') })) {
-                        ConvertTo-GovernanceOnboardingCandidateResult -Candidate $candidate
-                    }
-                )
                 $selectedCandidates = @()
 
                 if ($nonEmptyMembers.Count -gt 0) {
@@ -999,16 +995,6 @@ function Invoke-GovernanceToolkitSelection {
                         'All' {
                             $selectedCandidates = $eligibleCandidates
                         }
-                        'Pending' {
-                            $selectedCandidates = @(
-                                $eligibleCandidates | Where-Object { [string] $_.Status -eq 'PendingOnboarding' }
-                            )
-
-                            if ($selectedCandidates.Count -eq 0) {
-                                Write-Log -Symbol Done -Message 'Es gibt kein ausstehendes Onboarding.'
-                                Write-Log -Message 'Es ist keine Onboarding-Aktion erforderlich.'
-                            }
-                        }
                         'Back' {
                             return [pscustomobject]@{ Quit = $false; Handled = $true; Completed = $false; Output = @() }
                         }
@@ -1019,12 +1005,28 @@ function Invoke-GovernanceToolkitSelection {
 
                 if ($selectedCandidates.Count -gt 0) {
                     $selectedMemberFqdns = @($selectedCandidates | ForEach-Object { [string] $_.MemberTenantFqdn })
-                    $actionResults = @(
-                        Invoke-GovernanceToolkitMemberScript -ScriptName 'Invoke-GovernanceTenantOnboarding.ps1' -SelectedMember $selectedMemberFqdns -Parameters $callParams -SupportsStateChange -MemberSessionRequired -HostUi $HostUi
-                    )
+                    # Die kompakte Option-[1]-Ausführung unterdrückt Routinezeilen der Authentifizierungs-, PIM- und
+                    # Request-Subsysteme auf der Konsole; alle Prüfungen und Protokollzeilen bleiben unverändert. Der
+                    # Schalter wird im Sitzungskontext geführt, damit das fokussierte Skript ihn in seinen eigenen
+                    # Skriptbereich übernimmt, und danach zuverlässig zurückgesetzt.
+                    $previousCompactOnboarding = [bool] (Get-SafeProperty -InputObject $sessionContext -Name 'CompactOnboardingConsole' -Default $false)
+                    $sessionContext | Add-Member -NotePropertyName 'CompactOnboardingConsole' -NotePropertyValue $true -Force
+                    $script:CompactOnboardingConsole = $true
+
+                    try {
+                        $actionResults = @(
+                            Invoke-GovernanceToolkitMemberScript -ScriptName 'Invoke-GovernanceTenantOnboarding.ps1' -SelectedMember $selectedMemberFqdns -Parameters $callParams -SupportsStateChange -MemberSessionRequired -HostUi $HostUi
+                        )
+                    }
+                    finally {
+                        $script:CompactOnboardingConsole = $false
+                        $sessionContext | Add-Member -NotePropertyName 'CompactOnboardingConsole' -NotePropertyValue $previousCompactOnboarding -Force
+                    }
                 }
 
-                $output = @($nonActionResults) + $actionResults
+                # Ergebnisumfang der ausgewählten Operation: ausschließlich die tatsächlich ausgewählten Member.
+                # Die globale Onboarding-Übersicht bleibt davon getrennt und wird nicht in das Ergebnis übernommen.
+                $output = @($actionResults)
             }
             else {
                 $singleMember = if ($nonEmptyMembers.Count -gt 0) { $nonEmptyMembers[0] } else { '' }
@@ -3032,7 +3034,7 @@ function Start-GovernanceToolkitSession {
                     # Ausnahmebefunde und den UntrackedTenant-Befund vollständig zeigt; ein zweiter Abschlussblock
                     # würde dieselben Angaben wiederholen. Fehlerhafte oder unvollständige Läufe erreichen diesen Zweig
                     # nicht, weil sie über den bestehenden Fehlerdialog mit Diagnosedetails laufen.
-                    if ($choice -in @('2', '3', '4')) {
+                    if ($choice -in @('1', '2', '3', '4')) {
                         $completionParameters.Compact = $true
                     }
 

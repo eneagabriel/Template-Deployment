@@ -294,6 +294,33 @@ Master             aktive Beziehungen und Versionen verifizieren
 - Request-Annahmen werden im Member ausdrücklich bestätigt;
 - Erfolg erst nach Verifikation der erwarteten Template-ID und Version.
 
+### Kompakte Konsolenausgabe von Option [1]
+
+Die Option `[1]` zeigt eine kompakte, auf den ausgewählten Member begrenzte Ausgabe:
+
+- **Übersicht:** `ONBOARDING-STATUS` mit den globalen Zählern aller konfigurierten Member, gefolgt von genau zwei
+  Aktionen `[1] Einzelnen Member onboarden` und `[2] Alle Onboarding-Kandidaten verarbeiten` sowie `[H] Hauptmenü`.
+  Die frühere dritte Aktion „Nur ausstehende Onboardings fortsetzen“ entfällt; ausstehende Onboardings bleiben über
+  `[1]` und `[2]` erreichbar.
+- **Kandidatenauswahl:** `ONBOARDING-KANDIDAT AUSWÄHLEN` mit je Kandidat `[n] <Member-FQDN> | <Tenant-ID>` und dem
+  Zusatz `| ausstehend` bei `PendingOnboarding`. Nicht auflösbare oder mehrdeutige Member bleiben nicht auswählbar.
+- **Ausführung:** `ONBOARDING` mit Member und Tenant-Gruppe sowie `GOVERNANCE REQUESTS` mit einer Zeile je erwartetem
+  Template `[i/n] <Template> | v<Version> | Erstellt|Wiederverwendet|Fehlgeschlagen|Ausstehend`. Routinezeilen der
+  Authentifizierungs-, PIM- und Request-Subsysteme bleiben im Protokoll, erscheinen aber nicht auf der Konsole.
+- **Annahme:** `ANNAHME` mit Template und Version, `ROLLEN UND GRUPPEN` mit vollständigen Rollen und Gruppen,
+  optionalen Anwendungen, `Request-ID` und den unveränderten Tasten `[J]`, `[A]`, `[N]`, `[K]`, `[S]`, `[?]`.
+- **Ergebnis:** `ONBOARDING-ERGEBNIS` ausschließlich der ausgewählten Member mit nicht-null Zählern und ohne
+  Nullzähler. Die globale Übersicht bleibt davon getrennt.
+- **Navigation:** `[D] Ausgabedetails` und `[H] Hauptmenü`; in den Details `[Z] Zurück zur Übersicht` und
+  `[H] Hauptmenü`. Ein zweiter Block `AUSGABE ABGESCHLOSSEN` erscheint nicht.
+- **Ausgabedetails:** `AUSGABEDETAILS` mit Member, Tenant-ID, Tenant-Gruppe, Status, `VERIFIZIERTE BEZIEHUNGEN`
+  je Template mit Version und Verifikationsstatus sowie Template-ID, Request-ID, Beziehungs-ID, Erstellungs-,
+  Annahme- und Verifikationsstatus. Die Detailansicht löst keine Graph-Abfrage aus.
+
+Die erforderlichen Templates ergeben sich ausschließlich aus den Tenant-Gruppen der ausgewählten Member. Die
+Ergebniszähler der Operation stammen ausschließlich aus den ausgewählten Membern; bereits onboardete oder nicht
+auswählbare Member anderer Gruppen erscheinen nicht als Ergebnis.
+
 Direkte Kandidatenermittlung:
 
 ```text
